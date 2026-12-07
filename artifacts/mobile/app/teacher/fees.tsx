@@ -10,11 +10,12 @@ import { router, useLocalSearchParams } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
-import { useApp, FeeType, Student, getStudentFeeInfo, compareStudentRollNumbers } from '@/context/AppContext';
-import { printFeeReceipt, shareReceiptWhatsApp } from '@/utils/receipt';
+import { useApp, FeeRecord, FeeType, Student, getStudentFeeInfo, compareStudentRollNumbers } from '@/context/AppContext';
+import { shareReceiptWhatsApp } from '@/utils/receipt';
 import { buildReminderMessage, callStudent, sendReminderSMS, shareReminderImage } from '@/utils/reminder';
 import EmptyState from '@/components/EmptyState';
 import ReminderCard from '@/components/ReminderCard';
+import ReceiptPrintModal from '@/components/ReceiptPrintModal';
 
 const PAYMENT_METHODS = [
   { value: 'Cash', icon: 'dollar-sign' as const },
@@ -41,6 +42,7 @@ export default function TeacherFees() {
   const [paymentMethod, setPaymentMethod] = useState('Cash');
   const [validationError, setValidationError] = useState('');
   const [lastRecord, setLastRecord] = useState<{ record: any; student: Student } | null>(null);
+  const [printReceiptTarget, setPrintReceiptTarget] = useState<{ record: FeeRecord; student?: Student } | null>(null);
   const [editingRecordId, setEditingRecordId] = useState<string | null>(null);
 
   // ── Search / filter state ──
@@ -544,11 +546,19 @@ export default function TeacherFees() {
                     <View style={{ alignItems: 'flex-end' }}>
                       <Text style={[s.recordAmt, { color: colors.success }]}>+₹{record.amount.toLocaleString('en-IN')}</Text>
                       <View style={{ flexDirection: 'row', gap: 6, marginTop: 4 }}>
-                        <TouchableOpacity onPress={() => shareReceiptWhatsApp(record, undefined, documentBranding)} style={[s.receiptBtn, { backgroundColor: '#25D36618' }]}>
+                        <TouchableOpacity
+                          onPress={() => shareReceiptWhatsApp(record, students.find(st => st.id === record.studentId), documentBranding)}
+                          style={[s.receiptBtn, { backgroundColor: '#25D36618' }]}
+                        >
                           <Text style={{ fontSize: 10, color: '#25D366', fontWeight: '700' }}>WA</Text>
                         </TouchableOpacity>
-                        <TouchableOpacity onPress={() => printFeeReceipt(record, undefined, documentBranding)} style={[s.receiptBtn, { backgroundColor: colors.primary + '15' }]}>
-                          <Text style={{ fontSize: 10, color: colors.primary, fontWeight: '700' }}>PDF</Text>
+                        <TouchableOpacity
+                          onPress={() => setPrintReceiptTarget({ record, student: students.find(st => st.id === record.studentId) })}
+                          style={[s.receiptBtn, { backgroundColor: colors.primary + '15', flexDirection: 'row', alignItems: 'center', gap: 3 }]}
+                          accessibilityLabel="Print receipt options"
+                        >
+                          <Feather name="printer" size={10} color={colors.primary} />
+                          <Text style={{ fontSize: 10, color: colors.primary, fontWeight: '700' }}>Print</Text>
                         </TouchableOpacity>
                         <TouchableOpacity onPress={() => startEditing(record)} style={[s.receiptBtn, { backgroundColor: colors.warning + '20' }]}>
                           <Feather name="edit-2" size={11} color={colors.warning} />
@@ -883,11 +893,17 @@ export default function TeacherFees() {
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: colors.primary, borderRadius: 14, paddingVertical: 14 }}
-                  onPress={() => { if (lastRecord) printFeeReceipt(lastRecord.record, lastRecord.student, documentBranding); setLastRecord(null); }}
+                  onPress={() => {
+                    if (lastRecord) {
+                      const target = lastRecord;
+                      setLastRecord(null);
+                      setPrintReceiptTarget({ record: target.record, student: target.student });
+                    }
+                  }}
                   activeOpacity={0.8}
                 >
                   <Feather name="printer" size={18} color="#fff" />
-                  <Text style={{ color: '#fff', fontWeight: '700', fontSize: 14 }}>Print PDF</Text>
+                  <Text style={{ color: '#fff', fontWeight: '700', fontSize: 14 }}>Print Receipt</Text>
                 </TouchableOpacity>
               </View>
               <TouchableOpacity style={{ alignItems: 'center', paddingVertical: 10 }} onPress={() => setLastRecord(null)} activeOpacity={0.8}>
@@ -897,6 +913,14 @@ export default function TeacherFees() {
           </View>
         </View>
       </Modal>
+
+      <ReceiptPrintModal
+        visible={!!printReceiptTarget}
+        record={printReceiptTarget?.record ?? null}
+        student={printReceiptTarget?.student}
+        branding={documentBranding}
+        onClose={() => setPrintReceiptTarget(null)}
+      />
     </View>
   );
 }

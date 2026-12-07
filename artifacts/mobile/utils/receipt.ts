@@ -4,35 +4,128 @@ import { Platform, Alert, Linking, Image } from 'react-native';
 import { SCHOOL_INFO } from '@/constants/schoolInfo';
 import { DocumentBranding, FeeRecord, SalaryRecord, Student, Teacher } from '@/context/AppContext';
 
+// ─── Multi-Size & Multi-Printer Receipt Types ─────────────────────────────────
+export type ReceiptPaperSize = '58mm' | '80mm' | 'a5' | 'a4';
+export type ReceiptPrinterType = 'wifi' | 'bluetooth';
+export type BluetoothPrintMode = 'app_pdf' | 'rawbt_escpos' | 'system_print';
+
+export interface ReceiptPaperOption {
+  id: ReceiptPaperSize;
+  label: string;
+  shortLabel: string;
+  subtitle: string;
+  dimensionsLabel: string;
+  widthPt: number;
+  heightPt: number;
+  recommendedFor: 'bluetooth' | 'wifi' | 'both';
+}
+
+export const RECEIPT_PAPER_OPTIONS: ReceiptPaperOption[] = [
+  {
+    id: '58mm',
+    label: '58mm Thermal',
+    shortLabel: '58mm',
+    subtitle: '2" Mini Thermal Roll',
+    dimensionsLabel: '58 mm width',
+    widthPt: 164,
+    heightPt: 480,
+    recommendedFor: 'bluetooth',
+  },
+  {
+    id: '80mm',
+    label: '80mm Thermal',
+    shortLabel: '80mm',
+    subtitle: '3" POS Thermal Roll',
+    dimensionsLabel: '80 mm width',
+    widthPt: 227,
+    heightPt: 560,
+    recommendedFor: 'both',
+  },
+  {
+    id: 'a5',
+    label: 'A5 Half Page',
+    shortLabel: 'A5',
+    subtitle: 'Compact Office Sheet',
+    dimensionsLabel: '148 × 210 mm',
+    widthPt: 420,
+    heightPt: 595,
+    recommendedFor: 'wifi',
+  },
+  {
+    id: 'a4',
+    label: 'A4 Full Page',
+    shortLabel: 'A4',
+    subtitle: 'Standard Full Sheet',
+    dimensionsLabel: '210 × 297 mm',
+    widthPt: 595,
+    heightPt: 842,
+    recommendedFor: 'wifi',
+  },
+];
+
+export interface FeeReceiptPrintOptions {
+  paperSize: ReceiptPaperSize;
+  printerType: ReceiptPrinterType;
+  bluetoothMode?: BluetoothPrintMode;
+  action?: 'print' | 'share_pdf';
+}
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
+function escapeHtml(value: string): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getReceiptNumber(record: FeeRecord): string {
+  return (
+    record.receiptNumber ??
+    'FR-' +
+      new Date().getFullYear() +
+      '-' +
+      String(Math.abs(record.id.split('').reduce((a, c) => a + c.charCodeAt(0), 0)))
+        .slice(-6)
+        .padStart(6, '0')
+  );
+}
+
 function formatDate(dateStr: string): string {
-  const months = ['January','February','March','April','May','June','July',
-    'August','September','October','November','December'];
+  const months = [
+    'January', 'February', 'March', 'April', 'May', 'June', 'July',
+    'August', 'September', 'October', 'November', 'December',
+  ];
   const d = new Date(dateStr);
   if (isNaN(d.getTime())) return dateStr;
   return `${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()}`;
 }
 
 function formatMonth(dateStr: string): string {
-  const months = ['January','February','March','April','May','June','July',
-    'August','September','October','November','December'];
+  const months = [
+    'January', 'February', 'March', 'April', 'May', 'June', 'July',
+    'August', 'September', 'October', 'November', 'December',
+  ];
   const d = new Date(dateStr);
   if (isNaN(d.getTime())) return dateStr;
   return `${months[d.getMonth()]} ${d.getFullYear()}`;
 }
 
 function toWords(num: number): string {
-  const ones = ['','One','Two','Three','Four','Five','Six','Seven','Eight','Nine',
-    'Ten','Eleven','Twelve','Thirteen','Fourteen','Fifteen','Sixteen','Seventeen','Eighteen','Nineteen'];
-  const tens = ['','','Twenty','Thirty','Forty','Fifty','Sixty','Seventy','Eighty','Ninety'];
+  const ones = [
+    '', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
+    'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen',
+  ];
+  const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
   if (num === 0) return 'Zero Rupees Only';
   const convert = (n: number): string => {
     if (n < 20) return ones[n];
-    if (n < 100) return tens[Math.floor(n/10)] + (n%10 ? ' '+ones[n%10] : '');
-    if (n < 1000) return ones[Math.floor(n/100)]+' Hundred'+(n%100 ? ' '+convert(n%100) : '');
-    if (n < 100000) return convert(Math.floor(n/1000))+' Thousand'+(n%1000 ? ' '+convert(n%1000) : '');
-    if (n < 10000000) return convert(Math.floor(n/100000))+' Lakh'+(n%100000 ? ' '+convert(n%100000) : '');
-    return convert(Math.floor(n/10000000))+' Crore'+(n%10000000 ? ' '+convert(n%10000000) : '');
+    if (n < 100) return tens[Math.floor(n / 10)] + (n % 10 ? ' ' + ones[n % 10] : '');
+    if (n < 1000) return ones[Math.floor(n / 100)] + ' Hundred' + (n % 100 ? ' ' + convert(n % 100) : '');
+    if (n < 100000) return convert(Math.floor(n / 1000)) + ' Thousand' + (n % 1000 ? ' ' + convert(n % 1000) : '');
+    if (n < 10000000) return convert(Math.floor(n / 100000)) + ' Lakh' + (n % 100000 ? ' ' + convert(n % 100000) : '');
+    return convert(Math.floor(n / 10000000)) + ' Crore' + (n % 10000000 ? ' ' + convert(n % 10000000) : '');
   };
   return convert(Math.round(num)) + ' Rupees Only';
 }
@@ -43,19 +136,383 @@ function schoolLogoHtml(branding?: DocumentBranding, size = 74): string {
     : Image.resolveAssetSource(require('../assets/images/school-logo.png'));
   const uri = branding?.logoDataUrl ?? source?.uri ?? '';
   return uri
-    ? `<img src="${uri}" alt="${SCHOOL_INFO.name} logo" width="${size}" height="${size}" style="width:${size}px;height:${size}px;object-fit:contain;display:block" />`
-    : `<div style="width:${size}px;height:${size}px;border-radius:50%;background:#0b2b55;color:#f6c65b;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:800;text-align:center;line-height:1.15">${SCHOOL_INFO.name.split(' ').slice(0, 3).join(' ')}</div>`;
+    ? `<img src="${uri}" alt="${escapeHtml(SCHOOL_INFO.name)} logo" width="${size}" height="${size}" style="width:${size}px;height:${size}px;object-fit:contain;display:block" />`
+    : `<div style="width:${size}px;height:${size}px;border-radius:50%;background:#0b2b55;color:#f6c65b;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:800;text-align:center;line-height:1.15">${escapeHtml(SCHOOL_INFO.name.split(' ').slice(0, 3).join(' '))}</div>`;
 }
 
-// ─── Fee Receipt HTML ─────────────────────────────────────────────────────────
-function buildFeeReceiptHTML(record: FeeRecord, student?: Student, branding?: DocumentBranding): string {
-  const receiptNo = record.receiptNumber ?? ('FR-'+new Date().getFullYear()+'-'+String(Math.abs(record.id.split('').reduce((a,c)=>a+c.charCodeAt(0),0))).slice(-6).padStart(6,'0'));
-  const dateStr  = formatDate(record.date || new Date().toISOString().split('T')[0]);
+// ─── Thermal Receipt HTML (58mm & 80mm for Bluetooth / Wi-Fi POS Printers) ───
+function buildThermalFeeReceiptHTML(
+  record: FeeRecord,
+  size: '58mm' | '80mm',
+  student?: Student,
+): string {
+  const is58 = size === '58mm';
+  const receiptNo = getReceiptNumber(record);
+  const dateStr = formatDate(record.date || new Date().toISOString().split('T')[0]);
   const monthStr = formatMonth(record.date || new Date().toISOString().split('T')[0]);
   const amtWords = toWords(record.amount);
   const fatherName = student?.fatherName ?? '—';
   const rollNo = student?.rollNumber ?? '—';
   const amtFmt = record.amount.toLocaleString('en-IN', { minimumFractionDigits: 2 });
+  const paymentMode = record.paymentMethod || 'Cash';
+  const particulars = record.description || record.feeTypeName || 'Fee';
+
+  return `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+@page { size: ${is58 ? '58mm' : '80mm'} auto; margin: ${is58 ? '2mm' : '3mm'}; }
+body {
+  font-family: 'Courier New', Courier, monospace, Arial, sans-serif;
+  background: #ffffff;
+  color: #000000;
+  width: ${is58 ? '54mm' : '74mm'};
+  margin: 0 auto;
+  padding: ${is58 ? '2px 2px 10px' : '4px 4px 12px'};
+  font-size: ${is58 ? '10px' : '11.5px'};
+  line-height: 1.35;
+}
+.center { text-align: center; }
+.bold { font-weight: 700; }
+.sch-name {
+  font-family: Arial, sans-serif;
+  font-size: ${is58 ? '12px' : '14px'};
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+  line-height: 1.2;
+}
+.sch-sub {
+  font-size: ${is58 ? '8.5px' : '10px'};
+  margin-top: 2px;
+}
+.title-box {
+  margin: 6px 0;
+  padding: 3px 0;
+  border-top: 1.5px dashed #000;
+  border-bottom: 1.5px dashed #000;
+  font-family: Arial, sans-serif;
+  font-size: ${is58 ? '11px' : '13px'};
+  font-weight: 900;
+  letter-spacing: 1px;
+  text-align: center;
+}
+.sep {
+  border-top: 1px dashed #000;
+  margin: 6px 0;
+}
+.sep-solid {
+  border-top: 1.5px solid #000;
+  margin: 6px 0;
+}
+.row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 6px;
+  margin-bottom: 3px;
+}
+.row:last-child { margin-bottom: 0; }
+.lbl { font-weight: 700; flex-shrink: 0; }
+.val { text-align: right; word-break: break-word; }
+.item-hdr {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 700;
+  border-bottom: 1px dashed #000;
+  padding-bottom: 3px;
+  margin-bottom: 4px;
+}
+.total-box {
+  border-top: 1.5px solid #000;
+  border-bottom: 1.5px solid #000;
+  padding: 5px 0;
+  margin: 6px 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-family: Arial, sans-serif;
+  font-size: ${is58 ? '12px' : '14px'};
+  font-weight: 900;
+}
+.words {
+  font-size: ${is58 ? '8.5px' : '9.5px'};
+  margin-bottom: 4px;
+}
+.sig {
+  margin-top: 18px;
+  display: flex;
+  justify-content: space-between;
+  font-size: ${is58 ? '8px' : '9px'};
+}
+.sig-col {
+  text-align: center;
+  width: 46%;
+}
+.sig-line {
+  border-top: 1px solid #000;
+  margin-bottom: 2px;
+}
+.footer {
+  margin-top: 8px;
+  padding-top: 5px;
+  border-top: 1px dashed #000;
+  text-align: center;
+  font-size: ${is58 ? '8px' : '9px'};
+}
+</style>
+</head>
+<body>
+  <div class="center">
+    <div class="sch-name">${escapeHtml(SCHOOL_INFO.name)}</div>
+    <div class="sch-sub">${escapeHtml(SCHOOL_INFO.address)}</div>
+    <div class="sch-sub">Ph: ${escapeHtml(SCHOOL_INFO.contact)}</div>
+  </div>
+
+  <div class="title-box">FEE RECEIPT</div>
+
+  <div class="row"><span class="lbl">Receipt No:</span><span class="val bold">${escapeHtml(receiptNo)}</span></div>
+  <div class="row"><span class="lbl">Date:</span><span class="val">${escapeHtml(dateStr)}</span></div>
+  <div class="row"><span class="lbl">Month:</span><span class="val">${escapeHtml(monthStr)}</span></div>
+
+  <div class="sep"></div>
+
+  <div class="row"><span class="lbl">Student:</span><span class="val bold">${escapeHtml(record.studentName)}</span></div>
+  ${student?.fatherName ? `<div class="row"><span class="lbl">Father:</span><span class="val">${escapeHtml(fatherName)}</span></div>` : ''}
+  <div class="row"><span class="lbl">Class:</span><span class="val">${escapeHtml(record.class)}</span></div>
+  ${student?.rollNumber ? `<div class="row"><span class="lbl">Roll No:</span><span class="val">${escapeHtml(rollNo)}</span></div>` : ''}
+
+  <div class="sep"></div>
+
+  <div class="item-hdr">
+    <span>Particulars</span>
+    <span>Amount (Rs)</span>
+  </div>
+  <div class="row">
+    <span>${escapeHtml(particulars)}</span>
+    <span class="val bold">${amtFmt}</span>
+  </div>
+
+  <div class="total-box">
+    <span>TOTAL PAID</span>
+    <span>Rs. ${amtFmt}</span>
+  </div>
+
+  <div class="words"><span class="bold">In Words:</span> ${escapeHtml(amtWords)}</div>
+
+  <div class="sep"></div>
+
+  <div class="row"><span class="lbl">Pay Mode:</span><span class="val bold">${escapeHtml(paymentMode)}</span></div>
+  <div class="row"><span class="lbl">Received By:</span><span class="val">${escapeHtml(record.collectedBy ?? 'Admin')}</span></div>
+
+  <div class="sig">
+    <div class="sig-col">
+      <div class="sig-line"></div>
+      <div>Receiver</div>
+    </div>
+    <div class="sig-col">
+      <div class="sig-line"></div>
+      <div>Authorised</div>
+    </div>
+  </div>
+
+  <div class="footer">
+    <div>Fees once paid will not be refunded.</div>
+    <div class="bold" style="margin-top:2px;">Thank You!</div>
+  </div>
+</body>
+</html>`;
+}
+
+// ─── A5 Half-Page Branded Receipt HTML ────────────────────────────────────────
+function buildA5FeeReceiptHTML(
+  record: FeeRecord,
+  student?: Student,
+  branding?: DocumentBranding,
+): string {
+  const receiptNo = getReceiptNumber(record);
+  const dateStr = formatDate(record.date || new Date().toISOString().split('T')[0]);
+  const monthStr = formatMonth(record.date || new Date().toISOString().split('T')[0]);
+  const amtWords = toWords(record.amount);
+  const fatherName = student?.fatherName ?? '—';
+  const rollNo = student?.rollNumber ?? '—';
+  const amtFmt = record.amount.toLocaleString('en-IN', { minimumFractionDigits: 2 });
+  const paymentMode = record.paymentMethod || 'Cash';
+
+  return `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+@page { size: A5 portrait; margin: 7mm; }
+body { font-family: Arial, sans-serif; background: #fff; color: #17233d; font-size: 10px; }
+.page { width: 100%; max-width: 520px; margin: 0 auto; padding: 12px 14px; background: #fff; border: 1px solid #d8e1ee; border-top: 6px solid #0b2b55; }
+.hdr { display: flex; align-items: center; gap: 10px; padding-bottom: 10px; }
+.logo-wrap { width: 54px; height: 54px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; border-radius: 50%; overflow: hidden; }
+.school-info { flex: 1; }
+.sch-name { font-size: 13.5px; font-weight: 900; color: #0b2b55; text-transform: uppercase; line-height: 1.18; }
+.sch-row { margin-top: 3px; font-size: 8.5px; color: #59677c; }
+.rhs { flex-shrink: 0; min-width: 118px; text-align: right; }
+.rhs-title { color: #0b2b55; font-size: 14px; font-weight: 900; letter-spacing: 0.7px; margin-bottom: 5px; }
+.meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; text-align: center; }
+.meta-box { border: 1px solid #d7e1ee; border-radius: 4px; overflow: hidden; }
+.meta-label { background: #0b2b55; color: #fff; font-size: 6.5px; font-weight: 800; padding: 3px 2px; }
+.meta-value { color: #17233d; font-size: 8px; font-weight: 700; padding: 4px 2px; white-space: nowrap; }
+.rule { height: 2.5px; background: linear-gradient(90deg,#0b2b55 0%,#0b2b55 78%,#d9a832 78%,#d9a832 100%); margin-bottom: 10px; }
+.stu-card { border: 1px solid #d8e1ee; border-radius: 7px; display: flex; align-items: center; gap: 10px; padding: 9px 11px; margin-bottom: 10px; background: #f8fafd; }
+.stu-fields { flex: 1; }
+.f-row { display: flex; font-size: 9.5px; margin-bottom: 3.5px; }
+.f-row:last-child { margin-bottom: 0; }
+.f-lbl { font-weight: 800; color: #65748a; width: 88px; flex-shrink: 0; text-transform: uppercase; font-size: 7.8px; }
+.f-sep { margin: 0 5px; color: #b48627; }
+.f-val { color: #17233d; font-weight: 700; }
+.mo-box { flex-shrink: 0; min-width: 78px; text-align: center; }
+.mo-lbl { background: #d9a832; color: #0b2b55; font-size: 7px; font-weight: 900; padding: 3px 0; }
+.mo-val { border: 1px solid #d9a832; border-top: none; font-size: 8.5px; font-weight: 700; padding: 5px 4px; }
+.fee-tbl { width: 100%; border-collapse: separate; border-spacing: 0; border: 1px solid #d8e1ee; border-radius: 6px; overflow: hidden; }
+.fee-tbl .sec-hdr th { background: #0b2b55; color: #fff; text-align: left; font-size: 9px; font-weight: 800; letter-spacing: 1.2px; padding: 6px 9px; }
+.fee-tbl .col-hdr th { background: #edf2f8; color: #0b2b55; font-size: 8.5px; font-weight: 800; padding: 6px 8px; border-bottom: 1px solid #d8e1ee; }
+.fee-tbl .col-hdr th:first-child { text-align: center; width: 36px; }
+.fee-tbl .col-hdr th:nth-child(3), .fee-tbl .col-hdr th:nth-child(4) { text-align: right; width: 92px; }
+.fee-tbl td { border-bottom: 1px solid #e7edf5; padding: 7px 8px; font-size: 9.5px; }
+.fee-tbl tr:last-child td { border-bottom: none; }
+.fee-tbl td:first-child { text-align: center; color: #738197; }
+.fee-tbl td:nth-child(3), .fee-tbl td:nth-child(4) { text-align: right; }
+.words-lbl { font-size: 7.5px; color: #738197; text-transform: uppercase; margin-bottom: 2px; }
+.words-val { font-weight: 800; font-size: 9.5px; }
+.total-wrap { display: flex; height: 100%; }
+.total-lbl { background: #d9a832; color: #0b2b55; font-size: 7.5px; font-weight: 900; padding: 7px 7px; display: flex; align-items: center; white-space: nowrap; }
+.total-amt { background: #e8f5ee; color: #087443; font-size: 12.5px; font-weight: 900; padding: 7px 9px; display: flex; align-items: center; flex: 1; justify-content: flex-end; }
+.bottom { display: flex; gap: 8px; margin-top: 10px; }
+.b-box { flex: 1; border: 1px solid #d8e1ee; border-radius: 6px; overflow: hidden; }
+.b-hdr { padding: 6px 9px; background: #f8fafd; border-bottom: 1px solid #e4ebf4; font-size: 8.5px; font-weight: 900; color: #0b2b55; }
+.b-body { padding: 7px 9px; }
+.p-row { display: flex; font-size: 8.8px; margin-bottom: 4px; }
+.p-row:last-child { margin-bottom: 0; }
+.p-lbl { font-weight: 700; color: #738197; width: 76px; flex-shrink: 0; }
+.p-val { color: #17233d; font-weight: 600; }
+.note { font-size: 8.2px; color: #526176; margin-bottom: 3px; }
+.sig-row { display: flex; justify-content: space-between; align-items: flex-end; margin-top: 18px; padding-top: 10px; border-top: 1px solid #d8e1ee; }
+.sig-col { text-align: center; min-width: 110px; }
+.sig-name { font-size: 9.5px; font-style: italic; font-weight: 700; margin-bottom: 2px; }
+.sig-line { width: 105px; border-top: 1px solid #526176; margin: 0 auto 4px; }
+.sig-lbl { font-size: 7.5px; color: #738197; text-transform: uppercase; }
+.footer { text-align: center; margin-top: 10px; padding-top: 7px; border-top: 1px solid #e2e9f2; color: #8a96a8; font-size: 7.5px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="hdr">
+    <div class="logo-wrap">${schoolLogoHtml(branding, 54)}</div>
+    <div class="school-info">
+      <div class="sch-name">${escapeHtml(SCHOOL_INFO.name)}</div>
+      <div class="sch-row">${escapeHtml(SCHOOL_INFO.address)}</div>
+      <div class="sch-row">Contact: ${escapeHtml(SCHOOL_INFO.contact)} · ${escapeHtml(SCHOOL_INFO.email)}</div>
+    </div>
+    <div class="rhs">
+      <div class="rhs-title">FEE RECEIPT</div>
+      <div class="meta-grid">
+        <div class="meta-box"><div class="meta-label">RECEIPT NO.</div><div class="meta-value">${escapeHtml(receiptNo)}</div></div>
+        <div class="meta-box"><div class="meta-label">DATE</div><div class="meta-value">${escapeHtml(dateStr)}</div></div>
+      </div>
+    </div>
+  </div>
+  <div class="rule"></div>
+  <div class="stu-card">
+    <div class="stu-fields">
+      <div class="f-row"><span class="f-lbl">Student Name</span><span class="f-sep">:</span><span class="f-val">${escapeHtml(record.studentName)}</span></div>
+      <div class="f-row"><span class="f-lbl">Father's Name</span><span class="f-sep">:</span><span class="f-val">${escapeHtml(fatherName)}</span></div>
+      <div class="f-row"><span class="f-lbl">Class &amp; Section</span><span class="f-sep">:</span><span class="f-val">${escapeHtml(record.class)}</span></div>
+      <div class="f-row"><span class="f-lbl">Roll No.</span><span class="f-sep">:</span><span class="f-val">${escapeHtml(rollNo)}</span></div>
+    </div>
+    <div class="mo-box">
+      <div class="mo-lbl">MONTH</div>
+      <div class="mo-val">${escapeHtml(monthStr)}</div>
+    </div>
+  </div>
+  <table class="fee-tbl">
+    <tr class="sec-hdr"><th colspan="4">FEE DETAILS</th></tr>
+    <tr class="col-hdr">
+      <th>#</th>
+      <th style="text-align:left;">Particulars</th>
+      <th>Due (₹)</th>
+      <th>Paid (₹)</th>
+    </tr>
+    <tr>
+      <td>1</td>
+      <td>${escapeHtml(record.description || record.feeTypeName || 'Fee')}</td>
+      <td>${amtFmt}</td>
+      <td>${amtFmt}</td>
+    </tr>
+    <tr>
+      <td colspan="2">
+        <div class="words-lbl">Amount in Words:</div>
+        <div class="words-val">${escapeHtml(amtWords)}</div>
+      </td>
+      <td colspan="2" style="padding:0;border-left:1px solid #d8e1ee;">
+        <div class="total-wrap">
+          <div class="total-lbl">TOTAL PAID</div>
+          <div class="total-amt">₹ ${amtFmt}</div>
+        </div>
+      </td>
+    </tr>
+  </table>
+  <div class="bottom">
+    <div class="b-box">
+      <div class="b-hdr">PAYMENT INFORMATION</div>
+      <div class="b-body">
+        <div class="p-row"><span class="p-lbl">Pay Mode:</span><span class="p-val">${escapeHtml(paymentMode)}</span></div>
+        <div class="p-row"><span class="p-lbl">Pay Date:</span><span class="p-val">${escapeHtml(dateStr)}</span></div>
+        <div class="p-row"><span class="p-lbl">Received By:</span><span class="p-val">${escapeHtml(record.collectedBy ?? 'Admin')}</span></div>
+      </div>
+    </div>
+    <div class="b-box">
+      <div class="b-hdr">IMPORTANT NOTES</div>
+      <div class="b-body">
+        <div class="note">• Computer generated receipt.</div>
+        <div class="note">• Fees once paid will not be refunded.</div>
+        <div class="note">• Keep this receipt for future reference.</div>
+      </div>
+    </div>
+  </div>
+  <div class="sig-row">
+    <div class="sig-col">
+      <div class="sig-name">${escapeHtml(record.collectedBy ?? 'Admin')}</div>
+      <div class="sig-line"></div>
+      <div class="sig-lbl">Receiver's Signature</div>
+    </div>
+    <div class="sig-col">
+      <div class="sig-line"></div>
+      <div class="sig-lbl">Authorised Signature</div>
+    </div>
+  </div>
+  <div class="footer">
+    <strong>${escapeHtml(SCHOOL_INFO.name)}</strong> · ${escapeHtml(SCHOOL_INFO.email)}
+  </div>
+</div>
+</body>
+</html>`;
+}
+
+// ─── A4 Full-Page Fee Receipt HTML ────────────────────────────────────────────
+function buildA4FeeReceiptHTML(
+  record: FeeRecord,
+  student?: Student,
+  branding?: DocumentBranding,
+): string {
+  const receiptNo = getReceiptNumber(record);
+  const dateStr = formatDate(record.date || new Date().toISOString().split('T')[0]);
+  const monthStr = formatMonth(record.date || new Date().toISOString().split('T')[0]);
+  const amtWords = toWords(record.amount);
+  const fatherName = student?.fatherName ?? '—';
+  const rollNo = student?.rollNumber ?? '—';
+  const amtFmt = record.amount.toLocaleString('en-IN', { minimumFractionDigits: 2 });
+  const paymentMode = record.paymentMethod || 'Cash';
 
   return `<!DOCTYPE html>
 <html>
@@ -69,7 +526,6 @@ body { font-family:Arial,sans-serif; background:#f4f7fb; color:#17233d; font-siz
 .page { max-width:760px; margin:0 auto; padding:24px 22px; background:#fff; border-top:8px solid #0b2b55; border-bottom:1px solid #d8e1ee; }
 .eyebrow { color:#b48627; font-size:9px; font-weight:800; letter-spacing:2px; text-transform:uppercase; margin-bottom:5px; }
 .rule { height:3px; background:linear-gradient(90deg,#0b2b55 0%,#0b2b55 78%,#d9a832 78%,#d9a832 100%); margin-top:15px; }
-
 .hdr { display:flex; align-items:center; gap:16px; padding-bottom:16px; }
 .logo-wrap { width:88px; height:88px; flex-shrink:0; display:flex; align-items:center; justify-content:center; border-radius:50%; overflow:hidden; background:#fff; }
 .school-info { flex:1; }
@@ -82,7 +538,6 @@ body { font-family:Arial,sans-serif; background:#f4f7fb; color:#17233d; font-siz
 .meta-box { border:1px solid #d7e1ee; border-radius:5px; overflow:hidden; }
 .meta-label { background:#0b2b55; color:#fff; font-size:8px; font-weight:800; padding:5px 4px; letter-spacing:.8px; }
 .meta-value { color:#17233d; font-size:10px; font-weight:700; padding:6px 4px; white-space:nowrap; }
-
 .section-kicker { color:#738197; font-size:9px; font-weight:800; letter-spacing:1.5px; text-transform:uppercase; margin-bottom:8px; }
 .stu-card { border:1px solid #d8e1ee; border-radius:9px; display:flex; align-items:center; gap:16px; padding:15px 17px; margin:18px 0; background:#f8fafd; }
 .stu-avatar { width:62px; height:62px; border-radius:50%; background:linear-gradient(145deg,#d9a832,#0b2b55); flex-shrink:0; display:flex; align-items:center; justify-content:center; color:#fff; font-size:25px; font-weight:800; }
@@ -96,7 +551,6 @@ body { font-family:Arial,sans-serif; background:#f4f7fb; color:#17233d; font-siz
 .mo-box { flex-shrink:0; min-width:104px; text-align:center; }
 .mo-lbl { background:#d9a832; color:#0b2b55; font-size:8px; font-weight:900; padding:5px 0; letter-spacing:1px; }
 .mo-val { border:1px solid #d9a832; border-top:none; font-size:10.5px; font-weight:700; padding:7px 6px; color:#17233d; }
-
 .fee-tbl { width:100%; border-collapse:separate; border-spacing:0; overflow:hidden; border:1px solid #d8e1ee; border-radius:8px; }
 .fee-tbl .sec-hdr th { background:#0b2b55; color:#fff; text-align:left; font-size:11px; font-weight:800; letter-spacing:1.8px; padding:10px 13px; }
 .fee-tbl .col-hdr th { background:#edf2f8; color:#0b2b55; font-size:10px; font-weight:800; padding:8px 10px; border-bottom:1px solid #d8e1ee; }
@@ -112,7 +566,6 @@ body { font-family:Arial,sans-serif; background:#f4f7fb; color:#17233d; font-siz
 .total-wrap { display:flex; height:100%; }
 .total-lbl { background:#d9a832; color:#0b2b55; font-size:9px; font-weight:900; padding:11px 10px; display:flex; align-items:center; letter-spacing:.4px; white-space:nowrap; }
 .total-amt { background:#e8f5ee; color:#087443; font-size:16px; font-weight:900; padding:11px 13px; display:flex; align-items:center; flex:1; justify-content:flex-end; }
-
 .bottom { display:flex; gap:12px; margin-top:15px; }
 .b-box { flex:1; border:1px solid #d8e1ee; border-radius:8px; overflow:hidden; }
 .b-hdr { display:flex; align-items:center; gap:8px; padding:9px 12px; background:#f8fafd; border-bottom:1px solid #e4ebf4; }
@@ -127,7 +580,6 @@ body { font-family:Arial,sans-serif; background:#f4f7fb; color:#17233d; font-siz
 .note { font-size:10px; color:#526176; margin-bottom:6px; display:flex; gap:6px; }
 .note:last-child { margin-bottom:0; }
 .note-dot { color:#b48627; flex-shrink:0; font-weight:900; }
-
 .sig-row { display:flex; justify-content:space-between; align-items:flex-end; margin-top:30px; padding-top:17px; border-top:1px solid #d8e1ee; }
 .sig-col { text-align:center; min-width:150px; }
 .sig-name { font-size:12px; font-style:italic; font-weight:700; color:#17233d; margin-bottom:3px; }
@@ -142,21 +594,20 @@ body { font-family:Arial,sans-serif; background:#f4f7fb; color:#17233d; font-siz
 </head>
 <body>
 <div class="page">
-
   <!-- HEADER -->
   <div class="hdr">
     <div class="logo-wrap">${schoolLogoHtml(branding, 88)}</div>
     <div class="school-info">
-      <div class="sch-name">${SCHOOL_INFO.name}</div>
-      <div class="sch-row"><span class="sch-icon">📍</span><span>${SCHOOL_INFO.address}</span></div>
-      <div class="sch-row"><span class="sch-icon">📞</span><span>Contact - ${SCHOOL_INFO.contact}</span></div>
-      <div class="sch-row"><span class="sch-icon">✉</span><span>Email - ${SCHOOL_INFO.email}</span></div>
+      <div class="sch-name">${escapeHtml(SCHOOL_INFO.name)}</div>
+      <div class="sch-row"><span class="sch-icon">📍</span><span>${escapeHtml(SCHOOL_INFO.address)}</span></div>
+      <div class="sch-row"><span class="sch-icon">📞</span><span>Contact - ${escapeHtml(SCHOOL_INFO.contact)}</span></div>
+      <div class="sch-row"><span class="sch-icon">✉</span><span>Email - ${escapeHtml(SCHOOL_INFO.email)}</span></div>
     </div>
     <div class="rhs">
       <div class="rhs-title">FEE RECEIPT</div>
       <div class="meta-grid">
-        <div class="meta-box"><div class="meta-label">RECEIPT NO.</div><div class="meta-value">${receiptNo}</div></div>
-        <div class="meta-box"><div class="meta-label">DATE</div><div class="meta-value">${dateStr}</div></div>
+        <div class="meta-box"><div class="meta-label">RECEIPT NO.</div><div class="meta-value">${escapeHtml(receiptNo)}</div></div>
+        <div class="meta-box"><div class="meta-label">DATE</div><div class="meta-value">${escapeHtml(dateStr)}</div></div>
       </div>
     </div>
   </div>
@@ -166,15 +617,15 @@ body { font-family:Arial,sans-serif; background:#f4f7fb; color:#17233d; font-siz
   <div class="stu-card">
     <div class="stu-avatar">S</div>
     <div class="stu-fields">
-      <div class="f-row"><span class="f-lbl">Student Name</span><span class="f-sep">:</span><span class="f-val">${record.studentName}</span></div>
-      <div class="f-row"><span class="f-lbl">Father's Name</span><span class="f-sep">:</span><span class="f-val">${fatherName}</span></div>
-      <div class="f-row"><span class="f-lbl">Class &amp; Section</span><span class="f-sep">:</span><span class="f-val">${record.class}</span></div>
-      <div class="f-row"><span class="f-lbl">Roll No.</span><span class="f-sep">:</span><span class="f-val">${rollNo}</span></div>
+      <div class="f-row"><span class="f-lbl">Student Name</span><span class="f-sep">:</span><span class="f-val">${escapeHtml(record.studentName)}</span></div>
+      <div class="f-row"><span class="f-lbl">Father's Name</span><span class="f-sep">:</span><span class="f-val">${escapeHtml(fatherName)}</span></div>
+      <div class="f-row"><span class="f-lbl">Class &amp; Section</span><span class="f-sep">:</span><span class="f-val">${escapeHtml(record.class)}</span></div>
+      <div class="f-row"><span class="f-lbl">Roll No.</span><span class="f-sep">:</span><span class="f-val">${escapeHtml(rollNo)}</span></div>
     </div>
     <div class="rupee-circle">₹</div>
     <div class="mo-box">
       <div class="mo-lbl">MONTH</div>
-      <div class="mo-val">${monthStr}</div>
+      <div class="mo-val">${escapeHtml(monthStr)}</div>
     </div>
   </div>
 
@@ -189,14 +640,14 @@ body { font-family:Arial,sans-serif; background:#f4f7fb; color:#17233d; font-siz
     </tr>
     <tr>
       <td>1</td>
-      <td>${record.description || record.feeTypeName || 'Fee'}</td>
+      <td>${escapeHtml(record.description || record.feeTypeName || 'Fee')}</td>
       <td>${amtFmt}</td>
       <td>${amtFmt}</td>
     </tr>
     <tr class="foot-row">
       <td colspan="2" class="words-cell">
         <div class="words-lbl">Amount in Words:</div>
-        <div class="words-val">${amtWords}</div>
+        <div class="words-val">${escapeHtml(amtWords)}</div>
       </td>
       <td colspan="2" style="padding:0;border:1px solid #ddd;">
         <div class="total-wrap">
@@ -215,9 +666,9 @@ body { font-family:Arial,sans-serif; background:#f4f7fb; color:#17233d; font-siz
         <span class="b-title-green">PAYMENT INFORMATION</span>
       </div>
       <div class="b-body">
-        <div class="p-row"><span class="p-lbl">Payment Mode</span><span class="p-sep">:</span><span class="p-val">Cash</span></div>
-        <div class="p-row"><span class="p-lbl">Payment Date</span><span class="p-sep">:</span><span class="p-val">${dateStr}</span></div>
-        <div class="p-row"><span class="p-lbl">Received By</span><span class="p-sep">:</span><span class="p-val">${record.collectedBy ?? 'Admin'}</span></div>
+        <div class="p-row"><span class="p-lbl">Payment Mode</span><span class="p-sep">:</span><span class="p-val">${escapeHtml(paymentMode)}</span></div>
+        <div class="p-row"><span class="p-lbl">Payment Date</span><span class="p-sep">:</span><span class="p-val">${escapeHtml(dateStr)}</span></div>
+        <div class="p-row"><span class="p-lbl">Received By</span><span class="p-sep">:</span><span class="p-val">${escapeHtml(record.collectedBy ?? 'Admin')}</span></div>
       </div>
     </div>
     <div class="b-box">
@@ -237,7 +688,7 @@ body { font-family:Arial,sans-serif; background:#f4f7fb; color:#17233d; font-siz
   <!-- SIGNATURES -->
   <div class="sig-row">
     <div class="sig-col">
-      <div class="sig-name">${record.collectedBy ?? 'Admin'}</div>
+      <div class="sig-name">${escapeHtml(record.collectedBy ?? 'Admin')}</div>
       <div class="sig-line"></div>
       <div class="sig-lbl">Receiver's Signature</div>
     </div>
@@ -256,29 +707,315 @@ body { font-family:Arial,sans-serif; background:#f4f7fb; color:#17233d; font-siz
 
   <div class="footer">
     <p>This is a computer-generated receipt.</p>
-    <p><strong>${SCHOOL_INFO.name}</strong> · ${SCHOOL_INFO.email}</p>
+    <p><strong>${escapeHtml(SCHOOL_INFO.name)}</strong> · ${escapeHtml(SCHOOL_INFO.email)}</p>
   </div>
-
 </div>
 </body>
 </html>`;
 }
 
-// ─── Public: Print / Share fee receipt as PDF ─────────────────────────────────
-export async function printFeeReceipt(record: FeeRecord, student?: Student, branding?: DocumentBranding) {
-  const html = buildFeeReceiptHTML(record, student, branding);
-  await printOrShare(html, `FeeReceipt_${record.studentName.replace(/\s+/g,'_')}_${record.receiptNumber ?? record.id.slice(-6)}`);
+export function buildFeeReceiptHTML(
+  record: FeeRecord,
+  student?: Student,
+  branding?: DocumentBranding,
+  paperSize: ReceiptPaperSize = 'a4',
+): string {
+  if (paperSize === '58mm' || paperSize === '80mm') {
+    return buildThermalFeeReceiptHTML(record, paperSize, student);
+  }
+  if (paperSize === 'a5') {
+    return buildA5FeeReceiptHTML(record, student, branding);
+  }
+  return buildA4FeeReceiptHTML(record, student, branding);
+}
+
+// ─── ESC/POS Thermal Commands Builder (58mm = 32 cols, 80mm = 48 cols) ───────
+function bytesToBase64(bytes: number[]): string {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b1 = bytes[i] ?? 0;
+    const b2 = bytes[i + 1];
+    const b3 = bytes[i + 2];
+    const c1 = b1 >> 2;
+    const c2 = ((b1 & 3) << 4) | ((b2 ?? 0) >> 4);
+    const c3 = b2 === undefined ? 64 : (((b2 & 15) << 2) | ((b3 ?? 0) >> 6));
+    const c4 = b3 === undefined ? 64 : (b3 & 63);
+    out +=
+      chars[c1] +
+      chars[c2] +
+      (c3 === 64 ? '=' : chars[c3]) +
+      (c4 === 64 ? '=' : chars[c4]);
+  }
+  return out;
+}
+
+function toAscii(str: string): string {
+  return String(str ?? '')
+    .replace(/₹/g, 'Rs.')
+    .replace(/[^\x20-\x7E\n]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function wrapText(text: string, width: number): string[] {
+  const words = toAscii(text).split(' ').filter(Boolean);
+  if (words.length === 0) return [''];
+  const lines: string[] = [];
+  let current = '';
+  for (const word of words) {
+    if (!current) {
+      current = word;
+    } else if (current.length + 1 + word.length <= width) {
+      current += ' ' + word;
+    } else {
+      lines.push(current);
+      current = word;
+    }
+  }
+  if (current) lines.push(current);
+  return lines;
+}
+
+function formatRow(left: string, right: string, width: number): string {
+  const l = toAscii(left);
+  const r = toAscii(right);
+  const space = width - l.length - r.length;
+  if (space >= 1) return l + ' '.repeat(space) + r;
+  const maxLeft = Math.max(4, width - r.length - 1);
+  return l.slice(0, maxLeft) + ' ' + r;
+}
+
+function buildEscPosFeeReceiptBase64(
+  record: FeeRecord,
+  paperSize: ReceiptPaperSize,
+  student?: Student,
+): string {
+  const cols = paperSize === '58mm' ? 32 : 48;
+  const dash = '-'.repeat(cols);
+  const eq = '='.repeat(cols);
+
+  const receiptNo = getReceiptNumber(record);
+  const dateStr = formatDate(record.date || new Date().toISOString().split('T')[0]);
+  const monthStr = formatMonth(record.date || new Date().toISOString().split('T')[0]);
+  const amtFmt = record.amount.toLocaleString('en-IN', { minimumFractionDigits: 2 });
+  const amtWords = toWords(record.amount);
+  const paymentMode = record.paymentMethod || 'Cash';
+  const particulars = record.description || record.feeTypeName || 'Fee';
+
+  const bytes: number[] = [];
+  const push = (...arr: number[]) => bytes.push(...arr);
+  const pushText = (line: string) => {
+    const clean = toAscii(line);
+    for (let i = 0; i < clean.length; i += 1) {
+      bytes.push(clean.charCodeAt(i) & 0x7f);
+    }
+    bytes.push(0x0a);
+  };
+
+  // ESC @ (Initialize)
+  push(0x1b, 0x40);
+  // Center + Bold
+  push(0x1b, 0x61, 0x01);
+  push(0x1b, 0x45, 0x01);
+  for (const line of wrapText(SCHOOL_INFO.name.toUpperCase(), cols)) pushText(line);
+  push(0x1b, 0x45, 0x00);
+  for (const line of wrapText(SCHOOL_INFO.address, cols)) pushText(line);
+  pushText(`Ph: ${SCHOOL_INFO.contact}`);
+  pushText(dash);
+  push(0x1b, 0x45, 0x01);
+  pushText('FEE RECEIPT');
+  push(0x1b, 0x45, 0x00);
+  pushText(dash);
+
+  // Left align details
+  push(0x1b, 0x61, 0x00);
+  pushText(formatRow('Receipt No:', receiptNo, cols));
+  pushText(formatRow('Date:', dateStr, cols));
+  pushText(formatRow('Month:', monthStr, cols));
+  pushText(dash);
+  pushText(formatRow('Student:', record.studentName, cols));
+  if (student?.fatherName) pushText(formatRow('Father:', student.fatherName, cols));
+  pushText(formatRow('Class:', record.class, cols));
+  if (student?.rollNumber) pushText(formatRow('Roll No:', student.rollNumber, cols));
+  pushText(dash);
+
+  push(0x1b, 0x45, 0x01);
+  pushText(formatRow('Particulars', 'Amount', cols));
+  push(0x1b, 0x45, 0x00);
+  pushText(formatRow(particulars, `Rs.${amtFmt}`, cols));
+  pushText(eq);
+
+  // Bold Total
+  push(0x1b, 0x45, 0x01);
+  pushText(formatRow('TOTAL PAID:', `Rs.${amtFmt}`, cols));
+  push(0x1b, 0x45, 0x00);
+  pushText(eq);
+
+  for (const line of wrapText(`In Words: ${amtWords}`, cols)) pushText(line);
+  pushText(dash);
+  pushText(formatRow('Pay Mode:', paymentMode, cols));
+  pushText(formatRow('Received By:', record.collectedBy ?? 'Admin', cols));
+  pushText(dash);
+
+  // Center footer
+  push(0x1b, 0x61, 0x01);
+  pushText('Fees once paid will not be refunded.');
+  push(0x1b, 0x45, 0x01);
+  pushText('Thank You!');
+  push(0x1b, 0x45, 0x00);
+
+  // Feed 4 lines + partial cut (GS V 66 0)
+  push(0x1b, 0x64, 0x04);
+  push(0x1d, 0x56, 0x42, 0x00);
+
+  return bytesToBase64(bytes);
+}
+
+// ─── Public: Print / Share Fee Receipt with Paper Size & Printer Selection ────
+export async function printFeeReceiptWithOptions(
+  record: FeeRecord,
+  options: FeeReceiptPrintOptions,
+  student?: Student,
+  branding?: DocumentBranding,
+): Promise<void> {
+  const paper =
+    RECEIPT_PAPER_OPTIONS.find((item) => item.id === options.paperSize) ??
+    RECEIPT_PAPER_OPTIONS[3];
+  const html = buildFeeReceiptHTML(record, student, branding, paper.id);
+  const safeName = record.studentName.replace(/\s+/g, '_');
+  const filename = `FeeReceipt_${safeName}_${paper.shortLabel}_${record.receiptNumber ?? record.id.slice(-6)}`;
+
+  if (Platform.OS === 'web') {
+    const win = window.open('', '_blank');
+    if (win) {
+      win.document.write(html);
+      win.document.close();
+      win.print();
+    }
+    return;
+  }
+
+  // Share / Save sized PDF
+  if (options.action === 'share_pdf') {
+    await generateAndSharePdf(html, filename, paper.widthPt, paper.heightPt);
+    return;
+  }
+
+  // Wi-Fi / Network / AirPrint Printer (direct system print dialog)
+  if (options.printerType === 'wifi') {
+    try {
+      await Print.printAsync({
+        html,
+        width: paper.widthPt,
+        height: paper.heightPt,
+      });
+    } catch {
+      Alert.alert(
+        'Printer Unavailable',
+        'Could not open the Wi-Fi print dialog. Would you like to share or save the PDF receipt instead?',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Share PDF',
+            onPress: () => {
+              void generateAndSharePdf(html, filename, paper.widthPt, paper.heightPt);
+            },
+          },
+        ],
+      );
+    }
+    return;
+  }
+
+  // Bluetooth Printer options
+  const btMode: BluetoothPrintMode = options.bluetoothMode ?? 'app_pdf';
+
+  if (btMode === 'rawbt_escpos') {
+    const base64 = buildEscPosFeeReceiptBase64(record, paper.id, student);
+    const rawbtUrl = `rawbt:base64,${base64}`;
+    try {
+      await Linking.openURL(rawbtUrl);
+      return;
+    } catch {
+      Alert.alert(
+        'RawBT App Not Found',
+        'Direct ESC/POS Bluetooth printing uses the RawBT driver app on Android. Send the thermal-sized PDF to your installed Bluetooth printer app instead?',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Send to Bluetooth App',
+            onPress: () => {
+              void generateAndSharePdf(
+                html,
+                `Print via Bluetooth (${paper.shortLabel})`,
+                paper.widthPt,
+                paper.heightPt,
+              );
+            },
+          },
+          {
+            text: 'System Print',
+            onPress: () => {
+              void Print.printAsync({ html, width: paper.widthPt, height: paper.heightPt });
+            },
+          },
+        ],
+      );
+      return;
+    }
+  }
+
+  if (btMode === 'system_print') {
+    try {
+      await Print.printAsync({
+        html,
+        width: paper.widthPt,
+        height: paper.heightPt,
+      });
+    } catch {
+      await generateAndSharePdf(html, filename, paper.widthPt, paper.heightPt);
+    }
+    return;
+  }
+
+  // Default Bluetooth mode ('app_pdf'): generates exact thermal/page width PDF and opens Android chooser
+  // so user can pick Bluetooth Print, RawBT, Thermer, NokoPrint, PrinterShare, etc.
+  await generateAndSharePdf(
+    html,
+    `Bluetooth Print (${paper.shortLabel}) - ${filename}`,
+    paper.widthPt,
+    paper.heightPt,
+  );
+}
+
+// ─── Public: Backward-compatible default A4 Print / Share ─────────────────────
+export async function printFeeReceipt(
+  record: FeeRecord,
+  student?: Student,
+  branding?: DocumentBranding,
+) {
+  await printFeeReceiptWithOptions(
+    record,
+    { paperSize: 'a4', printerType: 'wifi', action: 'share_pdf' },
+    student,
+    branding,
+  );
 }
 
 // ─── Public: Share receipt via WhatsApp (text message) ───────────────────────
-export async function shareReceiptWhatsApp(record: FeeRecord, student?: Student, branding?: DocumentBranding) {
+export async function shareReceiptWhatsApp(
+  record: FeeRecord,
+  student?: Student,
+  branding?: DocumentBranding,
+) {
   const receiptNo = record.receiptNumber ?? record.id.slice(-8).toUpperCase();
-  const dateStr   = formatDate(record.date || new Date().toISOString().split('T')[0]);
-  const monthStr  = formatMonth(record.date || new Date().toISOString().split('T')[0]);
-  const amtWords  = toWords(record.amount);
+  const dateStr = formatDate(record.date || new Date().toISOString().split('T')[0]);
+  const monthStr = formatMonth(record.date || new Date().toISOString().split('T')[0]);
+  const amtWords = toWords(record.amount);
+  const paymentMode = record.paymentMethod || 'Cash';
 
-  const text =
-`🏫 *${SCHOOL_INFO.name}*
+  const text = `🏫 *${SCHOOL_INFO.name}*
 📍 ${SCHOOL_INFO.address}  |  📞 ${SCHOOL_INFO.contact}
 
 🧾 *FEE RECEIPT*
@@ -289,8 +1026,8 @@ export async function shareReceiptWhatsApp(record: FeeRecord, student?: Student,
 
 👤 *Student Details*
 • Name    : ${record.studentName}
-${student?.fatherName ? `• Father  : ${student.fatherName}` : ''}• Class   : ${record.class}
-${student?.rollNumber  ? `• Roll No : ${student.rollNumber}` : ''}
+${student?.fatherName ? `• Father  : ${student.fatherName}\n` : ''}• Class   : ${record.class}
+${student?.rollNumber ? `• Roll No : ${student.rollNumber}\n` : ''}
 💳 *Fee Details*
 • Particulars : ${record.description || record.feeTypeName || 'Fee'}
 • Month       : ${monthStr}
@@ -298,36 +1035,32 @@ ${student?.rollNumber  ? `• Roll No : ${student.rollNumber}` : ''}
 • In Words    : _${amtWords}_
 
 ✅ *Payment Received*
-• Mode         : Cash
+• Mode         : ${paymentMode}
 • Received By  : ${record.collectedBy ?? 'Admin'}
+
 ━━━━━━━━━━━━━━━━━━━━
 _This is a computer generated receipt._
 _${SCHOOL_INFO.email}_`;
 
-  // https://wa.me works on all platforms — opens WhatsApp app on mobile,
-  // web.whatsapp.com in browser, no manifest permissions required.
   const url = `https://wa.me/?text=${encodeURIComponent(text)}`;
   try {
     await Linking.openURL(url);
   } catch {
-    Alert.alert(
-      'Could not open WhatsApp',
-      'Share the PDF receipt instead?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Share PDF', onPress: () => printFeeReceipt(record, student, branding) },
-      ]
-    );
+    Alert.alert('Could not open WhatsApp', 'Share the PDF receipt instead?', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Share PDF', onPress: () => printFeeReceipt(record, student, branding) },
+    ]);
   }
 }
 
 // ─── Premium salary receipt ───────────────────────────────────────────────────
-export async function printSalarySlip(record: SalaryRecord, teacher?: Teacher, branding?: DocumentBranding) {
+export async function printSalarySlip(
+  record: SalaryRecord,
+  teacher?: Teacher,
+  branding?: DocumentBranding,
+) {
   const html = `<!DOCTYPE html>
-<html>
-<head>
-<meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<html><head><meta charset="utf-8"/>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   @page { size: A4 portrait; margin: 12mm; }
@@ -364,35 +1097,33 @@ export async function printSalarySlip(record: SalaryRecord, teacher?: Teacher, b
   .closing-value { color: #17233d; font-size: 11px; font-weight: 700; margin-top: 5px; }
   .footer { border-top: 1px solid #e2e9f2; padding-top: 13px; text-align: center; font-size: 9px; color: #8a96a8; line-height: 1.5; }
   .footer strong { color: #0b2b55; }
-</style>
-</head>
-<body>
+</style></head><body>
 <div class="page">
 <div class="header">
   <div class="logo-wrap">${schoolLogoHtml(branding, 88)}</div>
   <div class="school-copy">
     <div class="eyebrow">Official Salary Receipt</div>
-    <div class="school-name">${SCHOOL_INFO.name}</div>
-    <div class="school-sub">${SCHOOL_INFO.address} · ${SCHOOL_INFO.contact} · ${SCHOOL_INFO.email}</div>
+    <div class="school-name">${escapeHtml(SCHOOL_INFO.name)}</div>
+    <div class="school-sub">${escapeHtml(SCHOOL_INFO.address)} · ${escapeHtml(SCHOOL_INFO.contact)} · ${escapeHtml(SCHOOL_INFO.email)}</div>
   </div>
   <div class="slip-title">SALARY<br/>RECEIPT</div>
 </div>
 <div class="rule"></div>
 <div class="receipt-meta">
-  <div><div class="meta-label">Receipt number</div><div class="meta-value">${record.receiptNumber ?? '—'}</div></div>
-  <div><div class="meta-label">Pay period</div><div class="meta-value">${record.month} ${record.year}</div></div>
+  <div><div class="meta-label">Receipt number</div><div class="meta-value">${escapeHtml(record.receiptNumber ?? '—')}</div></div>
+  <div><div class="meta-label">Pay period</div><div class="meta-value">${escapeHtml(record.month)} ${record.year}</div></div>
   <div class="paid-pill">✓ PAID</div>
 </div>
 <div class="info-grid">
   <div class="info-box">
     <h3>Teacher Details</h3>
-    <div class="info-row"><span class="info-label">Name</span><span class="info-value">${record.teacherName}</span></div>
-    ${teacher ? `<div class="info-row"><span class="info-label">Subject</span><span class="info-value">${teacher.subject}</span></div>` : ''}
-    ${teacher ? `<div class="info-row"><span class="info-label">Mobile</span><span class="info-value">${teacher.mobileNumber}</span></div>` : ''}
+    <div class="info-row"><span class="info-label">Name</span><span class="info-value">${escapeHtml(record.teacherName)}</span></div>
+    ${teacher ? `<div class="info-row"><span class="info-label">Subject</span><span class="info-value">${escapeHtml(teacher.subject)}</span></div>` : ''}
+    ${teacher ? `<div class="info-row"><span class="info-label">Mobile</span><span class="info-value">${escapeHtml(teacher.mobileNumber)}</span></div>` : ''}
   </div>
   <div class="info-box">
     <h3>Pay Period</h3>
-    <div class="info-row"><span class="info-label">Month</span><span class="info-value">${record.month} ${record.year}</span></div>
+    <div class="info-row"><span class="info-label">Month</span><span class="info-value">${escapeHtml(record.month)} ${record.year}</span></div>
     <div class="info-row"><span class="info-label">Mode</span><span class="info-value">Cash / Bank Transfer</span></div>
     <div class="info-row"><span class="info-label">Status</span><span class="info-value" style="color:#059669;font-weight:700">PAID</span></div>
   </div>
@@ -400,7 +1131,7 @@ export async function printSalarySlip(record: SalaryRecord, teacher?: Teacher, b
 <div class="salary-section">
   <div class="salary-label">Net salary paid</div>
   <div class="salary-value">₹${record.amount.toLocaleString('en-IN')}</div>
-  <div class="period">Payment for ${record.month} ${record.year}</div>
+  <div class="period">Payment for ${escapeHtml(record.month)} ${record.year}</div>
   <div class="status-badge">PAYMENT RECEIVED</div>
 </div>
 <div class="closing">
@@ -415,12 +1146,14 @@ export async function printSalarySlip(record: SalaryRecord, teacher?: Teacher, b
 </div>
 <div class="footer">
   <p>This is a computer-generated salary receipt. No signature required.</p>
-  <p><strong>${SCHOOL_INFO.name}</strong> · ${SCHOOL_INFO.email}</p>
+  <p><strong>${escapeHtml(SCHOOL_INFO.name)}</strong> · ${escapeHtml(SCHOOL_INFO.email)}</p>
 </div>
 </div>
-</body>
-</html>`;
-  await printOrShare(html, `SalarySlip_${record.teacherName.replace(/\s+/g,'_')}_${record.month}_${record.year}`);
+</body></html>`;
+  await printOrShare(
+    html,
+    `SalarySlip_${record.teacherName.replace(/\s+/g, '_')}_${record.month}_${record.year}`,
+  );
 }
 
 // ─── Public: Send a salary receipt message to the teacher's registered number ──
@@ -430,7 +1163,10 @@ export async function shareSalaryReceiptWhatsApp(
 ): Promise<void> {
   const digits = teacher.mobileNumber.replace(/\D/g, '');
   if (!digits) {
-    Alert.alert('Mobile number missing', 'Add a registered mobile number for this teacher before sharing the receipt.');
+    Alert.alert(
+      'Mobile number missing',
+      'Add a registered mobile number for this teacher before sharing the receipt.',
+    );
     return;
   }
   const phone = digits.length === 10 ? `91${digits}` : digits;
@@ -441,30 +1177,57 @@ export async function shareSalaryReceiptWhatsApp(
     `Status: ${record.status === 'paid' ? 'Paid' : 'Pending'}`,
     record.paidDate ? `Paid date: ${formatDate(record.paidDate)}` : '',
     record.receiptNumber ? `Receipt: ${record.receiptNumber}` : '',
-  ].filter(Boolean).join('\n');
+  ]
+    .filter(Boolean)
+    .join('\n');
+
   try {
     await Linking.openURL(`https://wa.me/${phone}?text=${encodeURIComponent(text)}`);
   } catch {
-    Alert.alert('Unable to open WhatsApp', 'Please check that WhatsApp is installed and try again.');
+    Alert.alert(
+      'Unable to open WhatsApp',
+      'Please check that WhatsApp is installed and try again.',
+    );
   }
 }
 
-// ─── Internal: generate PDF and open share sheet / print dialog ───────────────
-async function printOrShare(html: string, filename: string) {
+// ─── Internal: generate sized PDF and open share sheet / print dialog ─────────
+async function generateAndSharePdf(
+  html: string,
+  filename: string,
+  width?: number,
+  height?: number,
+) {
   if (Platform.OS === 'web') {
     const win = window.open('', '_blank');
-    if (win) { win.document.write(html); win.document.close(); win.print(); }
+    if (win) {
+      win.document.write(html);
+      win.document.close();
+      win.print();
+    }
     return;
   }
   try {
-    const { uri } = await Print.printToFileAsync({ html, base64: false });
+    const { uri } = await Print.printToFileAsync({
+      html,
+      base64: false,
+      ...(width && height ? { width, height } : {}),
+    });
     const canShare = await Sharing.isAvailableAsync();
     if (canShare) {
-      await Sharing.shareAsync(uri, { mimeType: 'application/pdf', dialogTitle: filename, UTI: 'com.adobe.pdf' });
+      await Sharing.shareAsync(uri, {
+        mimeType: 'application/pdf',
+        dialogTitle: filename,
+        UTI: 'com.adobe.pdf',
+      });
     } else {
       await Print.printAsync({ uri });
     }
   } catch {
     Alert.alert('Error', 'Could not generate receipt. Please try again.');
   }
+}
+
+async function printOrShare(html: string, filename: string) {
+  await generateAndSharePdf(html, filename);
 }
