@@ -12,7 +12,8 @@ import * as Haptics from 'expo-haptics';
 import { useColors } from '@/hooks/useColors';
 import { useApp, Student, Teacher, FeeType, FeeRecord, Expense, SalaryRecord, getStudentFeeInfo, compareSalaryRecordsNewestFirst } from '@/context/AppContext';
 import EmptyState from '@/components/EmptyState';
-import { printFeeReceipt, printSalarySlip, shareReceiptWhatsApp, shareSalaryReceiptWhatsApp } from '@/utils/receipt';
+import { printSalarySlip, shareReceiptWhatsApp, shareSalaryReceiptWhatsApp } from '@/utils/receipt';
+import ReceiptPrintModal from '@/components/ReceiptPrintModal';
 import { buildReminderMessage, sendReminderSMS, shareReminderImage } from '@/utils/reminder';
 import ReminderCard from '@/components/ReminderCard';
 import PDFSavedModal from '@/components/PDFSavedModal';
@@ -172,6 +173,7 @@ export default function FinanceScreen() {
 
   // ── Post-collect receipt modal ──
   const [receiptModal, setReceiptModal] = useState<{ record: any; student: Student } | null>(null);
+  const [printReceiptTarget, setPrintReceiptTarget] = useState<{ record: FeeRecord; student?: Student } | null>(null);
 
   // ── Salary details/edit state ──
   const [salaryDetailTeacher, setSalaryDetailTeacher] = useState<Teacher | null>(null);
@@ -1989,7 +1991,14 @@ export default function FinanceScreen() {
                             <TouchableOpacity onPress={() => shareReceiptWhatsApp(f, showFeeHistory, documentBranding)}>
                               <FontAwesome5 name="whatsapp" size={20} color="#25D366" />
                             </TouchableOpacity>
-                            <TouchableOpacity onPress={() => printFeeReceipt(f, showFeeHistory, documentBranding)}>
+                            <TouchableOpacity
+                              onPress={() => {
+                                const targetStudent = showFeeHistory ?? undefined;
+                                setShowFeeHistory(null);
+                                setPrintReceiptTarget({ record: f, student: targetStudent });
+                              }}
+                              accessibilityLabel="Print receipt options"
+                            >
                               <Feather name="printer" size={15} color={colors.primary} />
                             </TouchableOpacity>
                             <TouchableOpacity
@@ -2214,9 +2223,19 @@ export default function FinanceScreen() {
                   <FontAwesome5 name="whatsapp" size={20} color="#fff" />
                   <Text style={[cd.btnTxt, { color: '#fff' }]}>WhatsApp</Text>
                 </TouchableOpacity>
-                <TouchableOpacity style={[cd.btn, { flex: 1, backgroundColor: colors.primary }]} onPress={() => { if (receiptModal) printFeeReceipt(receiptModal.record, receiptModal.student, documentBranding); setReceiptModal(null); }} activeOpacity={0.8}>
+                <TouchableOpacity
+                  style={[cd.btn, { flex: 1, backgroundColor: colors.primary }]}
+                  onPress={() => {
+                    if (receiptModal) {
+                      const target = receiptModal;
+                      setReceiptModal(null);
+                      setPrintReceiptTarget({ record: target.record, student: target.student });
+                    }
+                  }}
+                  activeOpacity={0.8}
+                >
                   <Feather name="printer" size={15} color="#fff" />
-                  <Text style={[cd.btnTxt, { color: '#fff' }]}>Print PDF</Text>
+                  <Text style={[cd.btnTxt, { color: '#fff' }]}>Print Receipt</Text>
                 </TouchableOpacity>
               </View>
               <TouchableOpacity style={[cd.btn, { width: '100%', borderColor: colors.border, borderWidth: 1 }]} onPress={() => setReceiptModal(null)} activeOpacity={0.8}>
@@ -2226,6 +2245,14 @@ export default function FinanceScreen() {
           </View>
         </View>
       </Modal>
+
+      <ReceiptPrintModal
+        visible={!!printReceiptTarget}
+        record={printReceiptTarget?.record ?? null}
+        student={printReceiptTarget?.student}
+        branding={documentBranding}
+        onClose={() => setPrintReceiptTarget(null)}
+      />
     </View>
   );
 }
