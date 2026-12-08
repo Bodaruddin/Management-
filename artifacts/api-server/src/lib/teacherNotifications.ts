@@ -100,6 +100,7 @@ async function loadState(): Promise<NotificationState> {
   const defaults = emptyState();
   const rawSchedule = isRecord(value.schedule) ? value.schedule : {};
   const schedule: DailyNotificationSchedule = {
+    id: typeof rawSchedule.id === "string" && rawSchedule.id.trim() ? rawSchedule.id.trim() : undefined,
     enabled: rawSchedule.enabled === true,
     title: typeof rawSchedule.title === "string" ? rawSchedule.title : "",
     body: typeof rawSchedule.body === "string" ? rawSchedule.body : "",
@@ -142,6 +143,7 @@ async function loadState(): Promise<NotificationState> {
 
   let schedules: DailyNotificationSchedule[] = [];
   if (Array.isArray(value.schedules)) {
+    const usedIds = new Set<string>();
     schedules = value.schedules
       .filter((item: unknown): item is DailyNotificationSchedule => (
         isRecord(item)
@@ -150,17 +152,25 @@ async function loadState(): Promise<NotificationState> {
         && typeof item.time === "string"
         && TIME_PATTERN.test(item.time)
       ))
-      .map((s, idx) => ({
-        id: typeof s.id === "string" && s.id ? s.id : `schedule-${idx + 1}`,
-        enabled: s.enabled === true,
-        title: s.title,
-        body: s.body,
-        time: s.time,
-        timeZone: typeof s.timeZone === "string" ? s.timeZone : defaultTimeZone,
-        teacherId: typeof s.teacherId === "string" ? s.teacherId : null,
-        lastSentDate: typeof s.lastSentDate === "string" ? s.lastSentDate : null,
-        createdAt: typeof s.createdAt === "string" ? s.createdAt : new Date().toISOString(),
-      }));
+      .map((s, idx) => {
+        const rawId = typeof s.id === "string" && s.id.trim() ? s.id.trim() : "";
+        let id = rawId || `schedule-${idx + 1}`;
+        while (usedIds.has(id)) {
+          id = `${id}-${idx + 1}`;
+        }
+        usedIds.add(id);
+        return {
+          id,
+          enabled: s.enabled === true,
+          title: s.title,
+          body: s.body,
+          time: s.time,
+          timeZone: typeof s.timeZone === "string" ? s.timeZone : defaultTimeZone,
+          teacherId: typeof s.teacherId === "string" ? s.teacherId : null,
+          lastSentDate: typeof s.lastSentDate === "string" ? s.lastSentDate : null,
+          createdAt: typeof s.createdAt === "string" ? s.createdAt : new Date().toISOString(),
+        };
+      });
   }
 
   if (schedules.length === 0 && (schedule.title.trim() || schedule.enabled)) {
@@ -353,26 +363,29 @@ export async function saveDailyNotificationSchedule(input: {
   teacherId: string | null;
 }): Promise<DailyNotificationSchedule> {
   return updateState((state) => {
-    const target = input.id ? state.schedules.find((s) => s.id === input.id) : undefined;
+    const normalizedId = typeof input.id === "string" && input.id.trim() ? input.id.trim() : undefined;
+    const existing = normalizedId ? state.schedules.find((s) => s.id === normalizedId) : undefined;
+    let target: DailyNotificationSchedule;
 
-    if (target) {
+    if (existing) {
       const isConfigChanged =
-        target.time !== input.time ||
-        target.title !== input.title ||
-        target.body !== input.body ||
-        target.teacherId !== input.teacherId;
+        existing.time !== input.time ||
+        existing.title !== input.title ||
+        existing.body !== input.body ||
+        existing.teacherId !== input.teacherId;
 
-      target.enabled = input.enabled;
-      target.title = input.title;
-      target.body = input.body;
-      target.time = input.time;
-      target.teacherId = input.teacherId;
+      existing.enabled = input.enabled;
+      existing.title = input.title;
+      existing.body = input.body;
+      existing.time = input.time;
+      existing.teacherId = input.teacherId;
       if (isConfigChanged) {
-        target.lastSentDate = null;
+        existing.lastSentDate = null;
       }
+      target = existing;
     } else {
       target = {
-        id: input.id || randomUUID(),
+        id: normalizedId || randomUUID(),
         enabled: input.enabled,
         title: input.title,
         body: input.body,

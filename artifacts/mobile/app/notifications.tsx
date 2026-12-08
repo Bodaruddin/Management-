@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useState } from "react";
 import {
   ActivityIndicator,
   Linking,
@@ -151,7 +151,7 @@ export default function NotificationsScreen() {
   const [scheduleBody, setScheduleBody] = useState("");
   const [scheduleTime, setScheduleTime] = useState("08:00");
   const [scheduleTeacherId, setScheduleTeacherId] = useState<string | null>(null);
-  const didHydrateSchedule = useRef(false);
+  const [scheduleFormError, setScheduleFormError] = useState("");
   const unreadInboxCount = inboxQuery.data?.notifications?.filter((item) => !item.read).length ?? 0;
   const adminNotificationCount = adminQuery.data?.history?.length ?? 0;
   const bellCount = isAdmin ? 0 : unreadInboxCount;
@@ -165,17 +165,6 @@ export default function NotificationsScreen() {
   const editMutation = useEditAdminNotification();
   const deleteAdminMutation = useDeleteAdminNotification();
   const deleteTeacherMutation = useDeleteTeacherInboxNotification();
-
-  useEffect(() => {
-    const schedule = adminQuery.data?.schedule;
-    if (!schedule || didHydrateSchedule.current) return;
-    setScheduleEnabled(schedule.enabled);
-    setScheduleTitle(schedule.title);
-    setScheduleBody(schedule.body);
-    setScheduleTime(schedule.time);
-    setScheduleTeacherId(schedule.teacherId ?? null);
-    didHydrateSchedule.current = true;
-  }, [adminQuery.data]);
 
   const sendMutation = useSendTeacherNotification({
     mutation: {
@@ -193,11 +182,18 @@ export default function NotificationsScreen() {
   });
   const scheduleMutation = useSaveDailyNotificationSchedule({
     mutation: {
-      onSuccess: () => {
-        setFeedback(scheduleEnabled ? "Daily notification schedule saved." : "Daily notification schedule turned off.");
+      onSuccess: (saved) => {
+        setScheduleFormError("");
+        setShowScheduleForm(false);
+        setEditingScheduleId(null);
+        setFeedback(saved.enabled ? "Daily notification schedule saved." : "Daily notification schedule turned off.");
         void adminQuery.refetch();
       },
-      onError: (error) => setFeedback(errorText(error, "Could not save the daily schedule.")),
+      onError: (error) => {
+        const msg = errorText(error, "Could not save the daily schedule.");
+        setScheduleFormError(msg);
+        setFeedback(msg);
+      },
     },
   });
   const markReadMutation = useMarkTeacherNotificationRead({
@@ -232,6 +228,7 @@ export default function NotificationsScreen() {
   };
 
   const openNewScheduleForm = () => {
+    setScheduleFormError("");
     setEditingScheduleId(null);
     setScheduleEnabled(true);
     setScheduleTitle("");
@@ -242,6 +239,7 @@ export default function NotificationsScreen() {
   };
 
   const openEditSchedule = (item: any) => {
+    setScheduleFormError("");
     setEditingScheduleId(item.id ?? null);
     setScheduleEnabled(item.enabled);
     setScheduleTitle(item.title);
@@ -252,28 +250,33 @@ export default function NotificationsScreen() {
   };
 
   const saveSchedule = () => {
-    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(scheduleTime)) {
-      setFeedback("Enter a valid time in 24-hour format, such as 08:30.");
+    const trimmedTime = scheduleTime.trim();
+    const normalizedTime = /^\d:[0-5]\d$/.test(trimmedTime) ? `0${trimmedTime}` : trimmedTime;
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(normalizedTime)) {
+      const msg = "Enter a valid time in 24-hour format, such as 08:30 or 14:00.";
+      setScheduleFormError(msg);
+      setFeedback(msg);
       return;
     }
     const cleanTitle = scheduleTitle.trim();
     const cleanBody = scheduleBody.trim();
     if (!cleanTitle || !cleanBody) {
-      setFeedback("Add a title and message for the daily notification.");
+      const msg = "Add a title and message for the daily notification.";
+      setScheduleFormError(msg);
+      setFeedback(msg);
       return;
     }
+    setScheduleFormError("");
     scheduleMutation.mutate({
       data: {
-        id: editingScheduleId ?? undefined,
+        ...(editingScheduleId ? { id: editingScheduleId } : {}),
         enabled: scheduleEnabled,
         title: cleanTitle,
         body: cleanBody,
-        time: scheduleTime,
+        time: normalizedTime,
         teacherId: scheduleTeacherId,
       },
     });
-    setShowScheduleForm(false);
-    setEditingScheduleId(null);
   };
 
   const toggleSchedule = (item: any) => {
@@ -774,6 +777,12 @@ export default function NotificationsScreen() {
                     textAlignVertical="top"
                     style={[inputStyle, { minHeight: 88 }]}
                   />
+
+                  {scheduleFormError ? (
+                    <Text style={{ color: C.red, fontSize: 12, fontWeight: "600", marginTop: 8 }}>
+                      {scheduleFormError}
+                    </Text>
+                  ) : null}
 
                   <View style={{ flexDirection: "row", gap: 10, marginTop: 12 }}>
                     <Pressable
