@@ -1237,7 +1237,20 @@ export default function AdminDashboard() {
   };
 
   const switchAdminToTeacher = async () => {
-    const result = await switchToTeacher();
+    const linkedTeacher = user?.linkedTeacherId
+      ? teachers.find(t => String(t.id) === String(user.linkedTeacherId)) ?? null
+      : null;
+    const result = await switchToTeacher({
+      offline: isOffline,
+      fallbackTeacher: linkedTeacher
+        ? {
+            id: linkedTeacher.id,
+            name: linkedTeacher.name,
+            username: linkedTeacher.username,
+            permissions: linkedTeacher.permissions,
+          }
+        : null,
+    });
     if (!result.success) {
       Alert.alert('Switch unavailable', result.error ?? 'Link this admin to a teacher profile first.');
       return;

@@ -1302,9 +1302,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
         if (cached) {
           hasCachedDataRef.current = true;
-          hasLoadedRealDataRef.current = true;
-          setState(cached.state);
-          setLastSyncedAt(cached.meta.lastSyncedAt);
+          if (!hasLoadedRealDataRef.current) {
+            hasLoadedRealDataRef.current = true;
+            setState(cached.state);
+            setLastSyncedAt(cached.meta.lastSyncedAt);
+          }
         }
         cacheHydratedRef.current = true;
       } catch (err) {
