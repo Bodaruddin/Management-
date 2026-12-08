@@ -7,7 +7,6 @@ import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AppState, Platform, View } from 'react-native';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
-import { OfflineSyncBanner } from '@/components/OfflineSyncBanner';
 import { AuthProvider } from '@/context/AuthContext';
 import { AppProvider } from '@/context/AppContext';
 import { DbSetupProvider } from '@/context/DbSetupContext';
@@ -193,7 +192,6 @@ function RootLayoutNav() {
 
   return (
     <View style={{ flex: 1 }}>
-      <OfflineSyncBanner />
       <Stack screenOptions={{ headerShown: false }}>
         <Stack.Screen name="db-setup" options={{ animation: 'fade' }} />
         <Stack.Screen name="(tabs)" />
