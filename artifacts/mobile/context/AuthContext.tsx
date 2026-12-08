@@ -3,6 +3,7 @@ import { AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getApiBase } from '@/constants/api';
 import { setAuthTokenGetter } from '@workspace/api-client-react';
+import { loadCachedAppState } from '@/utils/offlineSync';
 
 export interface AuthUser {
   id: string;
@@ -37,8 +38,20 @@ interface AuthContextType {
   createAdminUser: (data: { name: string; username: string; password: string; linkedTeacherId?: string | null }) => Promise<{ success: boolean; error?: string }>;
   updateAdminUser: (id: string, data: { name?: string; password?: string; linkedTeacherId?: string | null }) => Promise<{ success: boolean; error?: string }>;
   forceLogoutTeacher: (teacherId: string) => Promise<{ success: boolean; error?: string; revokedSessions?: number }>;
-  switchToTeacher: () => Promise<{ success: boolean; error?: string }>;
+  switchToTeacher: (options?: SwitchToTeacherOptions) => Promise<{ success: boolean; error?: string }>;
   switchToAdmin: () => Promise<{ success: boolean; error?: string }>;
+}
+
+export interface SwitchToTeacherFallback {
+  id: string;
+  name: string;
+  username?: string;
+  permissions?: Partial<NonNullable<AuthUser['permissions']>>;
+}
+
+export interface SwitchToTeacherOptions {
+  offline?: boolean;
+  fallbackTeacher?: SwitchToTeacherFallback | null;
 }
 
 export interface AdminUser {
@@ -53,8 +66,128 @@ const AuthContext = createContext<AuthContextType | null>(null);
 
 const AUTH_KEY = '@school_auth_user';
 const ADMIN_SESSION_KEY = '@school_admin_session';
+const LINKED_TEACHER_CACHE_KEY = '@school_linked_teacher_cache';
 export const AUTH_TOKEN_KEY = '@school_auth_session_token';
 const SESSION_CHECK_INTERVAL_MS = 20_000;
+const SWITCH_REQUEST_TIMEOUT_MS = 4_500;
+const UPGRADE_REQUEST_TIMEOUT_MS = 6_000;
+
+const DEFAULT_TEACHER_PERMISSIONS: NonNullable<AuthUser['permissions']> = {
+  addStudent: false,
+  feeCollection: false,
+  manageClasses: false,
+  manageExams: false,
+  manageResults: false,
+  promoteStudents: false,
+  sendFeeReminder: false,
+  allowMarkEdit: false,
+  reEnrollFace: false,
+  facelessAttendance: false,
+};
+
+function buildTeacherUser(
+  adminId: string,
+  teacher: {
+    id: string;
+    name?: string;
+    username?: string;
+    permissions?: Partial<NonNullable<AuthUser['permissions']>>;
+  },
+  fallbackName: string,
+  fallbackUsername: string,
+): AuthUser {
+  return {
+    id: String(teacher.id),
+    name: teacher.name?.trim() ? teacher.name : fallbackName,
+    username: teacher.username?.trim() ? teacher.username : fallbackUsername,
+    role: 'teacher',
+    isAdminTeacher: true,
+    adminId,
+    permissions: {
+      ...DEFAULT_TEACHER_PERMISSIONS,
+      ...(teacher.permissions ?? {}),
+    },
+  };
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function saveCachedLinkedTeacher(adminId: string, teacherUser: AuthUser): Promise<void> {
+  try {
+    const raw = await AsyncStorage.getItem(LINKED_TEACHER_CACHE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, SwitchToTeacherFallback>) : {};
+    map[adminId] = {
+      id: teacherUser.id,
+      name: teacherUser.name,
+      username: teacherUser.username,
+      permissions: teacherUser.permissions,
+    };
+    await AsyncStorage.setItem(LINKED_TEACHER_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    // Best-effort cache write; never block panel switching.
+  }
+}
+
+async function resolveOfflineLinkedTeacher(
+  adminUser: AuthUser,
+  fallbackTeacher?: SwitchToTeacherFallback | null,
+): Promise<SwitchToTeacherFallback> {
+  const linkedId = String(adminUser.linkedTeacherId ?? '');
+
+  if (fallbackTeacher && String(fallbackTeacher.id) === linkedId) {
+    return fallbackTeacher;
+  }
+
+  try {
+    const cachedApp = await loadCachedAppState<{ teachers?: any[] }>({ teachers: [] });
+    const cachedTeachers = cachedApp?.state?.teachers;
+    if (Array.isArray(cachedTeachers)) {
+      const match = cachedTeachers.find(item => String(item?.id) === linkedId);
+      if (match) {
+        return {
+          id: String(match.id),
+          name: typeof match.name === 'string' ? match.name : adminUser.name,
+          username: typeof match.username === 'string' ? match.username : adminUser.username,
+          permissions: match.permissions ?? undefined,
+        };
+      }
+    }
+  } catch {
+    // Fall through to dedicated linked-teacher cache.
+  }
+
+  try {
+    const raw = await AsyncStorage.getItem(LINKED_TEACHER_CACHE_KEY);
+    if (raw) {
+      const map = JSON.parse(raw) as Record<string, SwitchToTeacherFallback>;
+      const cached = map?.[adminUser.id];
+      if (cached && String(cached.id) === linkedId) {
+        return cached;
+      }
+    }
+  } catch {
+    // Fall through to minimal linked-teacher profile.
+  }
+
+  return {
+    id: linkedId,
+    name: adminUser.name,
+    username: adminUser.username,
+    permissions: DEFAULT_TEACHER_PERMISSIONS,
+  };
+}
 
 async function readApiError(response: Response): Promise<string | undefined> {
   try {
@@ -133,7 +266,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [sessionToken]);
 
   const clearLocalSession = useCallback(async () => {
-    await AsyncStorage.multiRemove([AUTH_KEY, ADMIN_SESSION_KEY, AUTH_TOKEN_KEY]);
+    await AsyncStorage.multiRemove([AUTH_KEY, ADMIN_SESSION_KEY, AUTH_TOKEN_KEY, LINKED_TEACHER_CACHE_KEY]);
     setUser(null);
     setSessionToken(null);
   }, []);
@@ -173,6 +306,63 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!mounted || checking) return;
       checking = true;
       try {
+        // If this admin switched into the Teacher Panel while offline, the
+        // session temporarily keeps the admin token. Once internet returns,
+        // silently upgrade it to a dedicated server-issued teacher session.
+        if (user.role === 'teacher' && user.isAdminTeacher) {
+          const storedAdmin = await AsyncStorage.getItem(ADMIN_SESSION_KEY);
+          if (storedAdmin) {
+            try {
+              const snapshot = JSON.parse(storedAdmin) as { user?: AuthUser; sessionToken?: unknown };
+              const adminUser = snapshot.user;
+              const adminToken = typeof snapshot.sessionToken === 'string' ? snapshot.sessionToken : null;
+              if (adminUser?.id && adminToken && adminToken === sessionToken) {
+                const upgradeRes = await fetchWithTimeout(
+                  `${getApiBase()}/api/settings/admin-users/${encodeURIComponent(adminUser.id)}/switch-teacher`,
+                  {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${adminToken}`,
+                    },
+                  },
+                  UPGRADE_REQUEST_TIMEOUT_MS,
+                );
+                if (mounted && upgradeRes.status === 401) {
+                  await clearLocalSession();
+                  return;
+                }
+                if (mounted && upgradeRes.ok) {
+                  const teacher = await upgradeRes.json();
+                  if (!mounted) return;
+                  if (typeof teacher.sessionToken === 'string' && teacher.sessionToken) {
+                    const upgradedUser = buildTeacherUser(
+                      adminUser.id,
+                      teacher,
+                      user.name,
+                      user.username,
+                    );
+                    await AsyncStorage.multiSet([
+                      [AUTH_KEY, JSON.stringify(upgradedUser)],
+                      [AUTH_TOKEN_KEY, teacher.sessionToken],
+                    ]);
+                    void saveCachedLinkedTeacher(adminUser.id, upgradedUser);
+                    if (mounted) {
+                      setSessionToken(teacher.sessionToken);
+                      setUser(upgradedUser);
+                    }
+                  }
+                }
+                return;
+              }
+            } catch {
+              // Still offline or server unreachable; keep the offline-switched
+              // teacher session active and retry on the next check.
+              return;
+            }
+          }
+        }
+
         const response = await fetch(`${getApiBase()}/api/auth/session`, {
           headers: { Authorization: `Bearer ${sessionToken}` },
         });
@@ -379,50 +569,75 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const switchToTeacher = async (): Promise<{ success: boolean; error?: string }> => {
+  const switchToTeacher = async (
+    options?: SwitchToTeacherOptions,
+  ): Promise<{ success: boolean; error?: string }> => {
     if (!user || user.role !== 'admin' || !user.linkedTeacherId) {
       return { success: false, error: 'Link this administrator to a teacher profile first.' };
     }
     if (!sessionToken) {
       return { success: false, error: 'Your administrator session has expired. Please sign in again.' };
     }
+
+    const completeOfflineSwitch = async (): Promise<{ success: boolean; error?: string }> => {
+      try {
+        const offlineTeacher = await resolveOfflineLinkedTeacher(user, options?.fallbackTeacher);
+        const teacherUser = buildTeacherUser(user.id, offlineTeacher, user.name, user.username);
+        // Keep the existing admin token active while offline so returning to
+        // Admin Panel does not revoke it; validateSession upgrades it to a
+        // dedicated teacher token automatically once internet returns.
+        await AsyncStorage.multiSet([
+          [ADMIN_SESSION_KEY, JSON.stringify({ user, sessionToken })],
+          [AUTH_KEY, JSON.stringify(teacherUser)],
+          [AUTH_TOKEN_KEY, sessionToken],
+        ]);
+        void saveCachedLinkedTeacher(user.id, teacherUser);
+        setUser(teacherUser);
+        return { success: true };
+      } catch {
+        return { success: false, error: 'Could not switch panels while offline. Please try again.' };
+      }
+    };
+
+    if (options?.offline) {
+      return completeOfflineSwitch();
+    }
+
     try {
-      const res = await fetch(`${getApiBase()}/api/settings/admin-users/${encodeURIComponent(user.id)}/switch-teacher`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${sessionToken}`,
+      const res = await fetchWithTimeout(
+        `${getApiBase()}/api/settings/admin-users/${encodeURIComponent(user.id)}/switch-teacher`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${sessionToken}`,
+          },
         },
-      });
-      if (!res.ok) return { success: false, error: (await readApiError(res)) ?? `Server error (${res.status})` };
+        SWITCH_REQUEST_TIMEOUT_MS,
+      );
+      if (!res.ok) {
+        // Explicit client/auth rejection from a reachable server should be surfaced.
+        if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 404) {
+          return { success: false, error: (await readApiError(res)) ?? `Server error (${res.status})` };
+        }
+        return completeOfflineSwitch();
+      }
       const teacher = await res.json();
       if (typeof teacher.sessionToken !== 'string' || !teacher.sessionToken) {
-        return { success: false, error: 'The server could not start a secure teacher session. Please try again.' };
+        return completeOfflineSwitch();
       }
-      const teacherUser: AuthUser = {
-        id: teacher.id,
-        name: teacher.name,
-        username: teacher.username,
-        role: 'teacher',
-        isAdminTeacher: true,
-        adminId: user.id,
-        permissions: {
-          addStudent: false, feeCollection: false, manageClasses: false, manageExams: false,
-          manageResults: false, promoteStudents: false, sendFeeReminder: false,
-          allowMarkEdit: false, reEnrollFace: false, facelessAttendance: false,
-          ...(teacher.permissions ?? {}),
-        },
-      };
+      const teacherUser = buildTeacherUser(user.id, teacher, user.name, user.username);
       await AsyncStorage.multiSet([
         [ADMIN_SESSION_KEY, JSON.stringify({ user, sessionToken })],
         [AUTH_KEY, JSON.stringify(teacherUser)],
         [AUTH_TOKEN_KEY, teacher.sessionToken],
       ]);
+      void saveCachedLinkedTeacher(user.id, teacherUser);
       setSessionToken(teacher.sessionToken);
       setUser(teacherUser);
       return { success: true };
     } catch {
-      return { success: false, error: 'Could not switch panels. Please try again.' };
+      return completeOfflineSwitch();
     }
   };
 
