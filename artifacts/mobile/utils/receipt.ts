@@ -1053,13 +1053,363 @@ _${SCHOOL_INFO.email}_`;
   }
 }
 
-// ─── Premium salary receipt ───────────────────────────────────────────────────
-export async function printSalarySlip(
+// ─── Salary Receipt Helpers & Multi-Size Templates (58mm / 80mm / A5 / A4) ───
+function getSalaryReceiptNumber(record: SalaryRecord): string {
+  return record.receiptNumber ?? record.id.slice(-8).toUpperCase();
+}
+
+function buildThermalSalaryReceiptHTML(
+  record: SalaryRecord,
+  size: '58mm' | '80mm',
+  teacher?: Teacher,
+): string {
+  const is58 = size === '58mm';
+  const receiptNo = getSalaryReceiptNumber(record);
+  const dateStr = record.paidDate ? formatDate(record.paidDate) : '—';
+  const periodStr = `${record.month} ${record.year}`;
+  const amtFmt = record.amount.toLocaleString('en-IN', { minimumFractionDigits: 2 });
+  const amtWords = toWords(record.amount);
+  const statusLabel = record.status === 'paid' ? 'PAID' : 'PENDING';
+
+  return `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+@page { size: ${is58 ? '58mm' : '80mm'} auto; margin: ${is58 ? '2mm' : '3mm'}; }
+body {
+  font-family: 'Courier New', Courier, monospace, Arial, sans-serif;
+  background: #ffffff;
+  color: #000000;
+  width: ${is58 ? '54mm' : '74mm'};
+  margin: 0 auto;
+  padding: ${is58 ? '2px 2px 10px' : '4px 4px 12px'};
+  font-size: ${is58 ? '10px' : '11.5px'};
+  line-height: 1.35;
+}
+.center { text-align: center; }
+.bold { font-weight: 700; }
+.sch-name {
+  font-family: Arial, sans-serif;
+  font-size: ${is58 ? '12px' : '14px'};
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+  line-height: 1.2;
+}
+.sch-sub {
+  font-size: ${is58 ? '8.5px' : '10px'};
+  margin-top: 2px;
+}
+.title-box {
+  margin: 6px 0;
+  padding: 3px 0;
+  border-top: 1.5px dashed #000;
+  border-bottom: 1.5px dashed #000;
+  font-family: Arial, sans-serif;
+  font-size: ${is58 ? '11px' : '13px'};
+  font-weight: 900;
+  letter-spacing: 1px;
+  text-align: center;
+}
+.sep {
+  border-top: 1px dashed #000;
+  margin: 6px 0;
+}
+.row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 6px;
+  margin-bottom: 3px;
+}
+.row:last-child { margin-bottom: 0; }
+.lbl { font-weight: 700; flex-shrink: 0; }
+.val { text-align: right; word-break: break-word; }
+.item-hdr {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 700;
+  border-bottom: 1px dashed #000;
+  padding-bottom: 3px;
+  margin-bottom: 4px;
+}
+.total-box {
+  border-top: 1.5px solid #000;
+  border-bottom: 1.5px solid #000;
+  padding: 5px 0;
+  margin: 6px 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-family: Arial, sans-serif;
+  font-size: ${is58 ? '12px' : '14px'};
+  font-weight: 900;
+}
+.words {
+  font-size: ${is58 ? '8.5px' : '9.5px'};
+  margin-bottom: 4px;
+}
+.sig {
+  margin-top: 18px;
+  display: flex;
+  justify-content: space-between;
+  font-size: ${is58 ? '8px' : '9px'};
+}
+.sig-col {
+  text-align: center;
+  width: 46%;
+}
+.sig-line {
+  border-top: 1px solid #000;
+  margin-bottom: 2px;
+}
+.footer {
+  margin-top: 8px;
+  padding-top: 5px;
+  border-top: 1px dashed #000;
+  text-align: center;
+  font-size: ${is58 ? '8px' : '9px'};
+}
+</style>
+</head>
+<body>
+  <div class="center">
+    <div class="sch-name">${escapeHtml(SCHOOL_INFO.name)}</div>
+    <div class="sch-sub">${escapeHtml(SCHOOL_INFO.address)}</div>
+    <div class="sch-sub">Ph: ${escapeHtml(SCHOOL_INFO.contact)}</div>
+  </div>
+
+  <div class="title-box">SALARY RECEIPT</div>
+
+  <div class="row"><span class="lbl">Receipt No:</span><span class="val bold">${escapeHtml(receiptNo)}</span></div>
+  <div class="row"><span class="lbl">Pay Period:</span><span class="val bold">${escapeHtml(periodStr)}</span></div>
+  <div class="row"><span class="lbl">Paid Date:</span><span class="val">${escapeHtml(dateStr)}</span></div>
+
+  <div class="sep"></div>
+
+  <div class="row"><span class="lbl">Teacher:</span><span class="val bold">${escapeHtml(record.teacherName)}</span></div>
+  ${teacher?.subject ? `<div class="row"><span class="lbl">Subject:</span><span class="val">${escapeHtml(teacher.subject)}</span></div>` : ''}
+  ${teacher?.mobileNumber ? `<div class="row"><span class="lbl">Mobile:</span><span class="val">${escapeHtml(teacher.mobileNumber)}</span></div>` : ''}
+
+  <div class="sep"></div>
+
+  <div class="item-hdr">
+    <span>Particulars</span>
+    <span>Amount (Rs)</span>
+  </div>
+  <div class="row">
+    <span>Salary (${escapeHtml(periodStr)})</span>
+    <span class="val bold">${amtFmt}</span>
+  </div>
+
+  <div class="total-box">
+    <span>NET PAID</span>
+    <span>Rs. ${amtFmt}</span>
+  </div>
+
+  <div class="words"><span class="bold">In Words:</span> ${escapeHtml(amtWords)}</div>
+
+  <div class="sep"></div>
+
+  <div class="row"><span class="lbl">Pay Mode:</span><span class="val">Cash / Bank</span></div>
+  <div class="row"><span class="lbl">Status:</span><span class="val bold">${statusLabel}</span></div>
+
+  <div class="sig">
+    <div class="sig-col">
+      <div class="sig-line"></div>
+      <div>Teacher</div>
+    </div>
+    <div class="sig-col">
+      <div class="sig-line"></div>
+      <div>Authorised</div>
+    </div>
+  </div>
+
+  <div class="footer">
+    <div>Computer-generated salary receipt.</div>
+    <div class="bold" style="margin-top:2px;">Thank You!</div>
+  </div>
+</body>
+</html>`;
+}
+
+function buildA5SalaryReceiptHTML(
   record: SalaryRecord,
   teacher?: Teacher,
   branding?: DocumentBranding,
-) {
-  const html = `<!DOCTYPE html>
+): string {
+  const receiptNo = getSalaryReceiptNumber(record);
+  const dateStr = record.paidDate ? formatDate(record.paidDate) : '—';
+  const periodStr = `${record.month} ${record.year}`;
+  const amtFmt = record.amount.toLocaleString('en-IN', { minimumFractionDigits: 2 });
+  const amtWords = toWords(record.amount);
+  const statusLabel = record.status === 'paid' ? 'PAID' : 'PENDING';
+
+  return `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+@page { size: A5 portrait; margin: 7mm; }
+body { font-family: Arial, sans-serif; background: #fff; color: #17233d; font-size: 10px; }
+.page { width: 100%; max-width: 520px; margin: 0 auto; padding: 12px 14px; background: #fff; border: 1px solid #d8e1ee; border-top: 6px solid #0b2b55; }
+.hdr { display: flex; align-items: center; gap: 10px; padding-bottom: 10px; }
+.logo-wrap { width: 54px; height: 54px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; border-radius: 50%; overflow: hidden; }
+.school-info { flex: 1; }
+.sch-name { font-size: 13.5px; font-weight: 900; color: #0b2b55; text-transform: uppercase; line-height: 1.18; }
+.sch-row { margin-top: 3px; font-size: 8.5px; color: #59677c; }
+.rhs { flex-shrink: 0; min-width: 118px; text-align: right; }
+.rhs-title { color: #0b2b55; font-size: 13.5px; font-weight: 900; letter-spacing: 0.6px; margin-bottom: 5px; }
+.meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; text-align: center; }
+.meta-box { border: 1px solid #d7e1ee; border-radius: 4px; overflow: hidden; }
+.meta-label { background: #0b2b55; color: #fff; font-size: 6.5px; font-weight: 800; padding: 3px 2px; }
+.meta-value { color: #17233d; font-size: 8px; font-weight: 700; padding: 4px 2px; white-space: nowrap; }
+.rule { height: 2.5px; background: linear-gradient(90deg,#0b2b55 0%,#0b2b55 78%,#d9a832 78%,#d9a832 100%); margin-bottom: 10px; }
+.stu-card { border: 1px solid #d8e1ee; border-radius: 7px; display: flex; align-items: center; gap: 10px; padding: 9px 11px; margin-bottom: 10px; background: #f8fafd; }
+.stu-fields { flex: 1; }
+.f-row { display: flex; font-size: 9.5px; margin-bottom: 3.5px; }
+.f-row:last-child { margin-bottom: 0; }
+.f-lbl { font-weight: 800; color: #65748a; width: 88px; flex-shrink: 0; text-transform: uppercase; font-size: 7.8px; }
+.f-sep { margin: 0 5px; color: #b48627; }
+.f-val { color: #17233d; font-weight: 700; }
+.mo-box { flex-shrink: 0; min-width: 82px; text-align: center; }
+.mo-lbl { background: #d9a832; color: #0b2b55; font-size: 7px; font-weight: 900; padding: 3px 4px; }
+.mo-val { border: 1px solid #d9a832; border-top: none; font-size: 8.5px; font-weight: 700; padding: 5px 4px; }
+.fee-tbl { width: 100%; border-collapse: separate; border-spacing: 0; border: 1px solid #d8e1ee; border-radius: 6px; overflow: hidden; }
+.fee-tbl .sec-hdr th { background: #0b2b55; color: #fff; text-align: left; font-size: 9px; font-weight: 800; letter-spacing: 1.2px; padding: 6px 9px; }
+.fee-tbl .col-hdr th { background: #edf2f8; color: #0b2b55; font-size: 8.5px; font-weight: 800; padding: 6px 8px; border-bottom: 1px solid #d8e1ee; }
+.fee-tbl .col-hdr th:first-child { text-align: center; width: 36px; }
+.fee-tbl .col-hdr th:nth-child(3), .fee-tbl .col-hdr th:nth-child(4) { text-align: right; width: 92px; }
+.fee-tbl td { border-bottom: 1px solid #e7edf5; padding: 7px 8px; font-size: 9.5px; }
+.fee-tbl tr:last-child td { border-bottom: none; }
+.fee-tbl td:first-child { text-align: center; color: #738197; }
+.fee-tbl td:nth-child(3), .fee-tbl td:nth-child(4) { text-align: right; }
+.words-lbl { font-size: 7.5px; color: #738197; text-transform: uppercase; margin-bottom: 2px; }
+.words-val { font-weight: 800; font-size: 9.5px; }
+.total-wrap { display: flex; height: 100%; }
+.total-lbl { background: #d9a832; color: #0b2b55; font-size: 7.5px; font-weight: 900; padding: 7px 7px; display: flex; align-items: center; white-space: nowrap; }
+.total-amt { background: #e8f5ee; color: #087443; font-size: 12.5px; font-weight: 900; padding: 7px 9px; display: flex; align-items: center; flex: 1; justify-content: flex-end; }
+.bottom { display: flex; gap: 8px; margin-top: 10px; }
+.b-box { flex: 1; border: 1px solid #d8e1ee; border-radius: 6px; overflow: hidden; }
+.b-hdr { padding: 6px 9px; background: #f8fafd; border-bottom: 1px solid #e4ebf4; font-size: 8.5px; font-weight: 900; color: #0b2b55; }
+.b-body { padding: 7px 9px; }
+.p-row { display: flex; font-size: 8.8px; margin-bottom: 4px; }
+.p-row:last-child { margin-bottom: 0; }
+.p-lbl { font-weight: 700; color: #738197; width: 72px; flex-shrink: 0; }
+.p-val { color: #17233d; font-weight: 600; }
+.note { font-size: 8.2px; color: #526176; margin-bottom: 3px; }
+.sig-row { display: flex; justify-content: space-between; align-items: flex-end; margin-top: 18px; padding-top: 10px; border-top: 1px solid #d8e1ee; }
+.sig-col { text-align: center; min-width: 110px; }
+.sig-line { width: 105px; border-top: 1px solid #526176; margin: 0 auto 4px; }
+.sig-lbl { font-size: 7.5px; color: #738197; text-transform: uppercase; }
+.footer { text-align: center; margin-top: 10px; padding-top: 7px; border-top: 1px solid #e2e9f2; color: #8a96a8; font-size: 7.5px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="hdr">
+    <div class="logo-wrap">${schoolLogoHtml(branding, 54)}</div>
+    <div class="school-info">
+      <div class="sch-name">${escapeHtml(SCHOOL_INFO.name)}</div>
+      <div class="sch-row">${escapeHtml(SCHOOL_INFO.address)}</div>
+      <div class="sch-row">Contact: ${escapeHtml(SCHOOL_INFO.contact)} · ${escapeHtml(SCHOOL_INFO.email)}</div>
+    </div>
+    <div class="rhs">
+      <div class="rhs-title">SALARY RECEIPT</div>
+      <div class="meta-grid">
+        <div class="meta-box"><div class="meta-label">RECEIPT NO.</div><div class="meta-value">${escapeHtml(receiptNo)}</div></div>
+        <div class="meta-box"><div class="meta-label">PAY DATE</div><div class="meta-value">${escapeHtml(dateStr)}</div></div>
+      </div>
+    </div>
+  </div>
+  <div class="rule"></div>
+  <div class="stu-card">
+    <div class="stu-fields">
+      <div class="f-row"><span class="f-lbl">Teacher Name</span><span class="f-sep">:</span><span class="f-val">${escapeHtml(record.teacherName)}</span></div>
+      ${teacher?.subject ? `<div class="f-row"><span class="f-lbl">Subject</span><span class="f-sep">:</span><span class="f-val">${escapeHtml(teacher.subject)}</span></div>` : ''}
+      ${teacher?.mobileNumber ? `<div class="f-row"><span class="f-lbl">Mobile</span><span class="f-sep">:</span><span class="f-val">${escapeHtml(teacher.mobileNumber)}</span></div>` : ''}
+    </div>
+    <div class="mo-box">
+      <div class="mo-lbl">PAY PERIOD</div>
+      <div class="mo-val">${escapeHtml(periodStr)}</div>
+    </div>
+  </div>
+  <table class="fee-tbl">
+    <tr class="sec-hdr"><th colspan="4">SALARY PAYMENT DETAILS</th></tr>
+    <tr class="col-hdr">
+      <th>SL</th>
+      <th>PARTICULARS</th>
+      <th>STATUS</th>
+      <th>AMOUNT (₹)</th>
+    </tr>
+    <tr>
+      <td>01</td>
+      <td>Monthly Salary — ${escapeHtml(periodStr)}</td>
+      <td style="color:#087443;font-weight:700">${statusLabel}</td>
+      <td style="font-weight:700">${amtFmt}</td>
+    </tr>
+    <tr>
+      <td colspan="2">
+        <div class="words-lbl">Amount in Words:</div>
+        <div class="words-val">${escapeHtml(amtWords)}</div>
+      </td>
+      <td colspan="2" style="padding:0;border-left:1px solid #d8e1ee;">
+        <div class="total-wrap">
+          <div class="total-lbl">NET PAID</div>
+          <div class="total-amt">₹ ${amtFmt}</div>
+        </div>
+      </td>
+    </tr>
+  </table>
+  <div class="bottom">
+    <div class="b-box">
+      <div class="b-hdr">PAYMENT INFORMATION</div>
+      <div class="b-body">
+        <div class="p-row"><span class="p-lbl">Pay Period:</span><span class="p-val">${escapeHtml(periodStr)}</span></div>
+        <div class="p-row"><span class="p-lbl">Pay Date:</span><span class="p-val">${escapeHtml(dateStr)}</span></div>
+        <div class="p-row"><span class="p-lbl">Pay Mode:</span><span class="p-val">Cash / Bank Transfer</span></div>
+      </div>
+    </div>
+    <div class="b-box">
+      <div class="b-hdr">IMPORTANT NOTES</div>
+      <div class="b-body">
+        <div class="note">• Official salary payment receipt.</div>
+        <div class="note">• Salary payment completed successfully.</div>
+        <div class="note">• Keep this receipt for your records.</div>
+      </div>
+    </div>
+  </div>
+  <div class="sig-row">
+    <div class="sig-col">
+      <div class="sig-line"></div>
+      <div class="sig-lbl">Teacher's Signature</div>
+    </div>
+    <div class="sig-col">
+      <div class="sig-line"></div>
+      <div class="sig-lbl">Authorised Signature</div>
+    </div>
+  </div>
+  <div class="footer">
+    <strong>${escapeHtml(SCHOOL_INFO.name)}</strong> · ${escapeHtml(SCHOOL_INFO.email)}
+  </div>
+</div>
+</body>
+</html>`;
+}
+
+function buildA4SalaryReceiptHTML(
+  record: SalaryRecord,
+  teacher?: Teacher,
+  branding?: DocumentBranding,
+): string {
+  const receiptNo = getSalaryReceiptNumber(record);
+  const amtWords = toWords(record.amount);
+  return `<!DOCTYPE html>
 <html><head><meta charset="utf-8"/>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -1090,6 +1440,7 @@ export async function printSalarySlip(
   .salary-label { color: #d9a832; font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 1.8px; margin-bottom: 7px; }
   .salary-value { color: #fff; font-size: 40px; font-weight: 900; letter-spacing: .5px; }
   .period { color: rgba(255,255,255,.76); font-size: 11px; margin-top: 7px; }
+  .words-pill { color: rgba(255,255,255,.88); font-size: 10.5px; margin-top: 6px; font-style: italic; }
   .status-badge { display: inline-block; background: #18a66d; color: #fff; font-size: 9px; font-weight: 900; padding: 6px 15px; border-radius: 20px; margin-top: 12px; letter-spacing: .7px; }
   .closing { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 24px; }
   .closing-box { border: 1px solid #d8e1ee; border-radius: 8px; padding: 12px 14px; background: #f8fafd; }
@@ -1110,7 +1461,7 @@ export async function printSalarySlip(
 </div>
 <div class="rule"></div>
 <div class="receipt-meta">
-  <div><div class="meta-label">Receipt number</div><div class="meta-value">${escapeHtml(record.receiptNumber ?? '—')}</div></div>
+  <div><div class="meta-label">Receipt number</div><div class="meta-value">${escapeHtml(receiptNo)}</div></div>
   <div><div class="meta-label">Pay period</div><div class="meta-value">${escapeHtml(record.month)} ${record.year}</div></div>
   <div class="paid-pill">✓ PAID</div>
 </div>
@@ -1132,6 +1483,7 @@ export async function printSalarySlip(
   <div class="salary-label">Net salary paid</div>
   <div class="salary-value">₹${record.amount.toLocaleString('en-IN')}</div>
   <div class="period">Payment for ${escapeHtml(record.month)} ${record.year}</div>
+  <div class="words-pill">${escapeHtml(amtWords)}</div>
   <div class="status-badge">PAYMENT RECEIVED</div>
 </div>
 <div class="closing">
@@ -1150,9 +1502,234 @@ export async function printSalarySlip(
 </div>
 </div>
 </body></html>`;
-  await printOrShare(
+}
+
+export function buildSalaryReceiptHTML(
+  record: SalaryRecord,
+  teacher?: Teacher,
+  branding?: DocumentBranding,
+  paperSize: ReceiptPaperSize = 'a4',
+): string {
+  if (paperSize === '58mm' || paperSize === '80mm') {
+    return buildThermalSalaryReceiptHTML(record, paperSize, teacher);
+  }
+  if (paperSize === 'a5') {
+    return buildA5SalaryReceiptHTML(record, teacher, branding);
+  }
+  return buildA4SalaryReceiptHTML(record, teacher, branding);
+}
+
+export function buildEscPosSalaryReceiptBase64(
+  record: SalaryRecord,
+  paperSize: ReceiptPaperSize,
+  teacher?: Teacher,
+): string {
+  const cols = paperSize === '58mm' ? 32 : 48;
+  const dash = '-'.repeat(cols);
+  const eq = '='.repeat(cols);
+
+  const receiptNo = getSalaryReceiptNumber(record);
+  const dateStr = record.paidDate ? formatDate(record.paidDate) : '-';
+  const periodStr = `${record.month} ${record.year}`;
+  const amtFmt = record.amount.toLocaleString('en-IN', { minimumFractionDigits: 2 });
+  const amtWords = toWords(record.amount);
+  const statusLabel = record.status === 'paid' ? 'PAID' : 'PENDING';
+
+  const bytes: number[] = [];
+  const push = (...arr: number[]) => bytes.push(...arr);
+  const pushText = (line: string) => {
+    const clean = toAscii(line);
+    for (let i = 0; i < clean.length; i += 1) {
+      bytes.push(clean.charCodeAt(i) & 0x7f);
+    }
+    bytes.push(0x0a);
+  };
+
+  // ESC @ (Initialize)
+  push(0x1b, 0x40);
+  // Center + Bold
+  push(0x1b, 0x61, 0x01);
+  push(0x1b, 0x45, 0x01);
+  for (const line of wrapText(SCHOOL_INFO.name.toUpperCase(), cols)) pushText(line);
+  push(0x1b, 0x45, 0x00);
+  for (const line of wrapText(SCHOOL_INFO.address, cols)) pushText(line);
+  pushText(`Ph: ${SCHOOL_INFO.contact}`);
+  pushText(dash);
+  push(0x1b, 0x45, 0x01);
+  pushText('SALARY RECEIPT');
+  push(0x1b, 0x45, 0x00);
+  pushText(dash);
+
+  // Left align details
+  push(0x1b, 0x61, 0x00);
+  pushText(formatRow('Receipt No:', receiptNo, cols));
+  pushText(formatRow('Pay Period:', periodStr, cols));
+  pushText(formatRow('Paid Date:', dateStr, cols));
+  pushText(dash);
+  pushText(formatRow('Teacher:', record.teacherName, cols));
+  if (teacher?.subject) pushText(formatRow('Subject:', teacher.subject, cols));
+  if (teacher?.mobileNumber) pushText(formatRow('Mobile:', teacher.mobileNumber, cols));
+  pushText(dash);
+
+  push(0x1b, 0x45, 0x01);
+  pushText(formatRow('Particulars', 'Amount', cols));
+  push(0x1b, 0x45, 0x00);
+  pushText(formatRow(`Salary ${periodStr}`, `Rs.${amtFmt}`, cols));
+  pushText(eq);
+
+  // Bold Total
+  push(0x1b, 0x45, 0x01);
+  pushText(formatRow('NET SALARY PAID:', `Rs.${amtFmt}`, cols));
+  push(0x1b, 0x45, 0x00);
+  pushText(eq);
+
+  for (const line of wrapText(`In Words: ${amtWords}`, cols)) pushText(line);
+  pushText(dash);
+  pushText(formatRow('Pay Mode:', 'Cash / Bank', cols));
+  pushText(formatRow('Status:', statusLabel, cols));
+  pushText(dash);
+
+  // Center footer
+  push(0x1b, 0x61, 0x01);
+  pushText('Computer-generated salary receipt.');
+  push(0x1b, 0x45, 0x01);
+  pushText('Thank You!');
+  push(0x1b, 0x45, 0x00);
+
+  // Feed 4 lines + partial cut (GS V 66 0)
+  push(0x1b, 0x64, 0x04);
+  push(0x1d, 0x56, 0x42, 0x00);
+
+  return bytesToBase64(bytes);
+}
+
+// ─── Public: Print / Share Salary Receipt with Paper Size & Printer Selection ─
+export async function printSalaryReceiptWithOptions(
+  record: SalaryRecord,
+  options: FeeReceiptPrintOptions,
+  teacher?: Teacher,
+  branding?: DocumentBranding,
+): Promise<void> {
+  const paper =
+    RECEIPT_PAPER_OPTIONS.find((item) => item.id === options.paperSize) ??
+    RECEIPT_PAPER_OPTIONS[3];
+  const html = buildSalaryReceiptHTML(record, teacher, branding, paper.id);
+  const safeName = record.teacherName.replace(/\s+/g, '_');
+  const filename = `SalaryReceipt_${safeName}_${record.month}_${record.year}_${paper.shortLabel}`;
+
+  if (Platform.OS === 'web') {
+    const win = window.open('', '_blank');
+    if (win) {
+      win.document.write(html);
+      win.document.close();
+      win.print();
+    }
+    return;
+  }
+
+  // Share / Save sized PDF
+  if (options.action === 'share_pdf') {
+    await generateAndSharePdf(html, filename, paper.widthPt, paper.heightPt);
+    return;
+  }
+
+  // Wi-Fi / Network / AirPrint Printer (direct system print dialog)
+  if (options.printerType === 'wifi') {
+    try {
+      await Print.printAsync({
+        html,
+        width: paper.widthPt,
+        height: paper.heightPt,
+      });
+    } catch {
+      Alert.alert(
+        'Printer Unavailable',
+        'Could not open the Wi-Fi print dialog. Would you like to share or save the PDF receipt instead?',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Share PDF',
+            onPress: () => {
+              void generateAndSharePdf(html, filename, paper.widthPt, paper.heightPt);
+            },
+          },
+        ],
+      );
+    }
+    return;
+  }
+
+  // Bluetooth Printer options
+  const btMode: BluetoothPrintMode = options.bluetoothMode ?? 'app_pdf';
+
+  if (btMode === 'rawbt_escpos') {
+    const base64 = buildEscPosSalaryReceiptBase64(record, paper.id, teacher);
+    const rawbtUrl = `rawbt:base64,${base64}`;
+    try {
+      await Linking.openURL(rawbtUrl);
+      return;
+    } catch {
+      Alert.alert(
+        'RawBT App Not Found',
+        'Direct ESC/POS Bluetooth printing uses the RawBT driver app on Android. Send the thermal-sized PDF to your installed Bluetooth printer app instead?',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Send to Bluetooth App',
+            onPress: () => {
+              void generateAndSharePdf(
+                html,
+                `Print via Bluetooth (${paper.shortLabel})`,
+                paper.widthPt,
+                paper.heightPt,
+              );
+            },
+          },
+          {
+            text: 'System Print',
+            onPress: () => {
+              void Print.printAsync({ html, width: paper.widthPt, height: paper.heightPt });
+            },
+          },
+        ],
+      );
+      return;
+    }
+  }
+
+  if (btMode === 'system_print') {
+    try {
+      await Print.printAsync({
+        html,
+        width: paper.widthPt,
+        height: paper.heightPt,
+      });
+    } catch {
+      await generateAndSharePdf(html, filename, paper.widthPt, paper.heightPt);
+    }
+    return;
+  }
+
+  // Default Bluetooth mode ('app_pdf'): generates exact thermal/page width PDF and opens Android chooser
+  await generateAndSharePdf(
     html,
-    `SalarySlip_${record.teacherName.replace(/\s+/g, '_')}_${record.month}_${record.year}`,
+    `Bluetooth Print (${paper.shortLabel}) - ${filename}`,
+    paper.widthPt,
+    paper.heightPt,
+  );
+}
+
+// ─── Public: Backward-compatible default A4 Salary Receipt Share ──────────────
+export async function printSalarySlip(
+  record: SalaryRecord,
+  teacher?: Teacher,
+  branding?: DocumentBranding,
+) {
+  await printSalaryReceiptWithOptions(
+    record,
+    { paperSize: 'a4', printerType: 'wifi', action: 'share_pdf' },
+    teacher,
+    branding,
   );
 }
 

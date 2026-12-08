@@ -1,13 +1,13 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { View, Text, StyleSheet, FlatList, Platform, TouchableOpacity } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
-import { useApp, compareSalaryRecordsNewestFirst } from '@/context/AppContext';
+import { useApp, SalaryRecord, compareSalaryRecordsNewestFirst } from '@/context/AppContext';
 import EmptyState from '@/components/EmptyState';
-import { printSalarySlip } from '@/utils/receipt';
+import ReceiptPrintModal from '@/components/ReceiptPrintModal';
 import { calculateTeacherMonthlySalary, getTeacherSalaryBreakdown } from '@/utils/teacherSalary';
 
 const salaryMonthNames = [
@@ -102,10 +102,10 @@ export default function TeacherSalary() {
     .reduce((sum, record) => sum + (Number(record.amount) || 0), 0);
   const payableSalary = Math.max(0, netSalaryTillNow - paidThisYear);
 
-  const handlePrintReceipt = (record: any) => {
-    if (myTeacher) {
-      printSalarySlip(record, myTeacher, documentBranding);
-    }
+  const [printSalaryTarget, setPrintSalaryTarget] = useState<SalaryRecord | null>(null);
+
+  const handlePrintReceipt = (record: SalaryRecord) => {
+    setPrintSalaryTarget(record);
   };
 
   const s = styles(colors);
@@ -219,6 +219,14 @@ export default function TeacherSalary() {
             </View>
           </View>
         )}
+      />
+
+      <ReceiptPrintModal
+        visible={!!printSalaryTarget}
+        salaryRecord={printSalaryTarget}
+        teacher={myTeacher}
+        branding={documentBranding}
+        onClose={() => setPrintSalaryTarget(null)}
       />
     </View>
   );
