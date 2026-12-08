@@ -17,6 +17,7 @@ import { daysUntilBirthday, isBirthdayToday, extractMMDD } from '@/utils/dateUti
 import { mergeBirthdayPeople } from '@/utils/birthdayPeople';
 import { sendBirthdayCardWhatsApp, sendReminderWhatsApp } from '@/utils/reminder';
 import { getApiBase } from '@/constants/api';
+import { ConnectionStatusPill } from '@/components/ConnectionStatusPill';
 import {
   useGetAdminNotifications,
   getGetAdminNotificationsQueryKey,
@@ -167,8 +168,9 @@ function AppHeader({ onAvatarPress, userName }: { onAvatarPress: () => void; use
           />
           <Text style={ah.title} numberOfLines={2}>DR. APJ ABDUL KALAM{'\n'}JATIYA VIDYALAYA</Text>
         </View>
-        {/* Right: notifications + avatar */}
+        {/* Right: online/offline status + notifications + avatar */}
         <View style={ah.right}>
+          <ConnectionStatusPill variant="light" />
           <TouchableOpacity
             style={ah.notificationBtn}
             activeOpacity={0.75}
@@ -206,11 +208,11 @@ const ah = StyleSheet.create({
     elevation: 4,
     zIndex: 10,
   },
-  inner: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  left: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  logoImg: { width: 40, height: 40 },
-  title: { fontSize: 11, fontWeight: '800', color: '#0C1F4A', letterSpacing: -0.1, flexShrink: 1, lineHeight: 15 },
-  right: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  inner: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  left: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 },
+  logoImg: { width: 36, height: 36, flexShrink: 0 },
+  title: { fontSize: 10.5, fontWeight: '800', color: '#0C1F4A', letterSpacing: -0.1, flexShrink: 1, lineHeight: 14 },
+  right: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 },
   notificationBtn: {
     width: 36, height: 36, borderRadius: 18,
     backgroundColor: '#F1F5F9', alignItems: 'center', justifyContent: 'center',

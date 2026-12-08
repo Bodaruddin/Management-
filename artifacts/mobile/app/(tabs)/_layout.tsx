@@ -9,6 +9,7 @@ import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import { Tabs, useRouter } from 'expo-router';
 import { NativeTabs } from 'expo-router/unstable-native-tabs';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ConnectionStatusPill } from '@/components/ConnectionStatusPill';
 
 // ─── Visible tab definitions ───────────────────────────────────────────────────
 const TABS = [
@@ -210,6 +211,11 @@ function ClassicTabLayout() {
         },
         headerTintColor: '#fff',
         headerTitleStyle: { fontWeight: '800', fontSize: 17, letterSpacing: 0.2 },
+        headerRight: () => (
+          <View style={{ marginRight: 14 }}>
+            <ConnectionStatusPill variant="dark" />
+          </View>
+        ),
       }}
     >
       <Tabs.Screen name="index"    options={{ title: 'Dashboard', headerShown: false }} />

@@ -23,6 +23,7 @@ import { isBirthdayToday, daysUntilBirthday, extractMMDD } from '@/utils/dateUti
 import { mergeBirthdayPeople } from '@/utils/birthdayPeople';
 import { sendBirthdayCardWhatsApp, sendReminderWhatsApp } from '@/utils/reminder';
 import PremiumAlert from '@/components/PremiumAlert';
+import { ConnectionStatusPill } from '@/components/ConnectionStatusPill';
 import {
   useGetTeacherNotificationInbox,
   getGetTeacherNotificationInboxQueryKey,
@@ -482,9 +483,10 @@ export default function TeacherDashboard() {
               style={s.schoolLogo}
               resizeMode="contain"
             />
-            <Text style={s.schoolName}>DR. APJ ABDUL KALAM{'\n'}JATIYA VIDYALAYA</Text>
+            <Text style={s.schoolName} numberOfLines={2}>DR. APJ ABDUL KALAM{'\n'}JATIYA VIDYALAYA</Text>
           </View>
           <View style={s.topBarActions}>
+            <ConnectionStatusPill variant="dark" />
             <TouchableOpacity
               style={s.notificationButton}
               activeOpacity={0.8}
@@ -1523,9 +1525,9 @@ const s = StyleSheet.create({
   },
   topBar: {
     flexDirection: 'row', justifyContent: 'space-between',
-    alignItems: 'center', marginBottom: 22,
+    alignItems: 'center', gap: 8, marginBottom: 22,
   },
-  topBarActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  topBarActions: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 },
   notificationButton: {
     width: 40, height: 40, borderRadius: 20,
     backgroundColor: 'rgba(255,255,255,0.14)',
@@ -1553,11 +1555,11 @@ const s = StyleSheet.create({
     fontWeight: '800',
   },
   schoolBadge: {
-    flexDirection: 'row', alignItems: 'center', gap: 8,
+    flexDirection: 'row', alignItems: 'center', gap: 7,
     backgroundColor: 'rgba(255,255,255,0.12)',
-    borderRadius: 18, paddingHorizontal: 10, paddingVertical: 7,
+    borderRadius: 16, paddingHorizontal: 8, paddingVertical: 6,
     borderWidth: 1, borderColor: 'rgba(255,255,255,0.2)',
-    maxWidth: '72%',
+    flex: 1, minWidth: 0,
   },
   schoolLogo: { width: 32, height: 32, flexShrink: 0 },
   schoolName: { fontSize: 10, fontWeight: '800', color: '#fff', lineHeight: 14, flexShrink: 1 },
