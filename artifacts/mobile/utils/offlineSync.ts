@@ -1,23 +1,35 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as FileSystem from 'expo-file-system/legacy';
+import { Platform } from 'react-native';
 
-// ─── Storage Keys (partitioned to stay well under Android 2MB SQLite row limit) ──
-const CACHE_PREFIX = '@school_offline_cache_v1_';
-const CACHE_META_KEY = `${CACHE_PREFIX}meta`;
+// ─── Storage Locations ────────────────────────────────────────────────────────
+// On Android, AsyncStorage uses SQLite with a 2 MB CursorWindow limit per
+// multiGet and a 6 MB default total database size cap — which silently fails
+// once school records include student/teacher photos or branding signatures.
+// On native (Android/iOS), we store the cache and offline queue as atomic JSON
+// files in FileSystem.documentDirectory (no 2 MB / 6 MB SQLite cap), with
+// single-key AsyncStorage fallback for Web and legacy migration.
+const CACHE_META_KEY = '@school_offline_cache_v1_meta';
 const CACHE_SLICE_KEYS = {
-  core: `${CACHE_PREFIX}core`,
-  students: `${CACHE_PREFIX}students`,
-  attendance: `${CACHE_PREFIX}attendance`,
-  exams: `${CACHE_PREFIX}exams`,
-  fees: `${CACHE_PREFIX}fees`,
-  finance: `${CACHE_PREFIX}finance`,
-  teacher: `${CACHE_PREFIX}teacher`,
+  core: '@school_offline_cache_v1_core',
+  students: '@school_offline_cache_v1_students',
+  attendance: '@school_offline_cache_v1_attendance',
+  exams: '@school_offline_cache_v1_exams',
+  fees: '@school_offline_cache_v1_fees',
+  finance: '@school_offline_cache_v1_finance',
+  teacher: '@school_offline_cache_v1_teacher',
 } as const;
 
 export const OFFLINE_QUEUE_KEY = '@school_offline_queue_v1';
 
-const MAX_SLICE_BYTES = 1_400_000; // Safe margin below Android 2MB CursorWindow limit
+const CACHE_FILE_NAME = 'school_offline_cache_v2.json';
+const CACHE_TMP_FILE_NAME = 'school_offline_cache_v2.tmp.json';
+const QUEUE_FILE_NAME = 'school_offline_queue_v2.json';
+const QUEUE_TMP_FILE_NAME = 'school_offline_queue_v2.tmp.json';
+
+const MAX_ASYNC_SLICE_BYTES = 800_000; // Keep Web/AsyncStorage fallback slices safely under 1 MB
 const SYNC_REQUEST_TIMEOUT_MS = 12_000;
-const PING_TIMEOUT_MS = 5_000;
+const PING_TIMEOUT_MS = 4_500;
 
 export interface OfflineMutation {
   id: string;
@@ -42,43 +54,135 @@ export interface FlushQueueResult {
   remainingCount: number;
 }
 
+interface NativeCachePayload {
+  meta: OfflineCacheMeta;
+  state: Record<string, any>;
+}
+
+function getNativeDocDir(): string | null {
+  if (Platform.OS === 'web') return null;
+  const dir = FileSystem.documentDirectory;
+  return typeof dir === 'string' && dir.length > 0 ? dir : null;
+}
+
+async function writeFileAtomic(fileName: string, tmpFileName: string, content: string): Promise<boolean> {
+  const dir = getNativeDocDir();
+  if (!dir) return false;
+  const targetUri = `${dir}${fileName}`;
+  const tmpUri = `${dir}${tmpFileName}`;
+  await FileSystem.writeAsStringAsync(tmpUri, content);
+  await FileSystem.deleteAsync(targetUri, { idempotent: true });
+  await FileSystem.moveAsync({ from: tmpUri, to: targetUri });
+  return true;
+}
+
+async function readNativeFile(fileName: string): Promise<string | null> {
+  const dir = getNativeDocDir();
+  if (!dir) return null;
+  const targetUri = `${dir}${fileName}`;
+  const info = await FileSystem.getInfoAsync(targetUri);
+  if (!info.exists) return null;
+  return FileSystem.readAsStringAsync(targetUri);
+}
+
+// ─── Meaningful State Guard ───────────────────────────────────────────────────
+const STATE_COLLECTION_KEYS = [
+  'classes',
+  'sections',
+  'students',
+  'teachers',
+  'subjects',
+  'feeTypes',
+  'attendanceRecords',
+  'exams',
+  'examResults',
+  'feeRecords',
+  'expenses',
+  'salaryRecords',
+  'promotionRecords',
+  'markSubmissions',
+  'inactivationRequests',
+  'alumni',
+  'teacherAttendanceRecords',
+  'teacherLeaves',
+  'teacherHolidays',
+] as const;
+
+export function hasMeaningfulAppState(state: Record<string, any> | null | undefined): boolean {
+  if (!state || typeof state !== 'object') return false;
+  for (const key of STATE_COLLECTION_KEYS) {
+    const val = state[key];
+    if (Array.isArray(val) && val.length > 0) return true;
+  }
+  return false;
+}
+
 // ─── Network Error Classification ─────────────────────────────────────────────
 export function isOfflineNetworkError(error: unknown): boolean {
   if (!error) return false;
-  if (typeof error === 'object' && error !== null) {
+  if (error instanceof TypeError) return true;
+  if (typeof error === 'object') {
     const maybeStatus = (error as { status?: number }).status;
     if (typeof maybeStatus === 'number') {
-      // 502/503/504 are transient server/gateway outages; 4xx are real server rejections
-      return maybeStatus === 502 || maybeStatus === 503 || maybeStatus === 504;
+      if (maybeStatus >= 400 && maybeStatus < 500) return false;
+      return maybeStatus === 0 || maybeStatus >= 500;
     }
     const name = String((error as { name?: string }).name ?? '');
-    if (name === 'AbortError' || name === 'TimeoutError') return true;
+    if (name === 'AbortError' || name === 'TimeoutError' || name === 'TypeError') return true;
   }
   const msg = error instanceof Error ? error.message : String(error);
   const lower = msg.toLowerCase();
 
   // Explicit 4xx HTTP errors from our API helpers are server rejections, NOT offline
   if (/failed:\s*4\d\d\b/.test(lower)) return false;
-  if (/failed:\s*(502|503|504)\b/.test(lower)) return true;
+  if (/failed:\s*5\d\d\b/.test(lower)) return true;
 
   return (
     lower.includes('network request failed') ||
     lower.includes('failed to fetch') ||
     lower.includes('networkerror') ||
+    lower.includes('network error') ||
     lower.includes('load failed') ||
     lower.includes('offline') ||
-    lower.includes('internet connection') ||
+    lower.includes('internet') ||
     lower.includes('timed out') ||
     lower.includes('timeout') ||
     lower.includes('aborted') ||
     lower.includes('econnrefused') ||
+    lower.includes('econnreset') ||
     lower.includes('enotfound') ||
+    lower.includes('eai_again') ||
+    lower.includes('enetunreach') ||
+    lower.includes('ehostunreach') ||
     lower.includes('socket') ||
-    lower.includes('cannot connect')
+    lower.includes('cannot connect') ||
+    lower.includes('unable to resolve host') ||
+    lower.includes('no address associated') ||
+    lower.includes('failed to connect') ||
+    lower.includes('connection refused') ||
+    lower.includes('connection reset') ||
+    lower.includes('connection abort') ||
+    lower.includes('unreachable') ||
+    lower.includes('java.net.') ||
+    lower.includes('nsurlerror')
   );
 }
 
-// ─── Partitioned Local AppState Cache ─────────────────────────────────────────
+// ─── Serialized Cache & Queue Operations ──────────────────────────────────────
+let cacheOpChain: Promise<unknown> = Promise.resolve();
+function serializeCacheOp<T>(fn: () => Promise<T>): Promise<T> {
+  const next = cacheOpChain.then(fn, fn);
+  cacheOpChain = next.then(() => undefined, () => undefined);
+  return next;
+}
+
+let queueOpChain: Promise<unknown> = Promise.resolve();
+function serializeQueueOp<T>(fn: () => Promise<T>): Promise<T> {
+  const next = queueOpChain.then(fn, fn);
+  queueOpChain = next.then(() => undefined, () => undefined);
+  return next;
+}
+
 function stripLargeDataUrls<T>(items: T[]): T[] {
   if (!Array.isArray(items)) return items;
   return items.map((item) => {
@@ -86,7 +190,7 @@ function stripLargeDataUrls<T>(items: T[]): T[] {
     const copy = { ...(item as Record<string, unknown>) };
     for (const key of ['photo', 'documentBase64']) {
       const val = copy[key];
-      if (typeof val === 'string' && val.length > 30_000) {
+      if (typeof val === 'string' && val.length > 20_000) {
         delete copy[key];
       }
     }
@@ -94,136 +198,204 @@ function stripLargeDataUrls<T>(items: T[]): T[] {
   });
 }
 
+function stripLargeBranding(branding: Record<string, any> | null | undefined): Record<string, any> | null {
+  if (!branding || typeof branding !== 'object') return null;
+  const copy = { ...branding };
+  for (const key of Object.keys(copy)) {
+    const val = copy[key];
+    if (typeof val === 'string' && val.length > 40_000) {
+      copy[key] = null;
+    }
+  }
+  return copy;
+}
+
 function safeSerializeSlice(value: unknown, fallbackShrink?: () => unknown): string {
   const json = JSON.stringify(value);
-  if (json.length <= MAX_SLICE_BYTES || !fallbackShrink) {
+  if (json.length <= MAX_ASYNC_SLICE_BYTES || !fallbackShrink) {
     return json;
   }
   return JSON.stringify(fallbackShrink());
 }
 
+async function readExistingMeta(): Promise<OfflineCacheMeta | null> {
+  try {
+    const nativeRaw = await readNativeFile(CACHE_FILE_NAME);
+    if (nativeRaw) {
+      const parsed = JSON.parse(nativeRaw) as Partial<NativeCachePayload>;
+      if (parsed?.meta) return parsed.meta;
+    }
+  } catch {
+    // Ignore native meta read failure
+  }
+  try {
+    const raw = await AsyncStorage.getItem(CACHE_META_KEY);
+    return raw ? (JSON.parse(raw) as OfflineCacheMeta) : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function saveCachedAppState(
   state: Record<string, any>,
   lastSyncedAt?: string | null,
+  options?: { allowEmpty?: boolean },
 ): Promise<void> {
-  try {
-    const existingMetaRaw = await AsyncStorage.getItem(CACHE_META_KEY);
-    let prevSyncedAt: string | null = null;
-    if (existingMetaRaw) {
-      try {
-        prevSyncedAt = (JSON.parse(existingMetaRaw) as OfflineCacheMeta).lastSyncedAt ?? null;
-      } catch {
-        prevSyncedAt = null;
+  return serializeCacheOp(async () => {
+    try {
+      // Never wipe an existing local cache with an empty initial DEFAULT_STATE
+      if (!options?.allowEmpty && !hasMeaningfulAppState(state)) {
+        return;
       }
+
+      const existingMeta = await readExistingMeta();
+      const meta: OfflineCacheMeta = {
+        savedAt: new Date().toISOString(),
+        lastSyncedAt: lastSyncedAt === undefined ? (existingMeta?.lastSyncedAt ?? null) : lastSyncedAt,
+      };
+
+      // Primary path on Android/iOS: atomic JSON file in app documentDirectory
+      // (no 2 MB CursorWindow or 6 MB AsyncStorage SQLite cap).
+      if (getNativeDocDir()) {
+        try {
+          const payload: NativeCachePayload = { meta, state };
+          const wrote = await writeFileAtomic(
+            CACHE_FILE_NAME,
+            CACHE_TMP_FILE_NAME,
+            JSON.stringify(payload),
+          );
+          if (wrote) return;
+        } catch (nativeErr) {
+          console.warn('[OfflineSync] Native file cache write failed, falling back to AsyncStorage:', nativeErr);
+        }
+      }
+
+      // Fallback path (Web or if documentDirectory unavailable):
+      // Write slices individually so no single SQLite transaction/row blows up.
+      const coreSlice = {
+        classes: state.classes ?? [],
+        sections: state.sections ?? [],
+        teachers: state.teachers ?? [],
+        subjects: state.subjects ?? [],
+        feeTypes: state.feeTypes ?? [],
+        classAbsentLimits: state.classAbsentLimits ?? {},
+        documentBranding: state.documentBranding ?? null,
+        studentAttendanceHolidaySettings: state.studentAttendanceHolidaySettings ?? null,
+        teacherAttendanceSettings: state.teacherAttendanceSettings ?? null,
+      };
+      const studentsSlice = {
+        students: state.students ?? [],
+        alumni: state.alumni ?? [],
+        promotionRecords: state.promotionRecords ?? [],
+        inactivationRequests: state.inactivationRequests ?? [],
+      };
+      const attendanceSlice = { attendanceRecords: state.attendanceRecords ?? [] };
+      const examsSlice = {
+        exams: state.exams ?? [],
+        examResults: state.examResults ?? [],
+        markSubmissions: state.markSubmissions ?? [],
+        markAuditLog: state.markAuditLog ?? [],
+      };
+      const feesSlice = { feeRecords: state.feeRecords ?? [] };
+      const financeSlice = {
+        expenses: state.expenses ?? [],
+        salaryRecords: state.salaryRecords ?? [],
+      };
+      const teacherSlice = {
+        teacherAttendanceRecords: state.teacherAttendanceRecords ?? [],
+        teacherLeaves: state.teacherLeaves ?? [],
+        teacherHolidays: state.teacherHolidays ?? [],
+      };
+
+      const entries: Array<[string, string]> = [
+        [CACHE_META_KEY, JSON.stringify(meta)],
+        [
+          CACHE_SLICE_KEYS.core,
+          safeSerializeSlice(coreSlice, () => ({
+            ...coreSlice,
+            teachers: stripLargeDataUrls(coreSlice.teachers),
+            documentBranding: stripLargeBranding(coreSlice.documentBranding),
+          })),
+        ],
+        [
+          CACHE_SLICE_KEYS.students,
+          safeSerializeSlice(studentsSlice, () => ({
+            ...studentsSlice,
+            students: stripLargeDataUrls(studentsSlice.students),
+            alumni: stripLargeDataUrls(studentsSlice.alumni),
+            inactivationRequests: stripLargeDataUrls(studentsSlice.inactivationRequests),
+          })),
+        ],
+        [CACHE_SLICE_KEYS.attendance, JSON.stringify(attendanceSlice)],
+        [CACHE_SLICE_KEYS.exams, JSON.stringify(examsSlice)],
+        [CACHE_SLICE_KEYS.fees, JSON.stringify(feesSlice)],
+        [CACHE_SLICE_KEYS.finance, JSON.stringify(financeSlice)],
+        [CACHE_SLICE_KEYS.teacher, JSON.stringify(teacherSlice)],
+      ];
+
+      for (const [key, val] of entries) {
+        await AsyncStorage.setItem(key, val);
+      }
+    } catch (error) {
+      console.warn('[OfflineSync] Failed to save local cache:', error);
     }
-
-    const meta: OfflineCacheMeta = {
-      savedAt: new Date().toISOString(),
-      lastSyncedAt: lastSyncedAt === undefined ? prevSyncedAt : lastSyncedAt,
-    };
-
-    const coreSlice = {
-      classes: state.classes ?? [],
-      sections: state.sections ?? [],
-      teachers: state.teachers ?? [],
-      subjects: state.subjects ?? [],
-      feeTypes: state.feeTypes ?? [],
-      classAbsentLimits: state.classAbsentLimits ?? {},
-      documentBranding: state.documentBranding ?? null,
-      studentAttendanceHolidaySettings: state.studentAttendanceHolidaySettings ?? null,
-      teacherAttendanceSettings: state.teacherAttendanceSettings ?? null,
-    };
-
-    const studentsSlice = {
-      students: state.students ?? [],
-      alumni: state.alumni ?? [],
-      promotionRecords: state.promotionRecords ?? [],
-      inactivationRequests: state.inactivationRequests ?? [],
-    };
-
-    const attendanceSlice = {
-      attendanceRecords: state.attendanceRecords ?? [],
-    };
-
-    const examsSlice = {
-      exams: state.exams ?? [],
-      examResults: state.examResults ?? [],
-      markSubmissions: state.markSubmissions ?? [],
-      markAuditLog: state.markAuditLog ?? [],
-    };
-
-    const feesSlice = {
-      feeRecords: state.feeRecords ?? [],
-    };
-
-    const financeSlice = {
-      expenses: state.expenses ?? [],
-      salaryRecords: state.salaryRecords ?? [],
-    };
-
-    const teacherSlice = {
-      teacherAttendanceRecords: state.teacherAttendanceRecords ?? [],
-      teacherLeaves: state.teacherLeaves ?? [],
-      teacherHolidays: state.teacherHolidays ?? [],
-    };
-
-    await AsyncStorage.multiSet([
-      [CACHE_META_KEY, JSON.stringify(meta)],
-      [
-        CACHE_SLICE_KEYS.core,
-        safeSerializeSlice(coreSlice, () => ({
-          ...coreSlice,
-          teachers: stripLargeDataUrls(coreSlice.teachers),
-        })),
-      ],
-      [
-        CACHE_SLICE_KEYS.students,
-        safeSerializeSlice(studentsSlice, () => ({
-          ...studentsSlice,
-          students: stripLargeDataUrls(studentsSlice.students),
-          alumni: stripLargeDataUrls(studentsSlice.alumni),
-          inactivationRequests: stripLargeDataUrls(studentsSlice.inactivationRequests),
-        })),
-      ],
-      [CACHE_SLICE_KEYS.attendance, JSON.stringify(attendanceSlice)],
-      [CACHE_SLICE_KEYS.exams, JSON.stringify(examsSlice)],
-      [CACHE_SLICE_KEYS.fees, JSON.stringify(feesSlice)],
-      [CACHE_SLICE_KEYS.finance, JSON.stringify(financeSlice)],
-      [CACHE_SLICE_KEYS.teacher, JSON.stringify(teacherSlice)],
-    ]);
-  } catch (error) {
-    console.warn('[OfflineSync] Failed to save local cache:', error);
-  }
+  });
 }
 
 export async function loadCachedAppState<T extends Record<string, any>>(
   defaultState: T,
 ): Promise<{ state: T; meta: OfflineCacheMeta } | null> {
+  // 1. Primary path on Android/iOS: read full JSON file directly from documentDirectory
+  if (getNativeDocDir()) {
+    try {
+      const raw = await readNativeFile(CACHE_FILE_NAME);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<NativeCachePayload>;
+        if (parsed?.state && typeof parsed.state === 'object' && hasMeaningfulAppState(parsed.state)) {
+          const merged: T = {
+            ...defaultState,
+            ...parsed.state,
+            documentBranding: parsed.state.documentBranding ?? defaultState.documentBranding,
+            studentAttendanceHolidaySettings:
+              parsed.state.studentAttendanceHolidaySettings ?? defaultState.studentAttendanceHolidaySettings,
+            teacherAttendanceSettings:
+              parsed.state.teacherAttendanceSettings ?? defaultState.teacherAttendanceSettings,
+          };
+          const meta: OfflineCacheMeta = parsed.meta ?? {
+            savedAt: new Date().toISOString(),
+            lastSyncedAt: null,
+          };
+          return { state: merged, meta };
+        }
+      }
+    } catch (nativeErr) {
+      console.warn('[OfflineSync] Native file cache read failed, trying AsyncStorage fallback:', nativeErr);
+    }
+  }
+
+  // 2. Fallback / migration path: read each AsyncStorage key ONE AT A TIME
+  // (never multiGet across all slices, which trips Android's 2 MB CursorWindow).
   try {
-    const keys = [CACHE_META_KEY, ...Object.values(CACHE_SLICE_KEYS)];
-    const entries = await AsyncStorage.multiGet(keys);
-    const map = new Map<string, string | null>(entries);
-    const metaRaw = map.get(CACHE_META_KEY);
+    const metaRaw = await AsyncStorage.getItem(CACHE_META_KEY);
     if (!metaRaw) return null;
 
     const meta = JSON.parse(metaRaw) as OfflineCacheMeta;
-    const parseSlice = (key: string): Record<string, any> => {
-      const raw = map.get(key);
-      if (!raw) return {};
+    const readSlice = async (key: string): Promise<Record<string, any>> => {
       try {
-        return JSON.parse(raw) as Record<string, any>;
+        const raw = await AsyncStorage.getItem(key);
+        return raw ? (JSON.parse(raw) as Record<string, any>) : {};
       } catch {
         return {};
       }
     };
 
-    const core = parseSlice(CACHE_SLICE_KEYS.core);
-    const students = parseSlice(CACHE_SLICE_KEYS.students);
-    const attendance = parseSlice(CACHE_SLICE_KEYS.attendance);
-    const exams = parseSlice(CACHE_SLICE_KEYS.exams);
-    const fees = parseSlice(CACHE_SLICE_KEYS.fees);
-    const finance = parseSlice(CACHE_SLICE_KEYS.finance);
-    const teacher = parseSlice(CACHE_SLICE_KEYS.teacher);
+    const core = await readSlice(CACHE_SLICE_KEYS.core);
+    const students = await readSlice(CACHE_SLICE_KEYS.students);
+    const attendance = await readSlice(CACHE_SLICE_KEYS.attendance);
+    const exams = await readSlice(CACHE_SLICE_KEYS.exams);
+    const fees = await readSlice(CACHE_SLICE_KEYS.fees);
+    const finance = await readSlice(CACHE_SLICE_KEYS.finance);
+    const teacher = await readSlice(CACHE_SLICE_KEYS.teacher);
 
     const merged: T = {
       ...defaultState,
@@ -241,6 +413,10 @@ export async function loadCachedAppState<T extends Record<string, any>>(
         core.teacherAttendanceSettings ?? defaultState.teacherAttendanceSettings,
     };
 
+    if (!hasMeaningfulAppState(merged)) {
+      return null;
+    }
+
     return { state: merged, meta };
   } catch (error) {
     console.warn('[OfflineSync] Failed to load local cache:', error);
@@ -249,26 +425,37 @@ export async function loadCachedAppState<T extends Record<string, any>>(
 }
 
 export async function clearCachedAppState(): Promise<void> {
-  try {
-    await AsyncStorage.multiRemove([
-      CACHE_META_KEY,
-      ...Object.values(CACHE_SLICE_KEYS),
-    ]);
-  } catch {
-    // Ignore storage clear errors
-  }
+  return serializeCacheOp(async () => {
+    try {
+      const dir = getNativeDocDir();
+      if (dir) {
+        await FileSystem.deleteAsync(`${dir}${CACHE_FILE_NAME}`, { idempotent: true });
+        await FileSystem.deleteAsync(`${dir}${CACHE_TMP_FILE_NAME}`, { idempotent: true });
+      }
+      await AsyncStorage.multiRemove([
+        CACHE_META_KEY,
+        ...Object.values(CACHE_SLICE_KEYS),
+      ]);
+    } catch {
+      // Ignore storage clear errors
+    }
+  });
 }
 
 // ─── Persistent FIFO Offline Write Queue ──────────────────────────────────────
-let queueOpChain: Promise<unknown> = Promise.resolve();
-
-function serializeQueueOp<T>(fn: () => Promise<T>): Promise<T> {
-  const next = queueOpChain.then(fn, fn);
-  queueOpChain = next.then(() => undefined, () => undefined);
-  return next;
-}
-
 export async function loadOfflineQueue(): Promise<OfflineMutation[]> {
+  if (getNativeDocDir()) {
+    try {
+      const raw = await readNativeFile(QUEUE_FILE_NAME);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed as OfflineMutation[];
+      }
+    } catch {
+      // Fall through to AsyncStorage migration check
+    }
+  }
+
   try {
     const raw = await AsyncStorage.getItem(OFFLINE_QUEUE_KEY);
     if (!raw) return [];
@@ -280,7 +467,20 @@ export async function loadOfflineQueue(): Promise<OfflineMutation[]> {
 }
 
 async function persistOfflineQueue(queue: OfflineMutation[]): Promise<void> {
-  await AsyncStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(queue));
+  const serialized = JSON.stringify(queue);
+  if (getNativeDocDir()) {
+    try {
+      const wrote = await writeFileAtomic(QUEUE_FILE_NAME, QUEUE_TMP_FILE_NAME, serialized);
+      if (wrote) {
+        // Keep legacy key clean once migrated to native file storage
+        await AsyncStorage.removeItem(OFFLINE_QUEUE_KEY).catch(() => undefined);
+        return;
+      }
+    } catch (nativeErr) {
+      console.warn('[OfflineSync] Native queue write failed, falling back to AsyncStorage:', nativeErr);
+    }
+  }
+  await AsyncStorage.setItem(OFFLINE_QUEUE_KEY, serialized);
 }
 
 export async function enqueueOfflineMutation(
@@ -302,7 +502,12 @@ export async function enqueueOfflineMutation(
 
 export async function clearOfflineQueue(): Promise<void> {
   return serializeQueueOp(async () => {
-    await AsyncStorage.removeItem(OFFLINE_QUEUE_KEY);
+    const dir = getNativeDocDir();
+    if (dir) {
+      await FileSystem.deleteAsync(`${dir}${QUEUE_FILE_NAME}`, { idempotent: true }).catch(() => undefined);
+      await FileSystem.deleteAsync(`${dir}${QUEUE_TMP_FILE_NAME}`, { idempotent: true }).catch(() => undefined);
+    }
+    await AsyncStorage.removeItem(OFFLINE_QUEUE_KEY).catch(() => undefined);
   });
 }
 
