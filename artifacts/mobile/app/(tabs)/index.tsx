@@ -39,7 +39,7 @@ function useDbStatus(reportConnectivity?: (online: boolean) => void) {
     let active = true;
     const refresh = () => {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 5_000);
+      const timeoutId = setTimeout(() => controller.abort(), 8_000);
       fetch(`${getApiBase()}/api/db-connections/active`, { signal: controller.signal, cache: 'no-store' })
         .then(r => {
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -917,7 +917,7 @@ export default function AdminDashboard() {
     user, isLoading, logout, changeAdminCredentials, listAdminUsers,
     createAdminUser, updateAdminUser, switchToTeacher,
   } = useAuth();
-  const { students, teachers, classes, feeRecords, expenses, attendanceRecords, alumni, documentBranding, updateDocumentBranding, isOffline, reportConnectivity } = useApp();
+  const { students, teachers, classes, feeRecords, expenses, attendanceRecords, alumni, documentBranding, updateDocumentBranding, isOffline, isSyncing, reportConnectivity } = useApp();
   const insets = useSafeAreaInsets();
   const dbInfo = useDbStatus(reportConnectivity);
 
@@ -1306,10 +1306,37 @@ export default function AdminDashboard() {
             onPress={() => router.push('/db-manager' as any)}
             activeOpacity={0.8}
           >
-            <View style={[dbs.dot, { backgroundColor: dbInfo.connected ? '#10B981' : (isOffline ? '#D97706' : '#94A3B8') }]} />
-            <Feather name={isOffline ? 'wifi-off' : 'database'} size={12} color={dbInfo.connected ? '#10B981' : (isOffline ? '#B45309' : '#64748B')} />
-            <Text style={[dbs.name, { color: dbInfo.connected ? '#10B981' : (isOffline ? '#B45309' : '#64748B') }]} numberOfLines={1}>
-              {isOffline ? 'Offline · Local Mode' : dbInfo.name}
+            <View
+              style={[
+                dbs.dot,
+                {
+                  backgroundColor: isOffline
+                    ? (isSyncing ? '#2563EB' : '#D97706')
+                    : (dbInfo.connected ? '#10B981' : '#94A3B8'),
+                },
+              ]}
+            />
+            <Feather
+              name={isOffline ? (isSyncing ? 'refresh-cw' : 'wifi-off') : 'database'}
+              size={12}
+              color={
+                isOffline
+                  ? (isSyncing ? '#1D4ED8' : '#B45309')
+                  : (dbInfo.connected ? '#10B981' : '#64748B')
+              }
+            />
+            <Text
+              style={[
+                dbs.name,
+                {
+                  color: isOffline
+                    ? (isSyncing ? '#1D4ED8' : '#B45309')
+                    : (dbInfo.connected ? '#10B981' : '#64748B'),
+                },
+              ]}
+              numberOfLines={1}
+            >
+              {isOffline ? (isSyncing ? 'Syncing database...' : 'Offline · Local Mode') : dbInfo.name}
             </Text>
             <Feather name="chevron-right" size={12} color="#94A3B8" />
           </TouchableOpacity>

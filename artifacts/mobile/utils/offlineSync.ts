@@ -28,8 +28,8 @@ const QUEUE_FILE_NAME = 'school_offline_queue_v2.json';
 const QUEUE_TMP_FILE_NAME = 'school_offline_queue_v2.tmp.json';
 
 const MAX_ASYNC_SLICE_BYTES = 800_000; // Keep Web/AsyncStorage fallback slices safely under 1 MB
-const SYNC_REQUEST_TIMEOUT_MS = 12_000;
-const PING_TIMEOUT_MS = 4_500;
+const SYNC_REQUEST_TIMEOUT_MS = 20_000;
+const PING_TIMEOUT_MS = 8_000;
 
 export interface OfflineMutation {
   id: string;

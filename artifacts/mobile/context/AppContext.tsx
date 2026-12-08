@@ -680,10 +680,15 @@ async function apiGet<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json();
 }
 
-const BOOTSTRAP_TIMEOUT_MS = 15_000;
-const BOOTSTRAP_FAST_TIMEOUT_MS = 6_500;
+// Full /api/bootstrap payloads can be several megabytes (students + photos +
+// attendance + finance) and take 6-20s on mobile networks. Offline detection is
+// handled first by the tiny /api/db-connections/active reachability probe, so
+// once the server is confirmed reachable we give /api/bootstrap a generous
+// timeout instead of aborting valid downloads at 6.5s.
+const BOOTSTRAP_TIMEOUT_MS = 45_000;
+const BOOTSTRAP_CACHED_TIMEOUT_MS = 45_000;
 const BOOTSTRAP_RETRY_DELAYS_MS = [500, 1_500, 3_000];
-const API_MUTATION_TIMEOUT_MS = 6_000;
+const API_MUTATION_TIMEOUT_MS = 15_000;
 
 async function fetchWithTimeout(
   url: string,
@@ -701,8 +706,8 @@ async function fetchWithTimeout(
 
 async function loadBootstrapWithRetry<T>(fastFail = false): Promise<T> {
   let lastError: unknown;
-  const maxAttempts = fastFail ? 1 : BOOTSTRAP_RETRY_DELAYS_MS.length + 1;
-  const timeoutMs = fastFail ? BOOTSTRAP_FAST_TIMEOUT_MS : BOOTSTRAP_TIMEOUT_MS;
+  const maxAttempts = fastFail ? 2 : BOOTSTRAP_RETRY_DELAYS_MS.length + 1;
+  const timeoutMs = fastFail ? BOOTSTRAP_CACHED_TIMEOUT_MS : BOOTSTRAP_TIMEOUT_MS;
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const controller = new AbortController();
@@ -1023,6 +1028,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const isOfflineRef = React.useRef(false);
   const pendingSyncCountRef = React.useRef(0);
   const loadInFlightRef = React.useRef<Promise<boolean> | null>(null);
+  const syncInFlightRef = React.useRef<Promise<boolean> | null>(null);
   const flushInFlightRef = React.useRef<Promise<{ online: boolean; syncedCount: number; remainingCount: number }> | null>(null);
   const { user, authenticatedFetch } = useAuth();
   const { isSetupComplete } = useDbSetup();
@@ -1154,6 +1160,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
 
+      // Fast-fail reachability probe (<100ms when airplane mode / data is off)
+      // before starting the large /api/bootstrap download.
+      if (flushResult.syncedCount === 0) {
+        const reachable = await checkServerReachable(getApiBase());
+        if (!reachable) {
+          updateOfflineStatus(true);
+          return false;
+        }
+      }
+
       const applyBootstrap = (data: any) => {
         const {
           classes = [], sections = [], students = [], teachers = [], subjects = [],
@@ -1242,14 +1258,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const syncPendingChanges = React.useCallback(async (): Promise<boolean> => {
     if (!user || isSetupComplete !== true) return false;
+    if (syncInFlightRef.current) return syncInFlightRef.current;
     setIsSyncing(true);
-    try {
-      const ok = await refreshAllData();
-      if (ok) loadedRef.current = true;
-      return ok;
-    } finally {
-      setIsSyncing(false);
-    }
+    const run = (async () => {
+      try {
+        const ok = await refreshAllData();
+        if (ok) loadedRef.current = true;
+        return ok;
+      } finally {
+        syncInFlightRef.current = null;
+        setIsSyncing(false);
+      }
+    })();
+    syncInFlightRef.current = run;
+    return run;
   }, [isSetupComplete, refreshAllData, user]);
 
   const reportConnectivity = React.useCallback((online: boolean) => {
