@@ -12,7 +12,7 @@ import * as Haptics from 'expo-haptics';
 import { useColors } from '@/hooks/useColors';
 import { useApp, Student, Teacher, FeeType, FeeRecord, Expense, SalaryRecord, getStudentFeeInfo, compareSalaryRecordsNewestFirst } from '@/context/AppContext';
 import EmptyState from '@/components/EmptyState';
-import { printSalarySlip, shareReceiptWhatsApp, shareSalaryReceiptWhatsApp } from '@/utils/receipt';
+import { shareReceiptWhatsApp, shareSalaryReceiptWhatsApp } from '@/utils/receipt';
 import ReceiptPrintModal from '@/components/ReceiptPrintModal';
 import { buildReminderMessage, sendReminderSMS, shareReminderImage } from '@/utils/reminder';
 import ReminderCard from '@/components/ReminderCard';
@@ -174,6 +174,7 @@ export default function FinanceScreen() {
   // ── Post-collect receipt modal ──
   const [receiptModal, setReceiptModal] = useState<{ record: any; student: Student } | null>(null);
   const [printReceiptTarget, setPrintReceiptTarget] = useState<{ record: FeeRecord; student?: Student } | null>(null);
+  const [printSalaryTarget, setPrintSalaryTarget] = useState<{ record: SalaryRecord; teacher?: Teacher } | null>(null);
 
   // ── Salary details/edit state ──
   const [salaryDetailTeacher, setSalaryDetailTeacher] = useState<Teacher | null>(null);
@@ -1036,7 +1037,7 @@ export default function FinanceScreen() {
       )}
 
       {/* ════ Salary Teacher Details Modal ════ */}
-      <Modal visible={!!salaryDetailTeacher} animationType="slide" transparent>
+      <Modal visible={!!salaryDetailTeacher && !printSalaryTarget} animationType="slide" transparent>
         <View style={salaryModal.overlay}>
           <View style={[salaryModal.sheet, { backgroundColor: colors.card }]}>
             {salaryDetailTeacher && (() => {
@@ -1122,8 +1123,8 @@ export default function FinanceScreen() {
                             <View style={{ flexDirection: 'row', gap: 11, alignItems: 'center', marginTop: 8 }}>
                               {isPaid && (
                                 <>
-                                  <TouchableOpacity onPress={() => printSalarySlip(record, salaryDetailTeacher, documentBranding)} hitSlop={{ top: 7, bottom: 7, left: 7, right: 7 }} accessibilityLabel="Download or print salary receipt">
-                                    <Feather name="download" size={15} color={colors.primary} />
+                                  <TouchableOpacity onPress={() => setPrintSalaryTarget({ record, teacher: salaryDetailTeacher })} hitSlop={{ top: 7, bottom: 7, left: 7, right: 7 }} accessibilityLabel="Print salary receipt options">
+                                    <Feather name="printer" size={15} color={colors.primary} />
                                   </TouchableOpacity>
                                   <TouchableOpacity onPress={() => shareSalaryReceiptWhatsApp(record, salaryDetailTeacher)} hitSlop={{ top: 7, bottom: 7, left: 7, right: 7 }} accessibilityLabel="Share salary receipt to teacher's mobile">
                                     <Feather name="message-circle" size={15} color="#25D366" />
@@ -2247,11 +2248,16 @@ export default function FinanceScreen() {
       </Modal>
 
       <ReceiptPrintModal
-        visible={!!printReceiptTarget}
+        visible={!!printReceiptTarget || !!printSalaryTarget}
         record={printReceiptTarget?.record ?? null}
         student={printReceiptTarget?.student}
+        salaryRecord={printSalaryTarget?.record ?? null}
+        teacher={printSalaryTarget?.teacher}
         branding={documentBranding}
-        onClose={() => setPrintReceiptTarget(null)}
+        onClose={() => {
+          setPrintReceiptTarget(null);
+          setPrintSalaryTarget(null);
+        }}
       />
     </View>
   );

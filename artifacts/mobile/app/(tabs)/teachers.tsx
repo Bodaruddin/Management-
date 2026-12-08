@@ -9,11 +9,11 @@ import * as Haptics from 'expo-haptics';
 import * as ImagePicker from 'expo-image-picker';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
-import { useApp, Teacher, compareSalaryRecordsNewestFirst } from '@/context/AppContext';
+import { useApp, Teacher, SalaryRecord, compareSalaryRecordsNewestFirst } from '@/context/AppContext';
 import EmptyState from '@/components/EmptyState';
 import SalarySuccessModal from '@/components/SalarySuccessModal';
 import PremiumAlert from '@/components/PremiumAlert';
-import { printSalarySlip as printSalaryReceipt } from '@/utils/receipt';
+import ReceiptPrintModal from '@/components/ReceiptPrintModal';
 
 const MONTH_NAMES = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 
@@ -81,6 +81,7 @@ export default function TeachersScreen() {
   const [logoutAlert, setLogoutAlert] = useState<{ variant: 'success' | 'warning'; title: string; message: string } | null>(null);
   const [confirmDeleteSalaryId, setConfirmDeleteSalaryId] = useState<string | null>(null);
   const [salarySuccess, setSalarySuccess] = useState<{ name: string; month: string; year: string; amount: number; paidDate: string; rec: any; teacher: Teacher } | null>(null);
+  const [printSalaryTarget, setPrintSalaryTarget] = useState<{ record: SalaryRecord; teacher?: Teacher } | null>(null);
   const [showTeacherSuccess, setShowTeacherSuccess] = useState(false);
 
   const now = new Date();
@@ -276,7 +277,7 @@ export default function TeachersScreen() {
       />
 
       {/* ════ Teacher Detail Modal ════ */}
-      <Modal visible={!!detailTeacher} animationType="slide" transparent>
+      <Modal visible={!!detailTeacher && !printSalaryTarget} animationType="slide" transparent>
         <View style={m.overlay}>
           <View style={[m.sheet, m.detailSheet, { backgroundColor: colors.card }]}>
             {detailTeacher && (() => {
@@ -416,7 +417,11 @@ export default function TeachersScreen() {
                               <Text style={{ fontSize: 15, fontWeight: '700', color: colors.text }}>₹{r.amount.toLocaleString('en-IN')}</Text>
                               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 }}>
                                 {r.status === 'paid' && (
-                                  <TouchableOpacity onPress={() => printSalaryReceipt(r, detailTeacher, documentBranding)}>
+                                  <TouchableOpacity
+                                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                    accessibilityLabel="Print salary receipt options"
+                                    onPress={() => setPrintSalaryTarget({ record: r, teacher: detailTeacher })}
+                                  >
                                     <Feather name="printer" size={14} color={colors.primary} />
                                   </TouchableOpacity>
                                 )}
@@ -692,8 +697,11 @@ export default function TeachersScreen() {
         paidDate={salarySuccess?.paidDate ?? ''}
         onDismiss={() => setSalarySuccess(null)}
         onPrint={() => {
-          if (salarySuccess) printSalaryReceipt(salarySuccess.rec, salarySuccess.teacher, documentBranding);
-          setSalarySuccess(null);
+          if (salarySuccess) {
+            const target = salarySuccess;
+            setSalarySuccess(null);
+            setPrintSalaryTarget({ record: target.rec, teacher: target.teacher });
+          }
         }}
       />
       <PremiumAlert
@@ -730,6 +738,14 @@ export default function TeachersScreen() {
           </View>
         </View>
       </Modal>
+
+      <ReceiptPrintModal
+        visible={!!printSalaryTarget}
+        salaryRecord={printSalaryTarget?.record ?? null}
+        teacher={printSalaryTarget?.teacher}
+        branding={documentBranding}
+        onClose={() => setPrintSalaryTarget(null)}
+      />
     </View>
   );
 }

@@ -13,10 +13,11 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useColors } from '@/hooks/useColors';
-import { DocumentBranding, FeeRecord, Student } from '@/context/AppContext';
+import { DocumentBranding, FeeRecord, SalaryRecord, Student, Teacher } from '@/context/AppContext';
 import {
   BluetoothPrintMode,
   printFeeReceiptWithOptions,
+  printSalaryReceiptWithOptions,
   RECEIPT_PAPER_OPTIONS,
   ReceiptPaperSize,
   ReceiptPrinterType,
@@ -32,8 +33,10 @@ interface SavedPrintPrefs {
 
 interface ReceiptPrintModalProps {
   visible: boolean;
-  record: FeeRecord | null;
+  record?: FeeRecord | null;
   student?: Student;
+  salaryRecord?: SalaryRecord | null;
+  teacher?: Teacher;
   branding?: DocumentBranding;
   onClose: () => void;
 }
@@ -58,8 +61,10 @@ const BLUETOOTH_MODES: { id: BluetoothPrintMode; label: string; hint: string }[]
 
 export default function ReceiptPrintModal({
   visible,
-  record,
+  record = null,
   student,
+  salaryRecord = null,
+  teacher,
   branding,
   onClose,
 }: ReceiptPrintModalProps) {
@@ -132,21 +137,38 @@ export default function ReceiptPrintModal({
     persistPrefs({ paperSize, printerType, bluetoothMode: nextMode });
   };
 
+  const hasTarget = Boolean(record || salaryRecord);
+  const isSalary = Boolean(salaryRecord && !record);
+
   const handlePrint = async (action: 'print' | 'share_pdf') => {
-    if (!record || isPrinting) return;
+    if (!hasTarget || isPrinting) return;
     setIsPrinting(true);
     try {
-      await printFeeReceiptWithOptions(
-        record,
-        {
-          paperSize,
-          printerType,
-          bluetoothMode,
-          action,
-        },
-        student,
-        branding,
-      );
+      if (salaryRecord && !record) {
+        await printSalaryReceiptWithOptions(
+          salaryRecord,
+          {
+            paperSize,
+            printerType,
+            bluetoothMode,
+            action,
+          },
+          teacher,
+          branding,
+        );
+      } else if (record) {
+        await printFeeReceiptWithOptions(
+          record,
+          {
+            paperSize,
+            printerType,
+            bluetoothMode,
+            action,
+          },
+          student,
+          branding,
+        );
+      }
       onClose();
     } finally {
       setIsPrinting(false);
@@ -157,7 +179,7 @@ export default function ReceiptPrintModal({
     RECEIPT_PAPER_OPTIONS.find((opt) => opt.id === paperSize) ?? RECEIPT_PAPER_OPTIONS[3];
 
   return (
-    <Modal visible={visible && !!record} animationType="slide" transparent onRequestClose={onClose}>
+    <Modal visible={visible && hasTarget} animationType="slide" transparent onRequestClose={onClose}>
       <View style={s.overlay}>
         <View style={[s.sheet, { backgroundColor: colors.card }]}>
           {/* Header */}
@@ -167,7 +189,9 @@ export default function ReceiptPrintModal({
                 <Feather name="printer" size={18} color={colors.primary} />
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={[s.title, { color: colors.text }]}>Print Payment Receipt</Text>
+                <Text style={[s.title, { color: colors.text }]}>
+                  {isSalary ? 'Print Salary Receipt' : 'Print Payment Receipt'}
+                </Text>
                 <Text style={[s.subtitle, { color: colors.mutedForeground }]} numberOfLines={1}>
                   Choose printer type &amp; receipt paper size
                 </Text>
@@ -189,7 +213,7 @@ export default function ReceiptPrintModal({
             showsVerticalScrollIndicator={false}
           >
             {/* Receipt Summary Banner */}
-            {record && (
+            {record ? (
               <View
                 style={[
                   s.summaryCard,
@@ -211,7 +235,30 @@ export default function ReceiptPrintModal({
                   </Text>
                 </View>
               </View>
-            )}
+            ) : salaryRecord ? (
+              <View
+                style={[
+                  s.summaryCard,
+                  { backgroundColor: colors.background, borderColor: colors.border },
+                ]}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={[s.summaryName, { color: colors.text }]} numberOfLines={1}>
+                    {salaryRecord.teacherName}
+                  </Text>
+                  <Text style={[s.summaryMeta, { color: colors.mutedForeground }]} numberOfLines={1}>
+                    {salaryRecord.month} {salaryRecord.year}
+                    {teacher?.subject ? ` · ${teacher.subject}` : ''}
+                    {salaryRecord.receiptNumber ? ` · #${salaryRecord.receiptNumber}` : ''}
+                  </Text>
+                </View>
+                <View style={[s.amountBadge, { backgroundColor: colors.success + '18' }]}>
+                  <Text style={[s.amountBadgeText, { color: colors.success }]}>
+                    ₹{salaryRecord.amount.toLocaleString('en-IN')}
+                  </Text>
+                </View>
+              </View>
+            ) : null}
 
             {/* 1. Printer Connection Type */}
             <Text style={[s.sectionLabel, { color: colors.mutedForeground }]}>
