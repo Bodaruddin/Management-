@@ -3,11 +3,20 @@ import { AppState as NativeAppState, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { PENDING_CONFIG_KEY, PendingDbConfig, useDbSetup } from '@/context/DbSetupContext';
 import { getApiBase } from '@/constants/api';
-import { useAuth } from '@/context/AuthContext';
+import { AUTH_TOKEN_KEY, useAuth } from '@/context/AuthContext';
 import {
   offerTeacherAutoCheckout,
   stopTeacherAutoCheckout,
 } from '@/utils/teacherAutoCheckout';
+import {
+  checkServerReachable,
+  enqueueOfflineMutation,
+  flushOfflineQueue,
+  isOfflineNetworkError,
+  loadCachedAppState,
+  loadOfflineQueue,
+  saveCachedAppState,
+} from '@/utils/offlineSync';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 export interface Student {
@@ -468,6 +477,11 @@ export interface DocumentBranding {
 }
 
 interface AppContextType extends AppState {
+  isOffline: boolean;
+  isSyncing: boolean;
+  pendingSyncCount: number;
+  lastSyncedAt: string | null;
+  syncPendingChanges: () => Promise<boolean>;
   addStudent: (s: Omit<Student, 'id'>) => Promise<Student>;
   updateStudent: (id: string, s: Partial<Student>) => Promise<void>;
   deleteStudent: (id: string) => void;
@@ -665,20 +679,38 @@ async function apiGet<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 const BOOTSTRAP_TIMEOUT_MS = 15_000;
+const BOOTSTRAP_FAST_TIMEOUT_MS = 8_000;
 const BOOTSTRAP_RETRY_DELAYS_MS = [500, 1_500, 3_000];
+const API_MUTATION_TIMEOUT_MS = 10_000;
 
-async function loadBootstrapWithRetry<T>(): Promise<T> {
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = API_MUTATION_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function loadBootstrapWithRetry<T>(fastFail = false): Promise<T> {
   let lastError: unknown;
+  const maxAttempts = fastFail ? 1 : BOOTSTRAP_RETRY_DELAYS_MS.length + 1;
+  const timeoutMs = fastFail ? BOOTSTRAP_FAST_TIMEOUT_MS : BOOTSTRAP_TIMEOUT_MS;
 
-  for (let attempt = 0; attempt <= BOOTSTRAP_RETRY_DELAYS_MS.length; attempt += 1) {
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), BOOTSTRAP_TIMEOUT_MS);
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
       return await apiGet<T>('/bootstrap', { signal: controller.signal });
     } catch (error) {
       lastError = error;
-      if (attempt < BOOTSTRAP_RETRY_DELAYS_MS.length) {
+      if (attempt < maxAttempts - 1) {
         await new Promise(resolve => setTimeout(resolve, BOOTSTRAP_RETRY_DELAYS_MS[attempt]));
       }
     } finally {
@@ -690,7 +722,7 @@ async function loadBootstrapWithRetry<T>(): Promise<T> {
 }
 
 async function apiPost<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${getApiBase()}/api${path}`, {
+  const res = await fetchWithTimeout(`${getApiBase()}/api${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -709,7 +741,7 @@ async function apiPost<T>(path: string, body: unknown): Promise<T> {
 }
 
 async function apiPut<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${getApiBase()}/api${path}`, {
+  const res = await fetchWithTimeout(`${getApiBase()}/api${path}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -733,28 +765,35 @@ async function authenticatedApiJson<T>(
   method: 'GET' | 'POST' | 'PUT',
   body?: unknown,
 ): Promise<T> {
-  const res = await authenticatedFetch(path, {
-    method,
-    ...(body === undefined ? {} : {
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    }),
-  });
-  if (!res.ok) {
-    let detail = '';
-    try {
-      const errorBody = await res.json() as { error?: string };
-      detail = errorBody.error ? ` — ${errorBody.error}` : '';
-    } catch {
-      // Keep the status-only error when the server response is not JSON.
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), API_MUTATION_TIMEOUT_MS);
+  try {
+    const res = await authenticatedFetch(path, {
+      method,
+      signal: controller.signal,
+      ...(body === undefined ? {} : {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }),
+    });
+    if (!res.ok) {
+      let detail = '';
+      try {
+        const errorBody = await res.json() as { error?: string };
+        detail = errorBody.error ? ` — ${errorBody.error}` : '';
+      } catch {
+        // Keep the status-only error when the server response is not JSON.
+      }
+      throw new Error(`${method} /api${path} failed: ${res.status}${detail}`);
     }
-    throw new Error(`${method} /api${path} failed: ${res.status}${detail}`);
+    return res.json() as Promise<T>;
+  } finally {
+    clearTimeout(timeoutId);
   }
-  return res.json() as Promise<T>;
 }
 
 async function apiDelete<T = void>(path: string, allowNotFound = true): Promise<T> {
-  const res = await fetch(`${getApiBase()}/api${path}`, { method: 'DELETE' });
+  const res = await fetchWithTimeout(`${getApiBase()}/api${path}`, { method: 'DELETE' });
   if (!res.ok && !(allowNotFound && res.status === 404)) {
     let detail = '';
     try {
@@ -963,13 +1002,139 @@ const AppContext = createContext<AppContextType | null>(null);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<AppState>(DEFAULT_STATE);
+  const [isOffline, setIsOffline] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const loadedRef = React.useRef(false);
+  const cacheHydratedRef = React.useRef(false);
+  const hasCachedDataRef = React.useRef(false);
+  const pendingSyncCountRef = React.useRef(0);
   const loadInFlightRef = React.useRef<Promise<boolean> | null>(null);
+  const flushInFlightRef = React.useRef<Promise<{ online: boolean; syncedCount: number; remainingCount: number }> | null>(null);
   const { user, authenticatedFetch } = useAuth();
   const { isSetupComplete } = useDbSetup();
 
+  const flushPendingMutations = React.useCallback(async () => {
+    if (flushInFlightRef.current) return flushInFlightRef.current;
+
+    const run = (async () => {
+      const authToken = await AsyncStorage.getItem(AUTH_TOKEN_KEY).catch(() => null);
+      const result = await flushOfflineQueue({
+        apiBase: getApiBase(),
+        authToken,
+      });
+      pendingSyncCountRef.current = result.remainingCount;
+      setPendingSyncCount(result.remainingCount);
+      if (!result.online) {
+        setIsOffline(true);
+      }
+      return result;
+    })().finally(() => {
+      flushInFlightRef.current = null;
+    });
+
+    flushInFlightRef.current = run;
+    return run;
+  }, []);
+
+  const queueOfflineWrite = React.useCallback(async (
+    method: 'POST' | 'PUT' | 'DELETE',
+    path: string,
+    body?: unknown,
+    options?: { allowNotFound?: boolean; requiresAuth?: boolean },
+  ) => {
+    const nextQueue = await enqueueOfflineMutation({
+      method,
+      path,
+      ...(body !== undefined ? { body } : {}),
+      allowNotFound: options?.allowNotFound,
+      requiresAuth: options?.requiresAuth,
+    });
+    pendingSyncCountRef.current = nextQueue.length;
+    setPendingSyncCount(nextQueue.length);
+  }, []);
+
+  const queuedPost = React.useCallback(async <T = any>(
+    path: string,
+    body: unknown,
+    options?: { requiresAuth?: boolean },
+  ): Promise<{ queued: boolean; data?: T }> => {
+    // Preserve strict FIFO ordering when earlier offline mutations are still pending.
+    if (pendingSyncCountRef.current > 0) {
+      await queueOfflineWrite('POST', path, body, options);
+      return { queued: true };
+    }
+    try {
+      const data = await apiPost<T>(path, body);
+      setIsOffline(false);
+      return { queued: false, data };
+    } catch (error) {
+      if (isOfflineNetworkError(error)) {
+        setIsOffline(true);
+        await queueOfflineWrite('POST', path, body, options);
+        return { queued: true };
+      }
+      throw error;
+    }
+  }, [queueOfflineWrite]);
+
+  const queuedPut = React.useCallback(async <T = any>(
+    path: string,
+    body: unknown,
+    options?: { requiresAuth?: boolean },
+  ): Promise<{ queued: boolean; data?: T }> => {
+    if (pendingSyncCountRef.current > 0) {
+      await queueOfflineWrite('PUT', path, body, options);
+      return { queued: true };
+    }
+    try {
+      const data = await apiPut<T>(path, body);
+      setIsOffline(false);
+      return { queued: false, data };
+    } catch (error) {
+      if (isOfflineNetworkError(error)) {
+        setIsOffline(true);
+        await queueOfflineWrite('PUT', path, body, options);
+        return { queued: true };
+      }
+      throw error;
+    }
+  }, [queueOfflineWrite]);
+
+  const queuedDelete = React.useCallback(async <T = void>(
+    path: string,
+    allowNotFound = true,
+    options?: { requiresAuth?: boolean },
+  ): Promise<{ queued: boolean; data?: T }> => {
+    if (pendingSyncCountRef.current > 0) {
+      await queueOfflineWrite('DELETE', path, undefined, { allowNotFound, ...options });
+      return { queued: true };
+    }
+    try {
+      const data = await apiDelete<T>(path, allowNotFound);
+      setIsOffline(false);
+      return { queued: false, data };
+    } catch (error) {
+      if (isOfflineNetworkError(error)) {
+        setIsOffline(true);
+        await queueOfflineWrite('DELETE', path, undefined, { allowNotFound, ...options });
+        return { queued: true };
+      }
+      throw error;
+    }
+  }, [queueOfflineWrite]);
+
   const loadAllData = React.useCallback(async (): Promise<boolean> => {
     try {
+      // Always replay pending local writes BEFORE reading canonical server data
+      // so unsynced offline changes are never overwritten by stale server snapshots.
+      const flushResult = await flushPendingMutations();
+      if (!flushResult.online || flushResult.remainingCount > 0) {
+        setIsOffline(true);
+        return false;
+      }
+
       const applyBootstrap = (data: any) => {
         const {
           classes = [], sections = [], students = [], teachers = [], subjects = [],
@@ -981,7 +1146,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           teacherAttendanceSettings = DEFAULT_STATE.teacherAttendanceSettings,
           studentAttendanceHolidaySettings = DEFAULT_STATE.studentAttendanceHolidaySettings,
         } = data;
-        setState({
+        const nextState: AppState = {
           classes: classes.sort((a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })),
           sections,
           students: students.map(mapStudent),
@@ -1009,25 +1174,35 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             holidays: (studentAttendanceHolidaySettings.holidays ?? []).map(mapTeacherHoliday),
           },
           teacherAttendanceSettings,
-        });
+        };
+        const syncedAt = new Date().toISOString();
+        setState(nextState);
+        setIsOffline(false);
+        setLastSyncedAt(syncedAt);
+        hasCachedDataRef.current = true;
+        cacheHydratedRef.current = true;
+        void saveCachedAppState(nextState, syncedAt);
       };
 
-      const initialData = await loadBootstrapWithRetry<any>();
+      const initialData = await loadBootstrapWithRetry<any>(hasCachedDataRef.current);
       const isEmpty = initialData.classes.length === 0
         && initialData.students.length === 0
         && initialData.teachers.length === 0;
       if (isEmpty) {
         await seedAllData();
-        applyBootstrap(await loadBootstrapWithRetry<any>());
+        applyBootstrap(await loadBootstrapWithRetry<any>(false));
       } else {
         applyBootstrap(initialData);
       }
       return true;
     } catch (err) {
+      if (isOfflineNetworkError(err)) {
+        setIsOffline(true);
+      }
       console.error('[AppContext] Failed to load from API:', err);
       return false;
     }
-  }, []);
+  }, [flushPendingMutations]);
 
   const refreshAllData = React.useCallback(async (): Promise<boolean> => {
     // AppState can emit "active" more than once while the app is starting.
@@ -1042,13 +1217,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return request;
   }, [loadAllData]);
 
+  const syncPendingChanges = React.useCallback(async (): Promise<boolean> => {
+    if (!user || isSetupComplete !== true) return false;
+    setIsSyncing(true);
+    try {
+      const ok = await refreshAllData();
+      if (ok) loadedRef.current = true;
+      return ok;
+    } finally {
+      setIsSyncing(false);
+    }
+  }, [isSetupComplete, refreshAllData, user]);
+
   React.useEffect(() => {
     // Do not load school data until a valid session and a configured database
-    // are available. Clear the old user's data on logout so a later login
-    // always starts from a fresh server snapshot.
+    // are available. Clear the old user's in-memory data on logout so a later
+    // login always starts from a fresh server snapshot.
     if (!user || isSetupComplete !== true) {
       loadedRef.current = false;
-      if (!user) setState(DEFAULT_STATE);
+      cacheHydratedRef.current = false;
+      hasCachedDataRef.current = false;
+      if (!user) {
+        setState(DEFAULT_STATE);
+        setIsOffline(false);
+        setPendingSyncCount(0);
+        pendingSyncCountRef.current = 0;
+        setLastSyncedAt(null);
+      }
       return;
     }
 
@@ -1056,21 +1251,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     const refreshIfNeeded = () => {
       void refreshAllData().then(success => {
-        // If the server was temporarily unavailable, retry on the next
-        // foreground event instead of considering the empty state loaded.
         if (!success && !disposed) loadedRef.current = false;
       });
     };
 
-    if (!loadedRef.current) {
-      void refreshAllData().then(success => {
-        loadedRef.current = success;
-        // Keep the flag false after a failed startup load so a later
-        // foreground event can retry instead of leaving the initial empty
-        // state on screen until the user signs in again.
-        if (!success && !disposed) loadedRef.current = false;
-      });
-    }
+    const hydrateAndRefresh = async () => {
+      try {
+        const [cached, queue] = await Promise.all([
+          loadCachedAppState<AppState>(DEFAULT_STATE),
+          loadOfflineQueue(),
+        ]);
+        if (disposed) return;
+
+        pendingSyncCountRef.current = queue.length;
+        setPendingSyncCount(queue.length);
+
+        if (cached) {
+          hasCachedDataRef.current = true;
+          setState(cached.state);
+          setLastSyncedAt(cached.meta.lastSyncedAt);
+        }
+        cacheHydratedRef.current = true;
+      } catch (err) {
+        console.warn('[AppContext] Failed to hydrate offline cache:', err);
+        cacheHydratedRef.current = true;
+      }
+
+      if (disposed) return;
+
+      if (!loadedRef.current) {
+        const success = await refreshAllData();
+        if (!disposed) {
+          loadedRef.current = success;
+        }
+      }
+    };
+
+    void hydrateAndRefresh();
 
     const subscription = NativeAppState.addEventListener('change', nextState => {
       if (nextState === 'active') refreshIfNeeded();
@@ -1082,13 +1299,81 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, [isSetupComplete, refreshAllData, user]);
 
+  // Persist local state snapshot to AsyncStorage whenever data changes so
+  // offline viewing and offline edits survive app restarts.
+  useEffect(() => {
+    if (!user || isSetupComplete !== true || !cacheHydratedRef.current) return;
+    const timer = setTimeout(() => {
+      void saveCachedAppState(state);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [isSetupComplete, state, user]);
+
+  // Auto-detect internet reconnection and flush queued offline writes to Supabase.
+  useEffect(() => {
+    if (!user || isSetupComplete !== true) return;
+
+    let cancelled = false;
+    let checking = false;
+
+    const tryReconnectAndSync = async () => {
+      if (cancelled || checking) return;
+      checking = true;
+      try {
+        const reachable = await checkServerReachable(getApiBase());
+        if (cancelled) return;
+        if (reachable) {
+          await syncPendingChanges();
+        } else {
+          setIsOffline(true);
+        }
+      } finally {
+        checking = false;
+      }
+    };
+
+    let pollInterval: ReturnType<typeof setInterval> | null = null;
+    if (isOffline || pendingSyncCount > 0) {
+      pollInterval = setInterval(() => {
+        void tryReconnectAndSync();
+      }, 8_000);
+    }
+
+    const handleWebOnline = () => {
+      void tryReconnectAndSync();
+    };
+    const handleWebOffline = () => {
+      setIsOffline(true);
+    };
+
+    const hasWindowEvents =
+      Platform.OS === 'web'
+      && typeof window !== 'undefined'
+      && typeof window.addEventListener === 'function';
+
+    if (hasWindowEvents) {
+      window.addEventListener('online', handleWebOnline);
+      window.addEventListener('offline', handleWebOffline);
+    }
+
+    return () => {
+      cancelled = true;
+      if (pollInterval) clearInterval(pollInterval);
+      if (hasWindowEvents) {
+        window.removeEventListener('online', handleWebOnline);
+        window.removeEventListener('offline', handleWebOffline);
+      }
+    };
+  }, [isOffline, isSetupComplete, pendingSyncCount, syncPendingChanges, user]);
+
   // ── Students ──
   const addStudent = useCallback(async (s: Omit<Student, 'id'>): Promise<Student> => {
     const ns: Student = { ...s, id: genId() };
     setState(prev => ({ ...prev, students: [...prev.students, ns] }));
     try {
-      const row = await apiPost('/students', ns);
-      const saved = mapStudent(row as any);
+      const result = await queuedPost<any>('/students', ns);
+      if (result.queued) return ns;
+      const saved = mapStudent(result.data);
       setState(prev => ({
         ...prev,
         students: prev.students.map(x => x.id === ns.id ? saved : x),
@@ -1096,36 +1381,37 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return saved;
     } catch (error) {
       // Do not leave a fake optimistic student on the dashboard when the API
-      // or database rejected the write.
+      // or database explicitly rejected the write (e.g., validation error).
       setState(prev => ({ ...prev, students: prev.students.filter(x => x.id !== ns.id) }));
       throw error;
     }
-  }, []);
+  }, [queuedPost]);
 
   const updateStudent = useCallback(async (id: string, s: Partial<Student>) => {
     setState(prev => ({ ...prev, students: prev.students.map(x => x.id === id ? { ...x, ...s } : x) }));
-    await apiPut(`/students/${id}`, s);
-  }, []);
+    await queuedPut(`/students/${id}`, s);
+  }, [queuedPut]);
 
   const deleteStudent = useCallback((id: string) => {
     setState(prev => ({ ...prev, students: prev.students.filter(x => x.id !== id) }));
-    apiDelete(`/students/${id}`).catch(console.error);
-  }, []);
+    void queuedDelete(`/students/${id}`).catch(console.error);
+  }, [queuedDelete]);
 
   // ── Teachers ──
   const addTeacher = useCallback(async (t: Omit<Teacher, 'id'>): Promise<Teacher> => {
     const nt: Teacher = { ...t, id: genId() };
     setState(prev => ({ ...prev, teachers: [...prev.teachers, nt] }));
     try {
-      const row = await apiPost('/teachers', nt);
-      const saved = mapTeacher(row as any);
+      const result = await queuedPost<any>('/teachers', nt);
+      if (result.queued) return nt;
+      const saved = mapTeacher(result.data);
       setState(prev => ({ ...prev, teachers: prev.teachers.map(x => x.id === nt.id ? saved : x) }));
       return saved;
     } catch (error) {
       setState(prev => ({ ...prev, teachers: prev.teachers.filter(x => x.id !== nt.id) }));
       throw error;
     }
-  }, []);
+  }, [queuedPost]);
 
   const updateTeacher = useCallback(async (id: string, t: Partial<Teacher>): Promise<Teacher> => {
     const changes: Record<string, unknown> = { ...t };
@@ -1134,11 +1420,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       delete (permissions as Partial<Teacher['permissions']>).facelessAttendance;
       changes.permissions = permissions;
     }
-    const row = await apiPut<any>(`/teachers/${id}`, changes);
-    const updated = mapTeacher(row);
+    const result = await queuedPut<any>(`/teachers/${id}`, changes);
+    if (result.queued) {
+      let optimistic: Teacher | undefined;
+      setState(prev => {
+        const nextTeachers = prev.teachers.map(x => {
+          if (x.id !== id) return x;
+          optimistic = {
+            ...x,
+            ...t,
+            permissions: t.permissions ? { ...x.permissions, ...t.permissions } : x.permissions,
+          };
+          return optimistic;
+        });
+        return { ...prev, teachers: nextTeachers };
+      });
+      return optimistic ?? ({ id, ...t } as Teacher);
+    }
+    const updated = mapTeacher(result.data);
     setState(prev => ({ ...prev, teachers: prev.teachers.map(x => x.id === id ? updated : x) }));
     return updated;
-  }, []);
+  }, [queuedPut]);
 
   const setTeacherFacelessAttendancePermission = useCallback(async (teacherId: string, enabled: boolean) => {
     await authenticatedApiJson<{ teacherId: string; enabled: boolean }>(
@@ -1156,22 +1458,42 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [authenticatedFetch]);
 
   const refreshTeachers = useCallback(async (): Promise<void> => {
-    const rows = await apiGet<any[]>(`/teachers?refresh=${Date.now()}`);
-    setState(prev => ({ ...prev, teachers: rows.map(mapTeacher) }));
+    try {
+      const rows = await apiGet<any[]>(`/teachers?refresh=${Date.now()}`);
+      setState(prev => ({ ...prev, teachers: rows.map(mapTeacher) }));
+    } catch (error) {
+      if (isOfflineNetworkError(error)) {
+        setIsOffline(true);
+        return;
+      }
+      throw error;
+    }
   }, []);
 
   const deleteTeacher = useCallback((id: string) => {
     setState(prev => ({ ...prev, teachers: prev.teachers.filter(x => x.id !== id) }));
-    apiDelete(`/teachers/${id}`).catch(console.error);
-  }, []);
+    void queuedDelete(`/teachers/${id}`).catch(console.error);
+  }, [queuedDelete]);
 
-  // ── Classes (API-backed, stays synchronous for compat) ──
+  // ── Classes (API-backed with offline queue fallback) ──
   const addClass = async (name: string): Promise<void> => {
-    const res = await fetch(`${getApiBase()}/api/classes`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
-    });
-    if (res.status === 409) throw new Error('Class already exists');
-    if (!res.ok) throw new Error(`POST /api/classes failed: ${res.status}`);
+    if (state.classes.includes(name)) throw new Error('Class already exists');
+    if (pendingSyncCountRef.current > 0) {
+      await queueOfflineWrite('POST', '/classes', { name });
+    } else {
+      try {
+        const res = await fetchWithTimeout(`${getApiBase()}/api/classes`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
+        });
+        if (res.status === 409) throw new Error('Class already exists');
+        if (!res.ok) throw new Error(`POST /api/classes failed: ${res.status}`);
+        setIsOffline(false);
+      } catch (error) {
+        if (!isOfflineNetworkError(error)) throw error;
+        setIsOffline(true);
+        await queueOfflineWrite('POST', '/classes', { name });
+      }
+    }
     setState(prev => {
       if (prev.classes.includes(name)) return prev;
       return { ...prev, classes: [...prev.classes, name].sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })) };
@@ -1180,30 +1502,64 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const updateClass = async (oldName: string, newName: string): Promise<void> => {
     const trimmed = newName.trim();
-    const res = await fetch(`${getApiBase()}/api/classes/${encodeURIComponent(oldName)}`, {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ newName: trimmed }),
-    });
-    if (res.status === 404) throw new Error('Class not found');
-    if (res.status === 409) throw new Error('Class already exists');
-    if (!res.ok) throw new Error(`PUT /api/classes failed: ${res.status}`);
+    if (pendingSyncCountRef.current > 0) {
+      await queueOfflineWrite('PUT', `/classes/${encodeURIComponent(oldName)}`, { newName: trimmed });
+    } else {
+      try {
+        const res = await fetchWithTimeout(`${getApiBase()}/api/classes/${encodeURIComponent(oldName)}`, {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ newName: trimmed }),
+        });
+        if (res.status === 404) throw new Error('Class not found');
+        if (res.status === 409) throw new Error('Class already exists');
+        if (!res.ok) throw new Error(`PUT /api/classes failed: ${res.status}`);
+        setIsOffline(false);
+      } catch (error) {
+        if (!isOfflineNetworkError(error)) throw error;
+        setIsOffline(true);
+        await queueOfflineWrite('PUT', `/classes/${encodeURIComponent(oldName)}`, { newName: trimmed });
+      }
+    }
     setState(prev => ({ ...prev, classes: prev.classes.map(c => c === oldName ? trimmed : c).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })) }));
   };
 
   const deleteClass = async (name: string): Promise<void> => {
-    const res = await fetch(`${getApiBase()}/api/classes/${encodeURIComponent(name)}`, { method: 'DELETE' });
-    if (res.status === 404) throw new Error('Class not found');
-    if (!res.ok) throw new Error(`DELETE /api/classes failed: ${res.status}`);
+    if (pendingSyncCountRef.current > 0) {
+      await queueOfflineWrite('DELETE', `/classes/${encodeURIComponent(name)}`, undefined, { allowNotFound: true });
+    } else {
+      try {
+        const res = await fetchWithTimeout(`${getApiBase()}/api/classes/${encodeURIComponent(name)}`, { method: 'DELETE' });
+        if (res.status === 404) throw new Error('Class not found');
+        if (!res.ok) throw new Error(`DELETE /api/classes failed: ${res.status}`);
+        setIsOffline(false);
+      } catch (error) {
+        if (!isOfflineNetworkError(error)) throw error;
+        setIsOffline(true);
+        await queueOfflineWrite('DELETE', `/classes/${encodeURIComponent(name)}`, undefined, { allowNotFound: true });
+      }
+    }
     setState(prev => ({ ...prev, classes: prev.classes.filter(c => c !== name) }));
   };
 
   // ── Sections ──
   const addSection = async (name: string): Promise<void> => {
     const trimmed = name.trim();
-    const res = await fetch(`${getApiBase()}/api/sections`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: trimmed }),
-    });
-    if (res.status === 409) throw new Error('Section already exists');
-    if (!res.ok) throw new Error(`POST /api/sections failed: ${res.status}`);
+    if (state.sections.includes(trimmed)) throw new Error('Section already exists');
+    if (pendingSyncCountRef.current > 0) {
+      await queueOfflineWrite('POST', '/sections', { name: trimmed });
+    } else {
+      try {
+        const res = await fetchWithTimeout(`${getApiBase()}/api/sections`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: trimmed }),
+        });
+        if (res.status === 409) throw new Error('Section already exists');
+        if (!res.ok) throw new Error(`POST /api/sections failed: ${res.status}`);
+        setIsOffline(false);
+      } catch (error) {
+        if (!isOfflineNetworkError(error)) throw error;
+        setIsOffline(true);
+        await queueOfflineWrite('POST', '/sections', { name: trimmed });
+      }
+    }
     setState(prev => {
       if (prev.sections.includes(trimmed)) return prev;
       return { ...prev, sections: [...prev.sections, trimmed].sort() };
@@ -1212,12 +1568,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const updateSection = async (oldName: string, newName: string): Promise<void> => {
     const trimmed = newName.trim();
-    const res = await fetch(`${getApiBase()}/api/sections/${encodeURIComponent(oldName)}`, {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ newName: trimmed }),
-    });
-    if (res.status === 404) throw new Error('Section not found');
-    if (res.status === 409) throw new Error('Section already exists');
-    if (!res.ok) throw new Error(`PUT /api/sections failed: ${res.status}`);
+    if (pendingSyncCountRef.current > 0) {
+      await queueOfflineWrite('PUT', `/sections/${encodeURIComponent(oldName)}`, { newName: trimmed });
+    } else {
+      try {
+        const res = await fetchWithTimeout(`${getApiBase()}/api/sections/${encodeURIComponent(oldName)}`, {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ newName: trimmed }),
+        });
+        if (res.status === 404) throw new Error('Section not found');
+        if (res.status === 409) throw new Error('Section already exists');
+        if (!res.ok) throw new Error(`PUT /api/sections failed: ${res.status}`);
+        setIsOffline(false);
+      } catch (error) {
+        if (!isOfflineNetworkError(error)) throw error;
+        setIsOffline(true);
+        await queueOfflineWrite('PUT', `/sections/${encodeURIComponent(oldName)}`, { newName: trimmed });
+      }
+    }
     setState(prev => ({
       ...prev,
       sections: Array.from(new Set(prev.sections.map(s => s === oldName ? trimmed : s))).sort(),
@@ -1226,9 +1593,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const deleteSection = async (name: string): Promise<void> => {
-    const res = await fetch(`${getApiBase()}/api/sections/${encodeURIComponent(name)}`, { method: 'DELETE' });
-    if (res.status === 404) throw new Error('Section not found');
-    if (!res.ok) throw new Error(`DELETE /api/sections failed: ${res.status}`);
+    if (pendingSyncCountRef.current > 0) {
+      await queueOfflineWrite('DELETE', `/sections/${encodeURIComponent(name)}`, undefined, { allowNotFound: true });
+    } else {
+      try {
+        const res = await fetchWithTimeout(`${getApiBase()}/api/sections/${encodeURIComponent(name)}`, { method: 'DELETE' });
+        if (res.status === 404) throw new Error('Section not found');
+        if (!res.ok) throw new Error(`DELETE /api/sections failed: ${res.status}`);
+        setIsOffline(false);
+      } catch (error) {
+        if (!isOfflineNetworkError(error)) throw error;
+        setIsOffline(true);
+        await queueOfflineWrite('DELETE', `/sections/${encodeURIComponent(name)}`, undefined, { allowNotFound: true });
+      }
+    }
     setState(prev => ({
       ...prev,
       sections: prev.sections.filter(s => s !== name),
@@ -1242,32 +1620,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (prev.subjects.includes(name)) return prev;
       return { ...prev, subjects: [...prev.subjects, name] };
     });
-    apiPost('/subjects', { name }).catch(console.error);
-  }, []);
+    void queuedPost('/subjects', { name }).catch(console.error);
+  }, [queuedPost]);
 
   const deleteSubject = useCallback((name: string) => {
     setState(prev => ({ ...prev, subjects: prev.subjects.filter(s => s !== name) }));
-    apiDelete(`/subjects/${encodeURIComponent(name)}`).catch(console.error);
-  }, []);
+    void queuedDelete(`/subjects/${encodeURIComponent(name)}`).catch(console.error);
+  }, [queuedDelete]);
 
   // ── Fee Types ──
   const addFeeType = useCallback((f: Omit<FeeType, 'id'>) => {
     const nf: FeeType = { ...f, id: genId() };
     setState(prev => ({ ...prev, feeTypes: [...prev.feeTypes, nf] }));
-    apiPost('/fee-types', nf).then(row => {
-      setState(prev => ({ ...prev, feeTypes: prev.feeTypes.map(x => x.id === nf.id ? mapFeeType(row as any) : x) }));
+    void queuedPost('/fee-types', nf).then(res => {
+      if (!res.queued && res.data) {
+        setState(prev => ({ ...prev, feeTypes: prev.feeTypes.map(x => x.id === nf.id ? mapFeeType(res.data as any) : x) }));
+      }
     }).catch(console.error);
-  }, []);
+  }, [queuedPost]);
 
   const updateFeeType = useCallback((id: string, f: Partial<FeeType>) => {
     setState(prev => ({ ...prev, feeTypes: prev.feeTypes.map(x => x.id === id ? { ...x, ...f } : x) }));
-    apiPut(`/fee-types/${id}`, f).catch(console.error);
-  }, []);
+    void queuedPut(`/fee-types/${id}`, f).catch(console.error);
+  }, [queuedPut]);
 
   const deleteFeeType = useCallback((id: string) => {
     setState(prev => ({ ...prev, feeTypes: prev.feeTypes.filter(x => x.id !== id) }));
-    apiDelete(`/fee-types/${id}`).catch(console.error);
-  }, []);
+    void queuedDelete(`/fee-types/${id}`).catch(console.error);
+  }, [queuedDelete]);
 
   // ── Attendance ──
   const addAttendance = useCallback((records: Omit<AttendanceRecord, 'id'>[]) => {
@@ -1276,7 +1656,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const filtered = prev.attendanceRecords.filter(r => !(r.date === records[0]?.date && r.class === records[0]?.class));
       return { ...prev, attendanceRecords: [...filtered, ...nr] };
     });
-    apiPost<any>('/attendance', nr).then(resp => {
+    void queuedPost<any>('/attendance', nr).then(res => {
+      if (res.queued || !res.data) return;
+      const resp = res.data;
       // Update records with server IDs
       if (resp?.records && Array.isArray(resp.records)) {
         setState(prev => {
@@ -1294,26 +1676,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }));
       }
     }).catch(console.error);
-  }, []);
+  }, [queuedPost]);
 
   // ── Exams ──
   const addExam = useCallback((e: Omit<Exam, 'id'>) => {
     const ne: Exam = { ...e, id: genId() };
     setState(prev => ({ ...prev, exams: [...prev.exams, ne] }));
-    apiPost('/exams', ne).then(row => {
-      setState(prev => ({ ...prev, exams: prev.exams.map(x => x.id === ne.id ? mapExam(row as any) : x) }));
+    void queuedPost('/exams', ne).then(res => {
+      if (!res.queued && res.data) {
+        setState(prev => ({ ...prev, exams: prev.exams.map(x => x.id === ne.id ? mapExam(res.data as any) : x) }));
+      }
     }).catch(console.error);
-  }, []);
+  }, [queuedPost]);
 
   const updateExam = useCallback((id: string, e: Partial<Exam>) => {
     setState(prev => ({ ...prev, exams: prev.exams.map(x => x.id === id ? { ...x, ...e } : x) }));
-    apiPut(`/exams/${id}`, e).catch(console.error);
-  }, []);
+    void queuedPut(`/exams/${id}`, e).catch(console.error);
+  }, [queuedPut]);
 
   const deleteExam = useCallback((id: string) => {
     setState(prev => ({ ...prev, exams: prev.exams.filter(x => x.id !== id) }));
-    apiDelete(`/exams/${id}`).catch(console.error);
-  }, []);
+    void queuedDelete(`/exams/${id}`).catch(console.error);
+  }, [queuedDelete]);
 
   // ── Mark Submissions ──
   const submitSubjectMarks = useCallback(async (params: {
@@ -1321,16 +1705,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     teacherId: string; teacherName: string;
     marks: Array<{ studentId: string; studentName: string; rollNumber: string; mark: number | null }>;
   }) => {
-    const res = await fetch(`${getApiBase()}/api/mark-submissions/submit`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error ?? `Submit failed: ${res.status}`);
-    }
-    const submission: MarkSubmission = await res.json();
+    const result = await queuedPost<MarkSubmission>('/mark-submissions/submit', params);
+    const submission: MarkSubmission = result.queued || !result.data
+      ? {
+          id: genId(),
+          examId: params.examId,
+          class: params.class,
+          subject: params.subject,
+          status: 'submitted',
+          teacherId: params.teacherId,
+          teacherName: params.teacherName,
+          submittedAt: new Date().toISOString(),
+        }
+      : result.data;
     setState(prev => {
       const { examId, class: cls, subject, marks } = params;
       const updated = prev.examResults.map(r => {
@@ -1357,16 +1744,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         : [...prev.markSubmissions, submission];
       return { ...prev, examResults: [...updated, ...newRows], markSubmissions: newMarkSubs };
     });
-  }, []);
+  }, [queuedPost]);
 
   const lockSubject = useCallback(async (examId: string, cls: string, subject: string, adminId: string, adminName: string) => {
-    const res = await fetch(`${getApiBase()}/api/mark-submissions/lock`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ examId, class: cls, subject, adminId, adminName }),
-    });
-    if (!res.ok) throw new Error(`Lock failed: ${res.status}`);
-    const submission: MarkSubmission = await res.json();
+    const result = await queuedPost<MarkSubmission>('/mark-submissions/lock', { examId, class: cls, subject, adminId, adminName });
+    const submission: MarkSubmission = result.queued || !result.data
+      ? {
+          id: genId(),
+          examId,
+          class: cls,
+          subject,
+          status: 'locked',
+          lockedBy: adminName,
+          lockedAt: new Date().toISOString(),
+        }
+      : result.data;
     setState(prev => {
       const subExists = prev.markSubmissions.some(s => s.examId === examId && s.class === cls && s.subject === subject);
       const newMarkSubs = subExists
@@ -1374,16 +1766,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         : [...prev.markSubmissions, submission];
       return { ...prev, markSubmissions: newMarkSubs };
     });
-  }, []);
+  }, [queuedPost]);
 
   const unlockSubject = useCallback(async (examId: string, cls: string, subject: string, adminId: string, adminName: string) => {
-    const res = await fetch(`${getApiBase()}/api/mark-submissions/unlock`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ examId, class: cls, subject, adminId, adminName }),
-    });
-    if (!res.ok) throw new Error(`Unlock failed: ${res.status}`);
-    const submission: MarkSubmission = await res.json();
+    const result = await queuedPost<MarkSubmission>('/mark-submissions/unlock', { examId, class: cls, subject, adminId, adminName });
+    const submission: MarkSubmission = result.queued || !result.data
+      ? {
+          id: genId(),
+          examId,
+          class: cls,
+          subject,
+          status: 'submitted',
+        }
+      : result.data;
     setState(prev => {
       const subExists = prev.markSubmissions.some(s => s.examId === examId && s.class === cls && s.subject === subject);
       const newMarkSubs = subExists
@@ -1391,7 +1786,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         : [...prev.markSubmissions, submission];
       return { ...prev, markSubmissions: newMarkSubs };
     });
-  }, []);
+  }, [queuedPost]);
 
   const resetExamMarks = useCallback(async (params: {
     examId: string;
@@ -1401,13 +1796,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     adminName: string;
   }) => {
     if (params.subjects.length === 0) return;
-    await Promise.all(params.subjects.map(subject => apiPost('/mark-submissions/reset', {
-      examId: params.examId,
-      class: params.class,
-      subject,
-      adminId: params.adminId,
-      adminName: params.adminName,
-    })));
+    for (const subject of params.subjects) {
+      await queuedPost('/mark-submissions/reset', {
+        examId: params.examId,
+        class: params.class,
+        subject,
+        adminId: params.adminId,
+        adminName: params.adminName,
+      });
+    }
     const resetSubjects = new Set(params.subjects);
     setState(prev => {
       const examResults = prev.examResults.map(result => {
@@ -1439,25 +1836,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         markSubmissions,
       };
     });
-  }, []);
+  }, [queuedPost]);
 
   const refreshExamMarks = useCallback(async () => {
-    const [resultsRes, submissionsRes] = await Promise.all([
-      fetch(`${getApiBase()}/api/exam-results`),
-      fetch(`${getApiBase()}/api/mark-submissions`),
-    ]);
-    if (!resultsRes.ok || !submissionsRes.ok) {
-      throw new Error('Could not refresh exam marks');
+    try {
+      const [resultsRes, submissionsRes] = await Promise.all([
+        fetchWithTimeout(`${getApiBase()}/api/exam-results`),
+        fetchWithTimeout(`${getApiBase()}/api/mark-submissions`),
+      ]);
+      if (!resultsRes.ok || !submissionsRes.ok) {
+        throw new Error('Could not refresh exam marks');
+      }
+      const [results, submissions] = await Promise.all([
+        resultsRes.json() as Promise<any[]>,
+        submissionsRes.json() as Promise<MarkSubmission[]>,
+      ]);
+      setState(prev => ({
+        ...prev,
+        examResults: results.map(mapExamResult),
+        markSubmissions: submissions,
+      }));
+    } catch (error) {
+      if (isOfflineNetworkError(error)) {
+        setIsOffline(true);
+        return;
+      }
+      throw error;
     }
-    const [results, submissions] = await Promise.all([
-      resultsRes.json() as Promise<any[]>,
-      submissionsRes.json() as Promise<MarkSubmission[]>,
-    ]);
-    setState(prev => ({
-      ...prev,
-      examResults: results.map(mapExamResult),
-      markSubmissions: submissions,
-    }));
   }, []);
 
   // ── Exam Results ──
@@ -1471,18 +1876,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         : prev.examResults;
       return { ...prev, examResults: [...filtered, ...nr] };
     });
-    apiPost('/exam-results/bulk', nr).catch(console.error);
-  }, []);
+    void queuedPost('/exam-results/bulk', nr).catch(console.error);
+  }, [queuedPost]);
 
   // ── Fee Records ──
   const addFeeRecord = useCallback((r: Omit<FeeRecord, 'id'>): FeeRecord => {
     const nr: FeeRecord = { ...r, id: genId(), receiptNumber: r.receiptNumber ?? genReceiptNumber() };
     setState(prev => ({ ...prev, feeRecords: [...prev.feeRecords, nr] }));
-    apiPost('/fee-records', nr).then(row => {
-      setState(prev => ({ ...prev, feeRecords: prev.feeRecords.map(x => x.id === nr.id ? mapFeeRecord(row as any) : x) }));
+    void queuedPost('/fee-records', nr).then(res => {
+      if (!res.queued && res.data) {
+        setState(prev => ({ ...prev, feeRecords: prev.feeRecords.map(x => x.id === nr.id ? mapFeeRecord(res.data as any) : x) }));
+      }
     }).catch(console.error);
     return nr;
-  }, []);
+  }, [queuedPost]);
 
   const updateFeeRecord = useCallback((id: string, changes: Partial<FeeRecord>) => {
     setState(prev => ({
@@ -1491,35 +1898,37 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         record.id === id ? { ...record, ...changes } : record,
       ),
     }));
-    apiPut(`/fee-records/${id}`, changes).catch(console.error);
-  }, []);
+    void queuedPut(`/fee-records/${id}`, changes).catch(console.error);
+  }, [queuedPut]);
 
   const deleteFeeRecord = useCallback((id: string) => {
     setState(prev => ({ ...prev, feeRecords: prev.feeRecords.filter(x => x.id !== id) }));
-    apiDelete(`/fee-records/${id}`).catch(console.error);
-  }, []);
+    void queuedDelete(`/fee-records/${id}`).catch(console.error);
+  }, [queuedDelete]);
 
   // ── Expenses ──
   const addExpense = useCallback((e: Omit<Expense, 'id'>) => {
     const ne: Expense = { ...e, id: genId() };
     setState(prev => ({ ...prev, expenses: [...prev.expenses, ne] }));
-    apiPost('/expenses', ne).then(row => {
-      setState(prev => ({ ...prev, expenses: prev.expenses.map(x => x.id === ne.id ? mapExpense(row as any) : x) }));
+    void queuedPost('/expenses', ne).then(res => {
+      if (!res.queued && res.data) {
+        setState(prev => ({ ...prev, expenses: prev.expenses.map(x => x.id === ne.id ? mapExpense(res.data as any) : x) }));
+      }
     }).catch(console.error);
-  }, []);
+  }, [queuedPost]);
 
   const updateExpense = useCallback((id: string, changes: Partial<Expense>) => {
     setState(prev => ({
       ...prev,
       expenses: prev.expenses.map(expense => expense.id === id ? { ...expense, ...changes } : expense),
     }));
-    apiPut(`/expenses/${id}`, changes).catch(console.error);
-  }, []);
+    void queuedPut(`/expenses/${id}`, changes).catch(console.error);
+  }, [queuedPut]);
 
   const deleteExpense = useCallback((id: string) => {
     setState(prev => ({ ...prev, expenses: prev.expenses.filter(x => x.id !== id) }));
-    apiDelete(`/expenses/${id}`).catch(console.error);
-  }, []);
+    void queuedDelete(`/expenses/${id}`).catch(console.error);
+  }, [queuedDelete]);
 
   // ── Salary Records ──
   const updateSalaryStatus = useCallback((teacherId: string, month: string, year: number, status: 'paid' | 'pending'): SalaryRecord => {
@@ -1529,24 +1938,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (existing) {
         updated = { ...existing, status, paidDate: status === 'paid' ? todayStr : undefined };
         const records = prev.salaryRecords.map(r => r.id === existing.id ? updated! : r);
-        apiPut(`/salary-records/${existing.id}`, updated).catch(console.error);
+        void queuedPut(`/salary-records/${existing.id}`, updated).catch(console.error);
         return { ...prev, salaryRecords: records };
       } else {
         const teacher = prev.teachers.find(t => t.id === teacherId);
         updated = { id: genId(), teacherId, teacherName: teacher?.name ?? '', month, year, amount: teacher?.salary ?? 0, status, paidDate: status === 'paid' ? todayStr : undefined, receiptNumber: genReceiptNumber('SAL') };
-        apiPost('/salary-records', updated).catch(console.error);
+        void queuedPost('/salary-records', updated).catch(console.error);
         return { ...prev, salaryRecords: [...prev.salaryRecords, updated!] };
       }
     });
     return updated!;
-  }, []);
+  }, [queuedPost, queuedPut]);
 
   const addSalaryRecord = useCallback((r: Omit<SalaryRecord, 'id'>): SalaryRecord => {
     const nr: SalaryRecord = { ...r, id: genId(), receiptNumber: r.receiptNumber ?? genReceiptNumber('SAL') };
     setState(prev => ({ ...prev, salaryRecords: [...prev.salaryRecords, nr] }));
-    apiPost('/salary-records', nr).catch(console.error);
+    void queuedPost('/salary-records', nr).catch(console.error);
     return nr;
-  }, []);
+  }, [queuedPost]);
 
   const updateSalaryRecord = useCallback((id: string, changes: Partial<SalaryRecord>): SalaryRecord | undefined => {
     let updated: SalaryRecord | undefined;
@@ -1554,36 +1963,44 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const existing = prev.salaryRecords.find(record => record.id === id);
       if (!existing) return prev;
       updated = { ...existing, ...changes };
-      apiPut(`/salary-records/${id}`, changes).catch(console.error);
+      void queuedPut(`/salary-records/${id}`, changes).catch(console.error);
       return {
         ...prev,
         salaryRecords: prev.salaryRecords.map(record => record.id === id ? updated! : record),
       };
     });
     return updated;
-  }, []);
+  }, [queuedPut]);
 
   const deleteSalaryRecord = useCallback((id: string) => {
     setState(prev => ({ ...prev, salaryRecords: prev.salaryRecords.filter(x => x.id !== id) }));
-    apiDelete(`/salary-records/${id}`).catch(console.error);
-  }, []);
+    void queuedDelete(`/salary-records/${id}`).catch(console.error);
+  }, [queuedDelete]);
 
   // ── Teacher attendance, leave, holidays and month-end payroll ──
   const refreshTeacherAttendance = useCallback(async (teacherId?: string) => {
-    const query = teacherId ? `?teacherId=${encodeURIComponent(teacherId)}` : '';
-    const [records, leaves, holidays, settings] = await Promise.all([
-      apiGet<any[]>(`/teacher-attendance${query}`),
-      apiGet<any[]>(teacherId ? `/teacher-leaves?teacherId=${encodeURIComponent(teacherId)}` : '/teacher-leaves'),
-      apiGet<any[]>('/teacher-holidays'),
-      apiGet<TeacherAttendanceSettings>('/settings/teacher-attendance'),
-    ]);
-    setState(prev => ({
-      ...prev,
-      teacherAttendanceRecords: records.map(mapTeacherAttendance),
-      teacherLeaves: leaves.map(mapTeacherLeave),
-      teacherHolidays: holidays.map(mapTeacherHoliday),
-      teacherAttendanceSettings: settings,
-    }));
+    try {
+      const query = teacherId ? `?teacherId=${encodeURIComponent(teacherId)}` : '';
+      const [records, leaves, holidays, settings] = await Promise.all([
+        apiGet<any[]>(`/teacher-attendance${query}`),
+        apiGet<any[]>(teacherId ? `/teacher-leaves?teacherId=${encodeURIComponent(teacherId)}` : '/teacher-leaves'),
+        apiGet<any[]>('/teacher-holidays'),
+        apiGet<TeacherAttendanceSettings>('/settings/teacher-attendance'),
+      ]);
+      setState(prev => ({
+        ...prev,
+        teacherAttendanceRecords: records.map(mapTeacherAttendance),
+        teacherLeaves: leaves.map(mapTeacherLeave),
+        teacherHolidays: holidays.map(mapTeacherHoliday),
+        teacherAttendanceSettings: settings,
+      }));
+    } catch (error) {
+      if (isOfflineNetworkError(error)) {
+        setIsOffline(true);
+        return;
+      }
+      throw error;
+    }
   }, []);
 
   const resetTeacherAttendance = useCallback(async (teacherId?: string) => {
@@ -1675,54 +2092,100 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [authenticatedFetch]);
 
   const applyTeacherLeave = useCallback(async (data: Omit<TeacherLeaveApplication, 'id' | 'status' | 'createdAt'>) => {
-    const row = await apiPost<any>('/teacher-leaves', data);
-    const leave = mapTeacherLeave(row);
+    const clientId = genId();
+    const payload = { ...data, id: clientId };
+    const result = await queuedPost<any>('/teacher-leaves', payload);
+    const leave: TeacherLeaveApplication = result.queued || !result.data
+      ? {
+          ...data,
+          id: clientId,
+          status: 'pending',
+          createdAt: new Date().toISOString(),
+        }
+      : mapTeacherLeave(result.data);
     setState(prev => ({ ...prev, teacherLeaves: [leave, ...prev.teacherLeaves] }));
     return leave;
-  }, []);
+  }, [queuedPost]);
 
   const updateTeacherLeave = useCallback(async (id: string, data: Pick<TeacherLeaveApplication, 'teacherId' | 'startDate' | 'endDate' | 'reason'>) => {
-    const row = await apiPut<any>(`/teacher-leaves/${id}`, data);
-    const leave = mapTeacherLeave(row);
+    const result = await queuedPut<any>(`/teacher-leaves/${id}`, data);
+    if (result.queued || !result.data) {
+      let updatedLeave: TeacherLeaveApplication | undefined;
+      setState(prev => ({
+        ...prev,
+        teacherLeaves: prev.teacherLeaves.map(item => {
+          if (item.id !== id) return item;
+          updatedLeave = { ...item, ...data };
+          return updatedLeave;
+        }),
+      }));
+      return updatedLeave ?? ({ id, ...data, teacherName: '', status: 'pending', createdAt: new Date().toISOString() } as TeacherLeaveApplication);
+    }
+    const leave = mapTeacherLeave(result.data);
     setState(prev => ({ ...prev, teacherLeaves: prev.teacherLeaves.map(item => item.id === id ? leave : item) }));
     return leave;
-  }, []);
+  }, [queuedPut]);
 
   const deleteTeacherLeave = useCallback(async (id: string, teacherId: string) => {
-    await apiDelete(`/teacher-leaves/${id}?teacherId=${encodeURIComponent(teacherId)}`);
+    await queuedDelete(`/teacher-leaves/${id}?teacherId=${encodeURIComponent(teacherId)}`);
     setState(prev => ({ ...prev, teacherLeaves: prev.teacherLeaves.filter(item => item.id !== id) }));
-  }, []);
+  }, [queuedDelete]);
 
   const reviewTeacherLeave = useCallback(async (id: string, status: 'approved' | 'rejected', adminNote?: string) => {
     const action = status === 'approved' ? 'approve' : 'reject';
-    const row = await apiPut<any>(`/teacher-leaves/${id}/${action}`, { adminId: 'admin', adminNote });
-    const leave = mapTeacherLeave(row);
+    const result = await queuedPut<any>(`/teacher-leaves/${id}/${action}`, { adminId: 'admin', adminNote });
+    if (result.queued || !result.data) {
+      setState(prev => ({
+        ...prev,
+        teacherLeaves: prev.teacherLeaves.map(item =>
+          item.id === id ? { ...item, status, adminNote, reviewedAt: new Date().toISOString() } : item,
+        ),
+      }));
+      return;
+    }
+    const leave = mapTeacherLeave(result.data);
     setState(prev => ({ ...prev, teacherLeaves: prev.teacherLeaves.map(item => item.id === id ? leave : item) }));
-  }, []);
+  }, [queuedPut]);
 
   const addTeacherHoliday = useCallback(async (data: Omit<TeacherHoliday, 'id' | 'createdAt'>) => {
-    const row = await apiPost<any>('/teacher-holidays', { ...data, adminId: 'admin' });
-    const holiday = mapTeacherHoliday(row);
+    const clientId = genId();
+    const result = await queuedPost<any>('/teacher-holidays', { ...data, id: clientId, adminId: 'admin' });
+    const holiday: TeacherHoliday = result.queued || !result.data
+      ? { ...data, id: clientId, createdAt: new Date().toISOString() }
+      : mapTeacherHoliday(result.data);
     setState(prev => ({ ...prev, teacherHolidays: [...prev.teacherHolidays, holiday].sort((a, b) => a.date.localeCompare(b.date)) }));
     return holiday;
-  }, []);
+  }, [queuedPost]);
 
   const updateTeacherHoliday = useCallback(async (id: string, data: Omit<TeacherHoliday, 'id' | 'createdAt'>) => {
-    const row = await apiPut<any>(`/teacher-holidays/${id}`, { ...data, adminId: 'admin' });
-    const holiday = mapTeacherHoliday(row);
+    const result = await queuedPut<any>(`/teacher-holidays/${id}`, { ...data, adminId: 'admin' });
+    const holiday: TeacherHoliday = result.queued || !result.data
+      ? { ...data, id, createdAt: new Date().toISOString() }
+      : mapTeacherHoliday(result.data);
     setState(prev => ({ ...prev, teacherHolidays: prev.teacherHolidays.map(item => item.id === id ? holiday : item).sort((a, b) => a.date.localeCompare(b.date)) }));
-  }, []);
+  }, [queuedPut]);
 
   const deleteTeacherHoliday = useCallback(async (id: string) => {
-    await apiDelete(`/teacher-holidays/${id}?adminId=admin`);
+    await queuedDelete(`/teacher-holidays/${id}?adminId=admin`);
     setState(prev => ({ ...prev, teacherHolidays: prev.teacherHolidays.filter(item => item.id !== id) }));
-  }, []);
+  }, [queuedDelete]);
 
   const updateStudentSundayHoliday = useCallback(async (enabled: boolean) => {
-    const saved = await apiPut<any>('/student-attendance/settings', {
+    const result = await queuedPut<any>('/student-attendance/settings', {
       sundayHoliday: enabled,
       adminId: 'admin',
     });
+    if (result.queued || !result.data) {
+      setState(prev => ({
+        ...prev,
+        studentAttendanceHolidaySettings: {
+          ...prev.studentAttendanceHolidaySettings,
+          sundayHoliday: enabled,
+        },
+      }));
+      return;
+    }
+    const saved = result.data;
     setState(prev => ({
       ...prev,
       studentAttendanceHolidaySettings: {
@@ -1730,11 +2193,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         holidays: (saved.holidays ?? []).map(mapTeacherHoliday),
       },
     }));
-  }, []);
+  }, [queuedPut]);
 
   const addStudentHoliday = useCallback(async (data: Omit<TeacherHoliday, 'id' | 'createdAt'>) => {
-    const row = await apiPost<any>('/student-attendance/holidays', { ...data, adminId: 'admin' });
-    const holiday = mapTeacherHoliday(row);
+    const clientId = genId();
+    const result = await queuedPost<any>('/student-attendance/holidays', { ...data, id: clientId, adminId: 'admin' });
+    const holiday: TeacherHoliday = result.queued || !result.data
+      ? { ...data, id: clientId, createdAt: new Date().toISOString() }
+      : mapTeacherHoliday(result.data);
     setState(prev => ({
       ...prev,
       studentAttendanceHolidaySettings: {
@@ -1743,11 +2209,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       },
     }));
     return holiday;
-  }, []);
+  }, [queuedPost]);
 
   const updateStudentHoliday = useCallback(async (id: string, data: Omit<TeacherHoliday, 'id' | 'createdAt'>) => {
-    const row = await apiPut<any>(`/student-attendance/holidays/${id}`, { ...data, adminId: 'admin' });
-    const holiday = mapTeacherHoliday(row);
+    const result = await queuedPut<any>(`/student-attendance/holidays/${id}`, { ...data, adminId: 'admin' });
+    const holiday: TeacherHoliday = result.queued || !result.data
+      ? { ...data, id, createdAt: new Date().toISOString() }
+      : mapTeacherHoliday(result.data);
     setState(prev => ({
       ...prev,
       studentAttendanceHolidaySettings: {
@@ -1757,10 +2225,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           .sort((a, b) => a.date.localeCompare(b.date)),
       },
     }));
-  }, []);
+  }, [queuedPut]);
 
   const deleteStudentHoliday = useCallback(async (id: string) => {
-    await apiDelete(`/student-attendance/holidays/${id}?adminId=admin`, false);
+    await queuedDelete(`/student-attendance/holidays/${id}?adminId=admin`, false);
     setState(prev => ({
       ...prev,
       studentAttendanceHolidaySettings: {
@@ -1768,17 +2236,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         holidays: prev.studentAttendanceHolidaySettings.holidays.filter(item => item.id !== id),
       },
     }));
-  }, []);
+  }, [queuedDelete]);
 
   const updateTeacherAttendanceSettings = useCallback(async (settings: TeacherAttendanceSettings) => {
-    const saved = await apiPut<TeacherAttendanceSettings>('/settings/teacher-attendance', { ...settings, adminId: 'admin' });
-    const records = await apiGet<any[]>('/teacher-attendance');
-    setState(prev => ({
-      ...prev,
-      teacherAttendanceSettings: saved,
-      teacherAttendanceRecords: records.map(mapTeacherAttendance),
-    }));
-  }, []);
+    const result = await queuedPut<TeacherAttendanceSettings>('/settings/teacher-attendance', { ...settings, adminId: 'admin' });
+    if (result.queued || !result.data) {
+      setState(prev => ({ ...prev, teacherAttendanceSettings: settings }));
+      return;
+    }
+    const saved = result.data;
+    try {
+      const records = await apiGet<any[]>('/teacher-attendance');
+      setState(prev => ({
+        ...prev,
+        teacherAttendanceSettings: saved,
+        teacherAttendanceRecords: records.map(mapTeacherAttendance),
+      }));
+    } catch {
+      setState(prev => ({ ...prev, teacherAttendanceSettings: saved }));
+    }
+  }, [queuedPut]);
 
   const calculateTeacherPayroll = useCallback(async (month: string, year: number) => {
     const report = await apiPost<any>('/teacher-attendance/payroll/calculate', { month, year, adminId: 'admin' });
@@ -1812,14 +2289,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const student = prev.students.find(s => s.id === studentId);
       if (!student) return prev;
       const record: PromotionRecord = { id: promotionId, studentId, studentName: student.name, fromClass: student.class, toClass, promotedBy, promotedAt: todayStr };
-      apiPost('/promotions/student', { studentId, studentName: student.name, fromClass: student.class, toClass, promotedBy, promotedAt: todayStr, promotionId }).catch(console.error);
+      void queuedPost('/promotions/student', { studentId, studentName: student.name, fromClass: student.class, toClass, promotedBy, promotedAt: todayStr, promotionId }).catch(console.error);
       return {
         ...prev,
         students: prev.students.map(s => s.id === studentId ? { ...s, class: toClass } : s),
         promotionRecords: [...prev.promotionRecords, record],
       };
     });
-  }, []);
+  }, [queuedPost]);
 
   const bulkPromoteClass = useCallback((fromClass: string, toClass: string, promotedBy: string): number => {
     let count = 0;
@@ -1828,7 +2305,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       count = toPromote.length;
       if (count === 0) return prev;
       const records: PromotionRecord[] = toPromote.map(s => ({ id: genId(), studentId: s.id, studentName: s.name, fromClass, toClass, promotedBy, promotedAt: todayStr }));
-      apiPost('/promotions/bulk', { fromClass, toClass, promotedBy, promotedAt: todayStr, records }).catch(console.error);
+      void queuedPost('/promotions/bulk', { fromClass, toClass, promotedBy, promotedAt: todayStr, records }).catch(console.error);
       return {
         ...prev,
         students: prev.students.map(s => s.class === fromClass && isActiveStudent(s) ? { ...s, class: toClass } : s),
@@ -1836,29 +2313,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       };
     });
     return count;
-  }, []);
+  }, [queuedPost]);
 
   // ── Manual student status toggle ──
   const setStudentStatus = useCallback(async (id: string, status: 'active' | 'inactive' | 'graduated'): Promise<void> => {
+    let previousStatus: 'active' | 'inactive' | 'graduated' | undefined;
     setState(prev => ({
       ...prev,
-      students: prev.students.map(s => s.id === id ? { ...s, status } : s),
+      students: prev.students.map(s => {
+        if (s.id === id) {
+          previousStatus = s.status ?? 'active';
+          return { ...s, status };
+        }
+        return s;
+      }),
     }));
-    const res = await fetch(`${getApiBase()}/api/students/${id}/status`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status }),
-    });
-    if (!res.ok) {
-      // Rollback optimistic update on failure
-      const row = await res.json().catch(() => ({}));
+    try {
+      await queuedPut(`/students/${id}/status`, { status });
+    } catch (error) {
+      // Rollback optimistic update on explicit server rejection
       setState(prev => ({
         ...prev,
-        students: prev.students.map(s => s.id === id ? { ...s, status: status === 'active' ? 'inactive' : 'active' } : s),
+        students: prev.students.map(s => s.id === id ? { ...s, status: previousStatus ?? (status === 'active' ? 'inactive' : 'active') } : s),
       }));
-      throw new Error(row?.error ?? `Failed to update student status`);
+      throw error;
     }
-  }, []);
+  }, [queuedPut]);
 
   // ── Inactivation Requests ──
   const submitInactivationRequest = useCallback(async (data: {
@@ -1866,44 +2346,89 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     teacherId: string; teacherName: string; reason: string;
     documentBase64?: string; documentName?: string; documentMimeType?: string;
   }): Promise<InactivationRequest> => {
-    const row = await apiPost<any>('/inactivation-requests', data);
-    const req = mapInactivationRequest(row);
+    const result = await queuedPost<any>('/inactivation-requests', data);
+    const req: InactivationRequest = result.queued || !result.data
+      ? {
+          id: genId(),
+          studentId: data.studentId,
+          studentName: data.studentName,
+          studentClass: data.studentClass,
+          teacherId: data.teacherId,
+          teacherName: data.teacherName,
+          reason: data.reason,
+          hasDocument: Boolean(data.documentBase64),
+          documentBase64: data.documentBase64,
+          documentName: data.documentName,
+          documentMimeType: data.documentMimeType,
+          status: 'pending',
+          createdAt: new Date().toISOString(),
+        }
+      : mapInactivationRequest(result.data);
     setState(prev => ({ ...prev, inactivationRequests: [req, ...prev.inactivationRequests] }));
     return req;
-  }, []);
+  }, [queuedPost]);
 
   const approveInactivationRequest = useCallback(async (id: string, adminNote?: string): Promise<void> => {
-    const row = await apiPut<any>(`/inactivation-requests/${id}/approve`, { adminNote });
-    const req = mapInactivationRequest(row);
+    const result = await queuedPut<any>(`/inactivation-requests/${id}/approve`, { adminNote });
+    if (result.queued || !result.data) {
+      setState(prev => {
+        const existing = prev.inactivationRequests.find(r => r.id === id);
+        return {
+          ...prev,
+          inactivationRequests: prev.inactivationRequests.map(r =>
+            r.id === id ? { ...r, status: 'approved', adminNote, reviewedAt: new Date().toISOString() } : r,
+          ),
+          students: existing
+            ? prev.students.map(s => s.id === existing.studentId ? { ...s, status: 'active' as const } : s)
+            : prev.students,
+        };
+      });
+      return;
+    }
+    const req = mapInactivationRequest(result.data);
     setState(prev => ({
       ...prev,
       inactivationRequests: prev.inactivationRequests.map(r => r.id === id ? req : r),
       // Reactivate student in local state
       students: prev.students.map(s => s.id === req.studentId ? { ...s, status: 'active' as const } : s),
     }));
-  }, []);
+  }, [queuedPut]);
 
   const rejectInactivationRequest = useCallback(async (id: string, adminNote?: string): Promise<void> => {
-    const row = await apiPut<any>(`/inactivation-requests/${id}/reject`, { adminNote });
-    const req = mapInactivationRequest(row);
+    const result = await queuedPut<any>(`/inactivation-requests/${id}/reject`, { adminNote });
+    if (result.queued || !result.data) {
+      setState(prev => ({
+        ...prev,
+        inactivationRequests: prev.inactivationRequests.map(r =>
+          r.id === id ? { ...r, status: 'rejected', adminNote, reviewedAt: new Date().toISOString() } : r,
+        ),
+      }));
+      return;
+    }
+    const req = mapInactivationRequest(result.data);
     setState(prev => ({
       ...prev,
       inactivationRequests: prev.inactivationRequests.map(r => r.id === id ? req : r),
     }));
-  }, []);
+  }, [queuedPut]);
 
   const deleteInactivationRequestDocument = useCallback(async (id: string): Promise<void> => {
-    await apiDelete<any>(`/inactivation-requests/${id}/document`);
+    await queuedDelete<any>(`/inactivation-requests/${id}/document`);
     setState(prev => ({
       ...prev,
       inactivationRequests: prev.inactivationRequests.map(r => r.id === id
         ? { ...r, documentBase64: undefined, hasDocument: false, documentName: undefined, documentMimeType: undefined }
         : r),
     }));
-  }, []);
+  }, [queuedDelete]);
 
   const deleteInactivationRequest = useCallback(async (id: string): Promise<void> => {
-    const result = await apiDelete<{ deleted?: boolean; id?: string }>(`/inactivation-requests/${id}`);
+    const res = await queuedDelete<{ deleted?: boolean; id?: string }>(`/inactivation-requests/${id}`);
+    if (res.queued) {
+      setState(prev => ({ ...prev, inactivationRequests: prev.inactivationRequests.filter(r => r.id !== id) }));
+      return;
+    }
+    const result = res.data;
     if (!result?.deleted || result.id !== id) {
       throw new Error('The request was not confirmed as deleted from the database.');
     }
@@ -1915,11 +2440,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       throw new Error('The request still exists in the database. It was not deleted.');
     }
     setState(prev => ({ ...prev, inactivationRequests: rows.map(mapInactivationRequest) }));
-  }, []);
+  }, [queuedDelete]);
 
   const refreshInactivationRequests = useCallback(async (): Promise<void> => {
-    const rows = await apiGet<any[]>(`/inactivation-requests?refresh=${Date.now()}`, { cache: 'no-store' });
-    setState(prev => ({ ...prev, inactivationRequests: rows.map(mapInactivationRequest) }));
+    try {
+      const rows = await apiGet<any[]>(`/inactivation-requests?refresh=${Date.now()}`, { cache: 'no-store' });
+      setState(prev => ({ ...prev, inactivationRequests: rows.map(mapInactivationRequest) }));
+    } catch (error) {
+      if (isOfflineNetworkError(error)) {
+        setIsOffline(true);
+        return;
+      }
+      throw error;
+    }
   }, []);
 
   const loadInactivationRequestDocument = useCallback(async (id: string): Promise<InactivationRequest> => {
@@ -1933,38 +2466,44 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setClassAbsentLimit = useCallback(async (className: string, maxDays: number): Promise<void> => {
-    const limits = await apiPut<Record<string, number>>('/settings/class-absent-limits', {
+    const result = await queuedPut<Record<string, number>>('/settings/class-absent-limits', {
       className, maxDays, adminId: 'admin',
     });
-    setState(prev => ({ ...prev, classAbsentLimits: limits }));
-  }, []);
+    if (result.queued || !result.data) {
+      setState(prev => ({ ...prev, classAbsentLimits: { ...prev.classAbsentLimits, [className]: maxDays } }));
+      return;
+    }
+    setState(prev => ({ ...prev, classAbsentLimits: result.data! }));
+  }, [queuedPut]);
 
   const updateDocumentBranding = useCallback(async (branding: DocumentBranding): Promise<void> => {
-    const saved = await apiPut<DocumentBranding>('/settings/document-branding', {
+    const result = await queuedPut<DocumentBranding>('/settings/document-branding', {
       ...branding,
       adminId: 'admin',
     });
-    setState(prev => ({ ...prev, documentBranding: saved }));
-  }, []);
+    setState(prev => ({ ...prev, documentBranding: result.queued || !result.data ? branding : result.data }));
+  }, [queuedPut]);
 
   // ── Alumni ──
   const addAlumni = useCallback((a: Omit<Alumni, 'id'>) => {
     const na: Alumni = { ...a, id: genId() };
     setState(prev => ({ ...prev, alumni: [...prev.alumni, na] }));
-    apiPost('/alumni', na).then(row => {
-      setState(prev => ({ ...prev, alumni: prev.alumni.map(x => x.id === na.id ? row as Alumni : x) }));
+    void queuedPost('/alumni', na).then(res => {
+      if (!res.queued && res.data) {
+        setState(prev => ({ ...prev, alumni: prev.alumni.map(x => x.id === na.id ? res.data as Alumni : x) }));
+      }
     }).catch(console.error);
-  }, []);
+  }, [queuedPost]);
 
   const updateAlumni = useCallback((id: string, a: Partial<Alumni>) => {
     setState(prev => ({ ...prev, alumni: prev.alumni.map(x => x.id === id ? { ...x, ...a } : x) }));
-    apiPut(`/alumni/${id}`, a).catch(console.error);
-  }, []);
+    void queuedPut(`/alumni/${id}`, a).catch(console.error);
+  }, [queuedPut]);
 
   const deleteAlumni = useCallback((id: string) => {
     setState(prev => ({ ...prev, alumni: prev.alumni.filter(x => x.id !== id) }));
-    apiDelete(`/alumni/${id}`).catch(console.error);
-  }, []);
+    void queuedDelete(`/alumni/${id}`).catch(console.error);
+  }, [queuedDelete]);
 
   const bulkAddAlumni = useCallback(async (records: Omit<Alumni, 'id' | 'batch'>[], batch: string): Promise<void> => {
     const withIds: Alumni[] = records.map(r => ({ ...r, id: genId(), batch }));
@@ -1999,6 +2538,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   return (
     <AppContext.Provider value={{
       ...state,
+      isOffline,
+      isSyncing,
+      pendingSyncCount,
+      lastSyncedAt,
+      syncPendingChanges,
       addStudent, updateStudent, deleteStudent,
        addTeacher, updateTeacher, refreshTeachers, deleteTeacher,
        setTeacherFacelessAttendancePermission,
