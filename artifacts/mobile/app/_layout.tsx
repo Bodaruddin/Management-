@@ -5,8 +5,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { AppState, Platform } from 'react-native';
+import { AppState, Platform, View } from 'react-native';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
+import { OfflineSyncBanner } from '@/components/OfflineSyncBanner';
 import { AuthProvider } from '@/context/AuthContext';
 import { AppProvider } from '@/context/AppContext';
 import { DbSetupProvider } from '@/context/DbSetupContext';
@@ -191,15 +192,18 @@ function RootLayoutNav() {
   }, [user?.id, user?.role]);
 
   return (
-    <Stack screenOptions={{ headerShown: false }}>
-      <Stack.Screen name="db-setup" options={{ animation: 'fade' }} />
-      <Stack.Screen name="(tabs)" />
-      <Stack.Screen name="login" options={{ animation: 'fade' }} />
-      <Stack.Screen name="teacher" />
-      <Stack.Screen name="messaging" options={{ animation: 'slide_from_bottom' }} />
-      <Stack.Screen name="db-manager" options={{ animation: 'slide_from_right' }} />
-      <Stack.Screen name="notifications" options={{ animation: 'slide_from_right' }} />
-    </Stack>
+    <View style={{ flex: 1 }}>
+      <OfflineSyncBanner />
+      <Stack screenOptions={{ headerShown: false }}>
+        <Stack.Screen name="db-setup" options={{ animation: 'fade' }} />
+        <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="login" options={{ animation: 'fade' }} />
+        <Stack.Screen name="teacher" />
+        <Stack.Screen name="messaging" options={{ animation: 'slide_from_bottom' }} />
+        <Stack.Screen name="db-manager" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="notifications" options={{ animation: 'slide_from_right' }} />
+      </Stack>
+    </View>
   );
 }
 

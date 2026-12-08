@@ -85,10 +85,15 @@ export function DbSetupProvider({ children }: { children: React.ReactNode }) {
           setIsSetupComplete(true);
           return;
         }
+        if (data?.connected === false) {
+          // Server explicitly reports no active user-configured DB
+          await AsyncStorage.removeItem(SETUP_KEY);
+          setIsSetupComplete(false);
+          return;
+        }
       }
-      // Server says no active user-configured DB — clear local cache and show setup
-      await AsyncStorage.removeItem(SETUP_KEY);
-      setIsSetupComplete(false);
+      // Non-200 server response (e.g. 502/503 waking up) — keep cached status for offline use
+      setIsSetupComplete(localDone);
     } catch {
       // Server unreachable — keep using the cached value so staff can still use the app.
       setIsSetupComplete(localDone);
