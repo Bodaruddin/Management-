@@ -72,7 +72,8 @@
           "color": "#2563EB"
         }
       ],
-      "expo-sharing"
+      "expo-sharing",
+      "./plugins/withBluetoothPrinter"
     ],
     "experiments": {
       "typedRoutes": true,

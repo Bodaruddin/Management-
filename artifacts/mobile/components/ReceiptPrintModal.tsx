@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -22,6 +22,12 @@ import {
   ReceiptPaperSize,
   ReceiptPrinterType,
 } from '@/utils/receipt';
+import {
+  getPairedBluetoothPrinters,
+  isNativeBluetoothPrinterAvailable,
+  openDeviceBluetoothSettings,
+  PairedBluetoothDevice,
+} from '@/utils/bluetoothPrinter';
 
 const PREFS_KEY = '@receipt_print_prefs_v1';
 
@@ -29,6 +35,8 @@ interface SavedPrintPrefs {
   paperSize: ReceiptPaperSize;
   printerType: ReceiptPrinterType;
   bluetoothMode: BluetoothPrintMode;
+  bluetoothAddress?: string;
+  bluetoothName?: string;
 }
 
 interface ReceiptPrintModalProps {
@@ -43,21 +51,30 @@ interface ReceiptPrintModalProps {
 
 const BLUETOOTH_MODES: { id: BluetoothPrintMode; label: string; hint: string }[] = [
   {
+    id: 'direct_bt',
+    label: 'Direct BT',
+    hint: 'Print directly to your paired 58mm/80mm Bluetooth printer (no extra app needed)',
+  },
+  {
     id: 'app_pdf',
     label: 'BT Print App',
-    hint: 'Bluetooth Print / Thermer / NokoPrint',
+    hint: 'Send sized PDF to Bluetooth Print / Thermer / NokoPrint',
   },
   {
     id: 'rawbt_escpos',
-    label: 'RawBT ESC/POS',
-    hint: 'Direct thermal print via RawBT',
-  },
-  {
-    id: 'system_print',
-    label: 'System Service',
-    hint: 'Android Bluetooth Print Service',
+    label: 'RawBT',
+    hint: 'Send ESC/POS commands through RawBT driver app',
   },
 ];
+
+type BtStatus =
+  | 'idle'
+  | 'loading'
+  | 'ready'
+  | 'permission_denied'
+  | 'bluetooth_off'
+  | 'native_unavailable'
+  | 'error';
 
 export default function ReceiptPrintModal({
   visible,
@@ -71,8 +88,17 @@ export default function ReceiptPrintModal({
   const colors = useColors();
   const [printerType, setPrinterType] = useState<ReceiptPrinterType>('wifi');
   const [paperSize, setPaperSize] = useState<ReceiptPaperSize>('a4');
-  const [bluetoothMode, setBluetoothMode] = useState<BluetoothPrintMode>('app_pdf');
+  const [bluetoothMode, setBluetoothMode] = useState<BluetoothPrintMode>('direct_bt');
+  const [selectedBtAddress, setSelectedBtAddress] = useState<string>('');
+  const [selectedBtName, setSelectedBtName] = useState<string>('');
+  const [pairedDevices, setPairedDevices] = useState<PairedBluetoothDevice[]>([]);
+  const [btStatus, setBtStatus] = useState<BtStatus>('idle');
+  const [btErrorMsg, setBtErrorMsg] = useState<string>('');
   const [isPrinting, setIsPrinting] = useState(false);
+
+  const persistPrefs = useCallback((next: SavedPrintPrefs) => {
+    AsyncStorage.setItem(PREFS_KEY, JSON.stringify(next)).catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -87,11 +113,20 @@ export default function ReceiptPrintModal({
           setPrinterType(parsed.printerType);
         }
         if (
+          parsed.bluetoothMode === 'direct_bt' ||
           parsed.bluetoothMode === 'app_pdf' ||
-          parsed.bluetoothMode === 'rawbt_escpos' ||
-          parsed.bluetoothMode === 'system_print'
+          parsed.bluetoothMode === 'rawbt_escpos'
         ) {
           setBluetoothMode(parsed.bluetoothMode);
+        } else if (parsed.bluetoothMode === 'system_print') {
+          // Migrate old broken System Service choice to Direct Bluetooth
+          setBluetoothMode('direct_bt');
+        }
+        if (typeof parsed.bluetoothAddress === 'string' && parsed.bluetoothAddress) {
+          setSelectedBtAddress(parsed.bluetoothAddress);
+        }
+        if (typeof parsed.bluetoothName === 'string' && parsed.bluetoothName) {
+          setSelectedBtName(parsed.bluetoothName);
         }
       })
       .catch(() => undefined);
@@ -100,16 +135,69 @@ export default function ReceiptPrintModal({
     };
   }, []);
 
-  const persistPrefs = (next: SavedPrintPrefs) => {
-    AsyncStorage.setItem(PREFS_KEY, JSON.stringify(next)).catch(() => undefined);
-  };
+  const loadPairedPrinters = useCallback(async () => {
+    if (Platform.OS !== 'android' || !isNativeBluetoothPrinterAvailable()) {
+      setBtStatus('native_unavailable');
+      setPairedDevices([]);
+      return;
+    }
+
+    setBtStatus('loading');
+    setBtErrorMsg('');
+    try {
+      const list = await getPairedBluetoothPrinters();
+      setPairedDevices(list);
+      setBtStatus('ready');
+
+      if (list.length > 0) {
+        setSelectedBtAddress((prevAddr) => {
+          const stillExists = list.find((d) => d.address === prevAddr);
+          if (stillExists) {
+            setSelectedBtName(stillExists.name);
+            return prevAddr;
+          }
+          const preferred = list.find((d) => d.isPrinterLikely) ?? list[0];
+          setSelectedBtName(preferred.name);
+          persistPrefs({
+            paperSize,
+            printerType,
+            bluetoothMode,
+            bluetoothAddress: preferred.address,
+            bluetoothName: preferred.name,
+          });
+          return preferred.address;
+        });
+      }
+    } catch (err: any) {
+      const code = String(err?.code || err?.message || '');
+      if (code.includes('PERMISSION_DENIED')) {
+        setBtStatus('permission_denied');
+      } else if (code.includes('BLUETOOTH_OFF')) {
+        setBtStatus('bluetooth_off');
+      } else if (code.includes('NATIVE_UNAVAILABLE')) {
+        setBtStatus('native_unavailable');
+      } else {
+        setBtStatus('error');
+        setBtErrorMsg(err?.message || 'Could not load paired Bluetooth printers.');
+      }
+      setPairedDevices([]);
+    }
+  }, [bluetoothMode, paperSize, persistPrefs, printerType]);
+
+  const hasTarget = Boolean(record || salaryRecord);
+  const isSalary = Boolean(salaryRecord && !record);
+
+  useEffect(() => {
+    if (visible && hasTarget && printerType === 'bluetooth' && bluetoothMode === 'direct_bt') {
+      void loadPairedPrinters();
+    }
+  }, [visible, hasTarget, printerType, bluetoothMode, loadPairedPrinters]);
 
   const selectPrinterType = (nextType: ReceiptPrinterType) => {
     if (Platform.OS !== 'web') {
       void Haptics.selectionAsync().catch(() => undefined);
     }
     setPrinterType(nextType);
-    // Smart default size switch only if moving between incompatible defaults
     let nextSize = paperSize;
     if (nextType === 'bluetooth' && (paperSize === 'a4' || paperSize === 'a5')) {
       nextSize = '58mm';
@@ -118,7 +206,13 @@ export default function ReceiptPrintModal({
       nextSize = 'a4';
       setPaperSize(nextSize);
     }
-    persistPrefs({ paperSize: nextSize, printerType: nextType, bluetoothMode });
+    persistPrefs({
+      paperSize: nextSize,
+      printerType: nextType,
+      bluetoothMode,
+      bluetoothAddress: selectedBtAddress || undefined,
+      bluetoothName: selectedBtName || undefined,
+    });
   };
 
   const selectPaperSize = (nextSize: ReceiptPaperSize) => {
@@ -126,7 +220,13 @@ export default function ReceiptPrintModal({
       void Haptics.selectionAsync().catch(() => undefined);
     }
     setPaperSize(nextSize);
-    persistPrefs({ paperSize: nextSize, printerType, bluetoothMode });
+    persistPrefs({
+      paperSize: nextSize,
+      printerType,
+      bluetoothMode,
+      bluetoothAddress: selectedBtAddress || undefined,
+      bluetoothName: selectedBtName || undefined,
+    });
   };
 
   const selectBluetoothMode = (nextMode: BluetoothPrintMode) => {
@@ -134,42 +234,68 @@ export default function ReceiptPrintModal({
       void Haptics.selectionAsync().catch(() => undefined);
     }
     setBluetoothMode(nextMode);
-    persistPrefs({ paperSize, printerType, bluetoothMode: nextMode });
+    persistPrefs({
+      paperSize,
+      printerType,
+      bluetoothMode: nextMode,
+      bluetoothAddress: selectedBtAddress || undefined,
+      bluetoothName: selectedBtName || undefined,
+    });
   };
 
-  const hasTarget = Boolean(record || salaryRecord);
-  const isSalary = Boolean(salaryRecord && !record);
+  const selectBluetoothDevice = (device: PairedBluetoothDevice) => {
+    if (Platform.OS !== 'web') {
+      void Haptics.selectionAsync().catch(() => undefined);
+    }
+    setSelectedBtAddress(device.address);
+    setSelectedBtName(device.name);
+    persistPrefs({
+      paperSize,
+      printerType,
+      bluetoothMode,
+      bluetoothAddress: device.address,
+      bluetoothName: device.name,
+    });
+  };
 
   const handlePrint = async (action: 'print' | 'share_pdf') => {
     if (!hasTarget || isPrinting) return;
+
+    if (
+      action === 'print' &&
+      printerType === 'bluetooth' &&
+      bluetoothMode === 'direct_bt' &&
+      !selectedBtAddress
+    ) {
+      if (btStatus === 'native_unavailable') {
+        selectBluetoothMode('app_pdf');
+        return;
+      }
+      void loadPairedPrinters();
+      return;
+    }
+
     setIsPrinting(true);
     try {
+      const printOptions = {
+        paperSize,
+        printerType,
+        bluetoothMode,
+        bluetoothAddress: selectedBtAddress || undefined,
+        bluetoothName: selectedBtName || undefined,
+        action,
+      };
       if (salaryRecord && !record) {
-        await printSalaryReceiptWithOptions(
-          salaryRecord,
-          {
-            paperSize,
-            printerType,
-            bluetoothMode,
-            action,
-          },
-          teacher,
-          branding,
-        );
+        await printSalaryReceiptWithOptions(salaryRecord, printOptions, teacher, branding);
       } else if (record) {
-        await printFeeReceiptWithOptions(
-          record,
-          {
-            paperSize,
-            printerType,
-            bluetoothMode,
-            action,
-          },
-          student,
-          branding,
-        );
+        await printFeeReceiptWithOptions(record, printOptions, student, branding);
+      }
+      if (Platform.OS !== 'web') {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
       }
       onClose();
+    } catch {
+      // Keep modal open so user can retry, pick another printer, or switch print mode
     } finally {
       setIsPrinting(false);
     }
@@ -177,6 +303,31 @@ export default function ReceiptPrintModal({
 
   const selectedPaper =
     RECEIPT_PAPER_OPTIONS.find((opt) => opt.id === paperSize) ?? RECEIPT_PAPER_OPTIONS[3];
+
+  const isDirectBtMissingPrinter =
+    printerType === 'bluetooth' && bluetoothMode === 'direct_bt' && !selectedBtAddress;
+
+  const primaryButtonLabel = (() => {
+    if (isPrinting) {
+      return printerType === 'bluetooth' && bluetoothMode === 'direct_bt'
+        ? 'Printing to Bluetooth...'
+        : 'Preparing Receipt...';
+    }
+    if (printerType === 'wifi') {
+      return `Print Wi-Fi (${selectedPaper.shortLabel})`;
+    }
+    if (bluetoothMode === 'direct_bt') {
+      if (selectedBtName) {
+        const shortName =
+          selectedBtName.length > 16 ? `${selectedBtName.slice(0, 15)}…` : selectedBtName;
+        return `Print to ${shortName} (${selectedPaper.shortLabel})`;
+      }
+      return btStatus === 'native_unavailable'
+        ? 'Use BT Print App Instead'
+        : 'Refresh Paired Printers';
+    }
+    return `Print Bluetooth (${selectedPaper.shortLabel})`;
+  })();
 
   return (
     <Modal visible={visible && hasTarget} animationType="slide" transparent onRequestClose={onClose}>
@@ -208,7 +359,7 @@ export default function ReceiptPrintModal({
           </View>
 
           <ScrollView
-            style={{ maxHeight: 520 }}
+            style={{ maxHeight: 560 }}
             contentContainerStyle={s.body}
             showsVerticalScrollIndicator={false}
           >
@@ -403,7 +554,13 @@ export default function ReceiptPrintModal({
               })}
             </View>
 
-            {/* 3. Bluetooth Print Method (shown when Bluetooth is selected) */}
+            {printerType === 'wifi' && (
+              <Text style={[s.btHint, { color: colors.mutedForeground, marginTop: 10 }]}>
+                Ensure your Wi-Fi printer is powered on and connected to the same Wi-Fi network, or tap Share PDF.
+              </Text>
+            )}
+
+            {/* 3. Bluetooth Print Mode & Paired Printer Picker */}
             {printerType === 'bluetooth' && (
               <View style={{ marginTop: 16 }}>
                 <Text style={[s.sectionLabel, { color: colors.mutedForeground }]}>
@@ -441,6 +598,152 @@ export default function ReceiptPrintModal({
                 <Text style={[s.btHint, { color: colors.mutedForeground }]}>
                   {BLUETOOTH_MODES.find((m) => m.id === bluetoothMode)?.hint}
                 </Text>
+
+                {/* 4. Paired Bluetooth Printer Selector (for Direct BT mode) */}
+                {bluetoothMode === 'direct_bt' && (
+                  <View style={{ marginTop: 14 }}>
+                    <View style={s.btSectionHeader}>
+                      <Text style={[s.sectionLabel, { color: colors.mutedForeground, marginBottom: 0 }]}>
+                        4. SELECT PAIRED PRINTER
+                      </Text>
+                      <View style={{ flexDirection: 'row', gap: 10 }}>
+                        <TouchableOpacity
+                          onPress={() => void loadPairedPrinters()}
+                          style={s.btMiniAction}
+                          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                        >
+                          <Feather name="refresh-cw" size={12} color={colors.primary} />
+                          <Text style={[s.btMiniActionText, { color: colors.primary }]}>Refresh</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() => void openDeviceBluetoothSettings()}
+                          style={s.btMiniAction}
+                          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                        >
+                          <Feather name="settings" size={12} color={colors.primary} />
+                          <Text style={[s.btMiniActionText, { color: colors.primary }]}>BT Settings</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+
+                    {btStatus === 'loading' ? (
+                      <View style={[s.btNoticeBox, { backgroundColor: colors.background, borderColor: colors.border }]}>
+                        <ActivityIndicator size="small" color={colors.primary} />
+                        <Text style={[s.btNoticeText, { color: colors.mutedForeground }]}>
+                          Finding paired Bluetooth printers...
+                        </Text>
+                      </View>
+                    ) : btStatus === 'permission_denied' ? (
+                      <View style={[s.btNoticeBox, { backgroundColor: colors.background, borderColor: colors.border }]}>
+                        <Text style={[s.btNoticeText, { color: colors.text }]}>
+                          Bluetooth access is needed to list your paired thermal printer.
+                        </Text>
+                        <TouchableOpacity
+                          onPress={() => void loadPairedPrinters()}
+                          style={[s.btSmallBtn, { backgroundColor: colors.primary }]}
+                        >
+                          <Text style={s.btSmallBtnText}>Allow Bluetooth Access</Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : btStatus === 'bluetooth_off' ? (
+                      <View style={[s.btNoticeBox, { backgroundColor: colors.background, borderColor: colors.border }]}>
+                        <Text style={[s.btNoticeText, { color: colors.text }]}>
+                          Bluetooth is turned off. Turn on Bluetooth and tap Refresh.
+                        </Text>
+                        <TouchableOpacity
+                          onPress={() => void openDeviceBluetoothSettings()}
+                          style={[s.btSmallBtn, { backgroundColor: colors.primary }]}
+                        >
+                          <Text style={s.btSmallBtnText}>Open Bluetooth Settings</Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : btStatus === 'native_unavailable' ? (
+                      <View style={[s.btNoticeBox, { backgroundColor: colors.background, borderColor: colors.border }]}>
+                        <Text style={[s.btNoticeText, { color: colors.mutedForeground }]}>
+                          Direct Bluetooth printing is available in the installed Android APK. You can also use BT Print App or RawBT above.
+                        </Text>
+                      </View>
+                    ) : btStatus === 'error' ? (
+                      <View style={[s.btNoticeBox, { backgroundColor: colors.background, borderColor: colors.border }]}>
+                        <Text style={[s.btNoticeText, { color: colors.destructive }]}>
+                          {btErrorMsg || 'Could not load Bluetooth printers.'}
+                        </Text>
+                      </View>
+                    ) : pairedDevices.length === 0 ? (
+                      <View style={[s.btNoticeBox, { backgroundColor: colors.background, borderColor: colors.border }]}>
+                        <Text style={[s.btNoticeText, { color: colors.text }]}>
+                          No paired Bluetooth devices found. Pair your thermal printer in phone Bluetooth Settings, then tap Refresh.
+                        </Text>
+                        <TouchableOpacity
+                          onPress={() => void openDeviceBluetoothSettings()}
+                          style={[s.btSmallBtn, { backgroundColor: colors.primary }]}
+                        >
+                          <Text style={s.btSmallBtnText}>Pair Printer in BT Settings</Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : (
+                      <View style={{ gap: 8 }}>
+                        {pairedDevices.map((device) => {
+                          const selected = selectedBtAddress === device.address;
+                          return (
+                            <TouchableOpacity
+                              key={device.address}
+                              activeOpacity={0.8}
+                              onPress={() => selectBluetoothDevice(device)}
+                              style={[
+                                s.btDeviceCard,
+                                {
+                                  backgroundColor: selected ? colors.primary + '12' : colors.background,
+                                  borderColor: selected ? colors.primary : colors.border,
+                                },
+                              ]}
+                            >
+                              <View
+                                style={[
+                                  s.btDeviceIcon,
+                                  {
+                                    backgroundColor: selected
+                                      ? colors.primary
+                                      : colors.border + '60',
+                                  },
+                                ]}
+                              >
+                                <Feather
+                                  name={device.isPrinterLikely ? 'printer' : 'bluetooth'}
+                                  size={14}
+                                  color={selected ? '#fff' : colors.mutedForeground}
+                                />
+                              </View>
+                              <View style={{ flex: 1 }}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                  <Text
+                                    style={[s.btDeviceName, { color: colors.text }]}
+                                    numberOfLines={1}
+                                  >
+                                    {device.name}
+                                  </Text>
+                                  {device.isPrinterLikely && (
+                                    <View style={[s.btPrinterBadge, { backgroundColor: colors.success + '18' }]}>
+                                      <Text style={[s.btPrinterBadgeText, { color: colors.success }]}>
+                                        PRINTER
+                                      </Text>
+                                    </View>
+                                  )}
+                                </View>
+                                <Text style={[s.btDeviceAddr, { color: colors.mutedForeground }]}>
+                                  {device.address}
+                                </Text>
+                              </View>
+                              {selected && (
+                                <Feather name="check-circle" size={17} color={colors.primary} />
+                              )}
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    )}
+                  </View>
+                )}
               </View>
             )}
 
@@ -452,7 +755,10 @@ export default function ReceiptPrintModal({
                 onPress={() => handlePrint('print')}
                 style={[
                   s.primaryBtn,
-                  { backgroundColor: colors.primary, opacity: isPrinting ? 0.65 : 1 },
+                  {
+                    backgroundColor: colors.primary,
+                    opacity: isPrinting ? 0.65 : isDirectBtMissingPrinter ? 0.85 : 1,
+                  },
                 ]}
               >
                 {isPrinting ? (
@@ -464,12 +770,8 @@ export default function ReceiptPrintModal({
                     color="#fff"
                   />
                 )}
-                <Text style={s.primaryBtnText}>
-                  {isPrinting
-                    ? 'Preparing Receipt...'
-                    : printerType === 'bluetooth'
-                      ? `Print Bluetooth (${selectedPaper.shortLabel})`
-                      : `Print Wi-Fi (${selectedPaper.shortLabel})`}
+                <Text style={s.primaryBtnText} numberOfLines={1}>
+                  {primaryButtonLabel}
                 </Text>
               </TouchableOpacity>
 
@@ -563,13 +865,14 @@ const s = StyleSheet.create({
   },
   body: {
     padding: 18,
+    paddingBottom: 12,
   },
   summaryCard: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     padding: 12,
-    borderRadius: 14,
+    borderRadius: 13,
     borderWidth: 1,
     marginBottom: 16,
   },
@@ -594,7 +897,7 @@ const s = StyleSheet.create({
     fontSize: 11,
     fontWeight: '800',
     letterSpacing: 0.7,
-    marginBottom: 9,
+    marginBottom: 8,
   },
   printerRow: {
     flexDirection: 'row',
@@ -605,24 +908,23 @@ const s = StyleSheet.create({
     borderRadius: 14,
     borderWidth: 1.5,
     padding: 12,
-    alignItems: 'center',
+    alignItems: 'flex-start',
   },
   printerIconWrap: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
+    width: 34,
+    height: 34,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 8,
   },
   printerTitle: {
-    fontSize: 13.5,
+    fontSize: 13,
     fontWeight: '800',
   },
   printerSub: {
-    fontSize: 10.5,
+    fontSize: 11,
     marginTop: 2,
-    textAlign: 'center',
   },
   sizeGrid: {
     flexDirection: 'row',
@@ -682,6 +984,76 @@ const s = StyleSheet.create({
   btHint: {
     fontSize: 11,
     marginTop: 6,
+  },
+  btSectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  btMiniAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  btMiniActionText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  btNoticeBox: {
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+    gap: 8,
+    alignItems: 'center',
+  },
+  btNoticeText: {
+    fontSize: 12,
+    textAlign: 'center',
+    lineHeight: 17,
+  },
+  btSmallBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 9,
+  },
+  btSmallBtnText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  btDeviceCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 10,
+    borderRadius: 12,
+    borderWidth: 1.5,
+  },
+  btDeviceIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  btDeviceName: {
+    fontSize: 13,
+    fontWeight: '700',
+    flexShrink: 1,
+  },
+  btDeviceAddr: {
+    fontSize: 11,
+    marginTop: 1,
+  },
+  btPrinterBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 5,
+  },
+  btPrinterBadgeText: {
+    fontSize: 9,
+    fontWeight: '800',
   },
   actions: {
     marginTop: 18,
