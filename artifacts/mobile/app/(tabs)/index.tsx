@@ -25,30 +25,49 @@ import {
 } from '@workspace/api-client-react';
 
 // ─── DB status hook ───────────────────────────────────────────────────────────
-function useDbStatus() {
+function useDbStatus(reportConnectivity?: (online: boolean) => void) {
   const [dbInfo, setDbInfo] = useState<{ name: string; connected: boolean; apiReachable: boolean }>({
     name: 'Database Settings',
     connected: false,
     apiReachable: false,
   });
-  const refresh = () => {
-    fetch(`${getApiBase()}/api/db-connections/active`)
-      .then(r => r.ok ? r.json() : null)
-      .then(d => {
-        if (d) {
-          setDbInfo({ name: d.name, connected: d.connected, apiReachable: true });
-        } else {
-          setDbInfo({ name: 'Configure Database', connected: false, apiReachable: true });
-        }
-      })
-      .catch(() => {
-        setDbInfo({ name: 'Database Settings', connected: false, apiReachable: false });
-      });
-  };
+  const reportRef = useRef(reportConnectivity);
+  reportRef.current = reportConnectivity;
+
   useEffect(() => {
+    let active = true;
+    const refresh = () => {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5_000);
+      fetch(`${getApiBase()}/api/db-connections/active`, { signal: controller.signal, cache: 'no-store' })
+        .then(r => {
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return r.json();
+        })
+        .then(d => {
+          if (!active) return;
+          reportRef.current?.(true);
+          if (d) {
+            setDbInfo({ name: d.name, connected: d.connected, apiReachable: true });
+          } else {
+            setDbInfo({ name: 'Configure Database', connected: false, apiReachable: true });
+          }
+        })
+        .catch(() => {
+          if (!active) return;
+          reportRef.current?.(false);
+          setDbInfo({ name: 'Offline · Local Mode', connected: false, apiReachable: false });
+        })
+        .finally(() => {
+          clearTimeout(timeoutId);
+        });
+    };
     refresh();
-    const id = setInterval(refresh, 10000);
-    return () => clearInterval(id);
+    const id = setInterval(refresh, 10_000);
+    return () => {
+      active = false;
+      clearInterval(id);
+    };
   }, []);
   return dbInfo;
 }
@@ -896,9 +915,9 @@ export default function AdminDashboard() {
     user, isLoading, logout, changeAdminCredentials, listAdminUsers,
     createAdminUser, updateAdminUser, switchToTeacher,
   } = useAuth();
-  const { students, teachers, classes, feeRecords, expenses, attendanceRecords, alumni, documentBranding, updateDocumentBranding } = useApp();
+  const { students, teachers, classes, feeRecords, expenses, attendanceRecords, alumni, documentBranding, updateDocumentBranding, isOffline, reportConnectivity } = useApp();
   const insets = useSafeAreaInsets();
-  const dbInfo = useDbStatus();
+  const dbInfo = useDbStatus(reportConnectivity);
 
   const [logoutModal, setLogoutModal] = useState(false);
   const [credentialsModal, setCredentialsModal] = useState(false);
@@ -1272,10 +1291,10 @@ export default function AdminDashboard() {
             onPress={() => router.push('/db-manager' as any)}
             activeOpacity={0.8}
           >
-            <View style={[dbs.dot, { backgroundColor: dbInfo.connected ? '#10B981' : '#94A3B8' }]} />
-            <Feather name="database" size={12} color={dbInfo.connected ? '#10B981' : '#64748B'} />
-            <Text style={[dbs.name, { color: dbInfo.connected ? '#10B981' : '#64748B' }]} numberOfLines={1}>
-              {dbInfo.name}
+            <View style={[dbs.dot, { backgroundColor: dbInfo.connected ? '#10B981' : (isOffline ? '#D97706' : '#94A3B8') }]} />
+            <Feather name={isOffline ? 'wifi-off' : 'database'} size={12} color={dbInfo.connected ? '#10B981' : (isOffline ? '#B45309' : '#64748B')} />
+            <Text style={[dbs.name, { color: dbInfo.connected ? '#10B981' : (isOffline ? '#B45309' : '#64748B') }]} numberOfLines={1}>
+              {isOffline ? 'Offline · Local Mode' : dbInfo.name}
             </Text>
             <Feather name="chevron-right" size={12} color="#94A3B8" />
           </TouchableOpacity>

@@ -12,6 +12,7 @@ import {
   checkServerReachable,
   enqueueOfflineMutation,
   flushOfflineQueue,
+  hasMeaningfulAppState,
   isOfflineNetworkError,
   loadCachedAppState,
   loadOfflineQueue,
@@ -482,6 +483,7 @@ interface AppContextType extends AppState {
   pendingSyncCount: number;
   lastSyncedAt: string | null;
   syncPendingChanges: () => Promise<boolean>;
+  reportConnectivity: (online: boolean) => void;
   addStudent: (s: Omit<Student, 'id'>) => Promise<Student>;
   updateStudent: (id: string, s: Partial<Student>) => Promise<void>;
   deleteStudent: (id: string) => void;
@@ -679,9 +681,9 @@ async function apiGet<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 const BOOTSTRAP_TIMEOUT_MS = 15_000;
-const BOOTSTRAP_FAST_TIMEOUT_MS = 8_000;
+const BOOTSTRAP_FAST_TIMEOUT_MS = 6_500;
 const BOOTSTRAP_RETRY_DELAYS_MS = [500, 1_500, 3_000];
-const API_MUTATION_TIMEOUT_MS = 10_000;
+const API_MUTATION_TIMEOUT_MS = 6_000;
 
 async function fetchWithTimeout(
   url: string,
@@ -705,11 +707,19 @@ async function loadBootstrapWithRetry<T>(fastFail = false): Promise<T> {
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    const startedAt = Date.now();
 
     try {
       return await apiGet<T>('/bootstrap', { signal: controller.signal });
     } catch (error) {
       lastError = error;
+      // When the device is completely offline (airplane mode / data off), Android
+      // fails DNS/socket immediately (< 1.5s). Do not sleep and retry for 60s —
+      // fail fast so the offline banner and local mode activate immediately.
+      const elapsed = Date.now() - startedAt;
+      if (elapsed < 1_500 && isOfflineNetworkError(error)) {
+        break;
+      }
       if (attempt < maxAttempts - 1) {
         await new Promise(resolve => setTimeout(resolve, BOOTSTRAP_RETRY_DELAYS_MS[attempt]));
       }
@@ -1009,11 +1019,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const loadedRef = React.useRef(false);
   const cacheHydratedRef = React.useRef(false);
   const hasCachedDataRef = React.useRef(false);
+  const hasLoadedRealDataRef = React.useRef(false);
+  const isOfflineRef = React.useRef(false);
   const pendingSyncCountRef = React.useRef(0);
   const loadInFlightRef = React.useRef<Promise<boolean> | null>(null);
   const flushInFlightRef = React.useRef<Promise<{ online: boolean; syncedCount: number; remainingCount: number }> | null>(null);
   const { user, authenticatedFetch } = useAuth();
   const { isSetupComplete } = useDbSetup();
+
+  const updateOfflineStatus = React.useCallback((offline: boolean) => {
+    isOfflineRef.current = offline;
+    setIsOffline(offline);
+  }, []);
 
   const flushPendingMutations = React.useCallback(async () => {
     if (flushInFlightRef.current) return flushInFlightRef.current;
@@ -1027,7 +1044,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       pendingSyncCountRef.current = result.remainingCount;
       setPendingSyncCount(result.remainingCount);
       if (!result.online) {
-        setIsOffline(true);
+        updateOfflineStatus(true);
       }
       return result;
     })().finally(() => {
@@ -1036,7 +1053,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     flushInFlightRef.current = run;
     return run;
-  }, []);
+  }, [updateOfflineStatus]);
 
   const queueOfflineWrite = React.useCallback(async (
     method: 'POST' | 'PUT' | 'DELETE',
@@ -1044,6 +1061,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     body?: unknown,
     options?: { allowNotFound?: boolean; requiresAuth?: boolean },
   ) => {
+    hasLoadedRealDataRef.current = true;
     const nextQueue = await enqueueOfflineMutation({
       method,
       path,
@@ -1060,70 +1078,71 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     body: unknown,
     options?: { requiresAuth?: boolean },
   ): Promise<{ queued: boolean; data?: T }> => {
-    // Preserve strict FIFO ordering when earlier offline mutations are still pending.
-    if (pendingSyncCountRef.current > 0) {
+    // Save locally right away when already offline or when earlier writes are queued
+    // so working offline is instant and preserves strict FIFO ordering.
+    if (isOfflineRef.current || pendingSyncCountRef.current > 0) {
       await queueOfflineWrite('POST', path, body, options);
       return { queued: true };
     }
     try {
       const data = await apiPost<T>(path, body);
-      setIsOffline(false);
+      updateOfflineStatus(false);
       return { queued: false, data };
     } catch (error) {
       if (isOfflineNetworkError(error)) {
-        setIsOffline(true);
+        updateOfflineStatus(true);
         await queueOfflineWrite('POST', path, body, options);
         return { queued: true };
       }
       throw error;
     }
-  }, [queueOfflineWrite]);
+  }, [queueOfflineWrite, updateOfflineStatus]);
 
   const queuedPut = React.useCallback(async <T = any>(
     path: string,
     body: unknown,
     options?: { requiresAuth?: boolean },
   ): Promise<{ queued: boolean; data?: T }> => {
-    if (pendingSyncCountRef.current > 0) {
+    if (isOfflineRef.current || pendingSyncCountRef.current > 0) {
       await queueOfflineWrite('PUT', path, body, options);
       return { queued: true };
     }
     try {
       const data = await apiPut<T>(path, body);
-      setIsOffline(false);
+      updateOfflineStatus(false);
       return { queued: false, data };
     } catch (error) {
       if (isOfflineNetworkError(error)) {
-        setIsOffline(true);
+        updateOfflineStatus(true);
         await queueOfflineWrite('PUT', path, body, options);
         return { queued: true };
       }
       throw error;
     }
-  }, [queueOfflineWrite]);
+  }, [queueOfflineWrite, updateOfflineStatus]);
 
   const queuedDelete = React.useCallback(async <T = void>(
     path: string,
     allowNotFound = true,
     options?: { requiresAuth?: boolean },
   ): Promise<{ queued: boolean; data?: T }> => {
-    if (pendingSyncCountRef.current > 0) {
+    if (isOfflineRef.current || pendingSyncCountRef.current > 0) {
       await queueOfflineWrite('DELETE', path, undefined, { allowNotFound, ...options });
       return { queued: true };
     }
     try {
       const data = await apiDelete<T>(path, allowNotFound);
-      setIsOffline(false);
+      updateOfflineStatus(false);
       return { queued: false, data };
     } catch (error) {
       if (isOfflineNetworkError(error)) {
-        setIsOffline(true);
+        updateOfflineStatus(true);
         await queueOfflineWrite('DELETE', path, undefined, { allowNotFound, ...options });
         return { queued: true };
       }
       throw error;
     }
-  }, [queueOfflineWrite]);
+  }, [queueOfflineWrite, updateOfflineStatus]);
 
   const loadAllData = React.useCallback(async (): Promise<boolean> => {
     try {
@@ -1131,7 +1150,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // so unsynced offline changes are never overwritten by stale server snapshots.
       const flushResult = await flushPendingMutations();
       if (!flushResult.online || flushResult.remainingCount > 0) {
-        setIsOffline(true);
+        updateOfflineStatus(true);
         return false;
       }
 
@@ -1177,11 +1196,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         };
         const syncedAt = new Date().toISOString();
         setState(nextState);
-        setIsOffline(false);
+        updateOfflineStatus(false);
         setLastSyncedAt(syncedAt);
         hasCachedDataRef.current = true;
+        hasLoadedRealDataRef.current = true;
         cacheHydratedRef.current = true;
-        void saveCachedAppState(nextState, syncedAt);
+        void saveCachedAppState(nextState, syncedAt, { allowEmpty: true });
       };
 
       const initialData = await loadBootstrapWithRetry<any>(hasCachedDataRef.current);
@@ -1196,13 +1216,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       return true;
     } catch (err) {
-      if (isOfflineNetworkError(err)) {
-        setIsOffline(true);
+      // Any bootstrap failure (network drop, DNS failure, timeout, 5xx) means
+      // the server is unreachable -> switch into Offline Mode immediately.
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/failed:\s*4\d\d\b/i.test(msg)) {
+        updateOfflineStatus(true);
       }
       console.error('[AppContext] Failed to load from API:', err);
       return false;
     }
-  }, [flushPendingMutations]);
+  }, [flushPendingMutations, updateOfflineStatus]);
 
   const refreshAllData = React.useCallback(async (): Promise<boolean> => {
     // AppState can emit "active" more than once while the app is starting.
@@ -1229,6 +1252,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [isSetupComplete, refreshAllData, user]);
 
+  const reportConnectivity = React.useCallback((online: boolean) => {
+    if (!online) {
+      if (!isOfflineRef.current) updateOfflineStatus(true);
+      return;
+    }
+    if (isOfflineRef.current || pendingSyncCountRef.current > 0 || !loadedRef.current) {
+      void syncPendingChanges();
+    }
+  }, [syncPendingChanges, updateOfflineStatus]);
+
   React.useEffect(() => {
     // Do not load school data until a valid session and a configured database
     // are available. Clear the old user's in-memory data on logout so a later
@@ -1237,9 +1270,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       loadedRef.current = false;
       cacheHydratedRef.current = false;
       hasCachedDataRef.current = false;
+      hasLoadedRealDataRef.current = false;
       if (!user) {
         setState(DEFAULT_STATE);
-        setIsOffline(false);
+        updateOfflineStatus(false);
         setPendingSyncCount(0);
         pendingSyncCountRef.current = 0;
         setLastSyncedAt(null);
@@ -1268,6 +1302,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
         if (cached) {
           hasCachedDataRef.current = true;
+          hasLoadedRealDataRef.current = true;
           setState(cached.state);
           setLastSyncedAt(cached.meta.lastSyncedAt);
         }
@@ -1297,53 +1332,59 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       disposed = true;
       subscription.remove();
     };
-  }, [isSetupComplete, refreshAllData, user]);
+  }, [isSetupComplete, refreshAllData, updateOfflineStatus, user]);
 
-  // Persist local state snapshot to AsyncStorage whenever data changes so
-  // offline viewing and offline edits survive app restarts.
+  // Persist local state snapshot to device storage whenever real data changes
+  // so offline viewing and offline edits survive app kills and restarts.
+  // Never overwrite a valid cache with empty initial DEFAULT_STATE.
   useEffect(() => {
     if (!user || isSetupComplete !== true || !cacheHydratedRef.current) return;
+    if (!hasLoadedRealDataRef.current && !hasMeaningfulAppState(state)) return;
+    hasLoadedRealDataRef.current = true;
     const timer = setTimeout(() => {
       void saveCachedAppState(state);
-    }, 250);
+    }, 200);
     return () => clearTimeout(timer);
   }, [isSetupComplete, state, user]);
 
-  // Auto-detect internet reconnection and flush queued offline writes to Supabase.
+  // Monitor connectivity continuously:
+  // - Offline or pending changes: poll every 6s and auto-sync to Supabase on reconnect.
+  // - Online: lightweight check every 20s so turning off internet while in-app switches
+  //   into Offline Mode automatically.
   useEffect(() => {
     if (!user || isSetupComplete !== true) return;
 
     let cancelled = false;
     let checking = false;
 
-    const tryReconnectAndSync = async () => {
+    const checkConnectivity = async () => {
       if (cancelled || checking) return;
       checking = true;
       try {
         const reachable = await checkServerReachable(getApiBase());
         if (cancelled) return;
         if (reachable) {
-          await syncPendingChanges();
+          if (isOfflineRef.current || pendingSyncCountRef.current > 0 || !loadedRef.current) {
+            await syncPendingChanges();
+          }
         } else {
-          setIsOffline(true);
+          updateOfflineStatus(true);
         }
       } finally {
         checking = false;
       }
     };
 
-    let pollInterval: ReturnType<typeof setInterval> | null = null;
-    if (isOffline || pendingSyncCount > 0) {
-      pollInterval = setInterval(() => {
-        void tryReconnectAndSync();
-      }, 8_000);
-    }
+    const intervalMs = isOffline || pendingSyncCount > 0 ? 6_000 : 20_000;
+    const pollInterval = setInterval(() => {
+      void checkConnectivity();
+    }, intervalMs);
 
     const handleWebOnline = () => {
-      void tryReconnectAndSync();
+      void checkConnectivity();
     };
     const handleWebOffline = () => {
-      setIsOffline(true);
+      updateOfflineStatus(true);
     };
 
     const hasWindowEvents =
@@ -1358,13 +1399,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     return () => {
       cancelled = true;
-      if (pollInterval) clearInterval(pollInterval);
+      clearInterval(pollInterval);
       if (hasWindowEvents) {
         window.removeEventListener('online', handleWebOnline);
         window.removeEventListener('offline', handleWebOffline);
       }
     };
-  }, [isOffline, isSetupComplete, pendingSyncCount, syncPendingChanges, user]);
+  }, [isOffline, isSetupComplete, pendingSyncCount, syncPendingChanges, updateOfflineStatus, user]);
 
   // ── Students ──
   const addStudent = useCallback(async (s: Omit<Student, 'id'>): Promise<Student> => {
@@ -1463,7 +1504,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setState(prev => ({ ...prev, teachers: rows.map(mapTeacher) }));
     } catch (error) {
       if (isOfflineNetworkError(error)) {
-        setIsOffline(true);
+        updateOfflineStatus(true);
         return;
       }
       throw error;
@@ -1478,7 +1519,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // ── Classes (API-backed with offline queue fallback) ──
   const addClass = async (name: string): Promise<void> => {
     if (state.classes.includes(name)) throw new Error('Class already exists');
-    if (pendingSyncCountRef.current > 0) {
+    if (isOfflineRef.current || pendingSyncCountRef.current > 0) {
       await queueOfflineWrite('POST', '/classes', { name });
     } else {
       try {
@@ -1487,10 +1528,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         });
         if (res.status === 409) throw new Error('Class already exists');
         if (!res.ok) throw new Error(`POST /api/classes failed: ${res.status}`);
-        setIsOffline(false);
+        updateOfflineStatus(false);
       } catch (error) {
         if (!isOfflineNetworkError(error)) throw error;
-        setIsOffline(true);
+        updateOfflineStatus(true);
         await queueOfflineWrite('POST', '/classes', { name });
       }
     }
@@ -1502,7 +1543,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const updateClass = async (oldName: string, newName: string): Promise<void> => {
     const trimmed = newName.trim();
-    if (pendingSyncCountRef.current > 0) {
+    if (isOfflineRef.current || pendingSyncCountRef.current > 0) {
       await queueOfflineWrite('PUT', `/classes/${encodeURIComponent(oldName)}`, { newName: trimmed });
     } else {
       try {
@@ -1512,10 +1553,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (res.status === 404) throw new Error('Class not found');
         if (res.status === 409) throw new Error('Class already exists');
         if (!res.ok) throw new Error(`PUT /api/classes failed: ${res.status}`);
-        setIsOffline(false);
+        updateOfflineStatus(false);
       } catch (error) {
         if (!isOfflineNetworkError(error)) throw error;
-        setIsOffline(true);
+        updateOfflineStatus(true);
         await queueOfflineWrite('PUT', `/classes/${encodeURIComponent(oldName)}`, { newName: trimmed });
       }
     }
@@ -1523,17 +1564,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const deleteClass = async (name: string): Promise<void> => {
-    if (pendingSyncCountRef.current > 0) {
+    if (isOfflineRef.current || pendingSyncCountRef.current > 0) {
       await queueOfflineWrite('DELETE', `/classes/${encodeURIComponent(name)}`, undefined, { allowNotFound: true });
     } else {
       try {
         const res = await fetchWithTimeout(`${getApiBase()}/api/classes/${encodeURIComponent(name)}`, { method: 'DELETE' });
         if (res.status === 404) throw new Error('Class not found');
         if (!res.ok) throw new Error(`DELETE /api/classes failed: ${res.status}`);
-        setIsOffline(false);
+        updateOfflineStatus(false);
       } catch (error) {
         if (!isOfflineNetworkError(error)) throw error;
-        setIsOffline(true);
+        updateOfflineStatus(true);
         await queueOfflineWrite('DELETE', `/classes/${encodeURIComponent(name)}`, undefined, { allowNotFound: true });
       }
     }
@@ -1544,7 +1585,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const addSection = async (name: string): Promise<void> => {
     const trimmed = name.trim();
     if (state.sections.includes(trimmed)) throw new Error('Section already exists');
-    if (pendingSyncCountRef.current > 0) {
+    if (isOfflineRef.current || pendingSyncCountRef.current > 0) {
       await queueOfflineWrite('POST', '/sections', { name: trimmed });
     } else {
       try {
@@ -1553,10 +1594,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         });
         if (res.status === 409) throw new Error('Section already exists');
         if (!res.ok) throw new Error(`POST /api/sections failed: ${res.status}`);
-        setIsOffline(false);
+        updateOfflineStatus(false);
       } catch (error) {
         if (!isOfflineNetworkError(error)) throw error;
-        setIsOffline(true);
+        updateOfflineStatus(true);
         await queueOfflineWrite('POST', '/sections', { name: trimmed });
       }
     }
@@ -1568,7 +1609,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const updateSection = async (oldName: string, newName: string): Promise<void> => {
     const trimmed = newName.trim();
-    if (pendingSyncCountRef.current > 0) {
+    if (isOfflineRef.current || pendingSyncCountRef.current > 0) {
       await queueOfflineWrite('PUT', `/sections/${encodeURIComponent(oldName)}`, { newName: trimmed });
     } else {
       try {
@@ -1578,10 +1619,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (res.status === 404) throw new Error('Section not found');
         if (res.status === 409) throw new Error('Section already exists');
         if (!res.ok) throw new Error(`PUT /api/sections failed: ${res.status}`);
-        setIsOffline(false);
+        updateOfflineStatus(false);
       } catch (error) {
         if (!isOfflineNetworkError(error)) throw error;
-        setIsOffline(true);
+        updateOfflineStatus(true);
         await queueOfflineWrite('PUT', `/sections/${encodeURIComponent(oldName)}`, { newName: trimmed });
       }
     }
@@ -1593,17 +1634,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const deleteSection = async (name: string): Promise<void> => {
-    if (pendingSyncCountRef.current > 0) {
+    if (isOfflineRef.current || pendingSyncCountRef.current > 0) {
       await queueOfflineWrite('DELETE', `/sections/${encodeURIComponent(name)}`, undefined, { allowNotFound: true });
     } else {
       try {
         const res = await fetchWithTimeout(`${getApiBase()}/api/sections/${encodeURIComponent(name)}`, { method: 'DELETE' });
         if (res.status === 404) throw new Error('Section not found');
         if (!res.ok) throw new Error(`DELETE /api/sections failed: ${res.status}`);
-        setIsOffline(false);
+        updateOfflineStatus(false);
       } catch (error) {
         if (!isOfflineNetworkError(error)) throw error;
-        setIsOffline(true);
+        updateOfflineStatus(true);
         await queueOfflineWrite('DELETE', `/sections/${encodeURIComponent(name)}`, undefined, { allowNotFound: true });
       }
     }
@@ -1858,7 +1899,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }));
     } catch (error) {
       if (isOfflineNetworkError(error)) {
-        setIsOffline(true);
+        updateOfflineStatus(true);
         return;
       }
       throw error;
@@ -1996,7 +2037,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }));
     } catch (error) {
       if (isOfflineNetworkError(error)) {
-        setIsOffline(true);
+        updateOfflineStatus(true);
         return;
       }
       throw error;
@@ -2448,7 +2489,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setState(prev => ({ ...prev, inactivationRequests: rows.map(mapInactivationRequest) }));
     } catch (error) {
       if (isOfflineNetworkError(error)) {
-        setIsOffline(true);
+        updateOfflineStatus(true);
         return;
       }
       throw error;
@@ -2543,6 +2584,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       pendingSyncCount,
       lastSyncedAt,
       syncPendingChanges,
+      reportConnectivity,
       addStudent, updateStudent, deleteStudent,
        addTeacher, updateTeacher, refreshTeachers, deleteTeacher,
        setTeacherFacelessAttendancePermission,
