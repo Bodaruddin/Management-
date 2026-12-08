@@ -3,11 +3,12 @@ import * as Sharing from 'expo-sharing';
 import { Platform, Alert, Linking, Image } from 'react-native';
 import { SCHOOL_INFO } from '@/constants/schoolInfo';
 import { DocumentBranding, FeeRecord, SalaryRecord, Student, Teacher } from '@/context/AppContext';
+import { printEscPosBase64ToBluetooth } from '@/utils/bluetoothPrinter';
 
 // ─── Multi-Size & Multi-Printer Receipt Types ─────────────────────────────────
 export type ReceiptPaperSize = '58mm' | '80mm' | 'a5' | 'a4';
 export type ReceiptPrinterType = 'wifi' | 'bluetooth';
-export type BluetoothPrintMode = 'app_pdf' | 'rawbt_escpos' | 'system_print';
+export type BluetoothPrintMode = 'direct_bt' | 'app_pdf' | 'rawbt_escpos' | 'system_print';
 
 export interface ReceiptPaperOption {
   id: ReceiptPaperSize;
@@ -67,6 +68,8 @@ export interface FeeReceiptPrintOptions {
   paperSize: ReceiptPaperSize;
   printerType: ReceiptPrinterType;
   bluetoothMode?: BluetoothPrintMode;
+  bluetoothAddress?: string;
+  bluetoothName?: string;
   action?: 'print' | 'share_pdf';
 }
 
@@ -929,7 +932,20 @@ export async function printFeeReceiptWithOptions(
   }
 
   // Bluetooth Printer options
-  const btMode: BluetoothPrintMode = options.bluetoothMode ?? 'app_pdf';
+  const btMode: BluetoothPrintMode = options.bluetoothMode ?? 'direct_bt';
+
+  if (btMode === 'direct_bt') {
+    const base64 = buildEscPosFeeReceiptBase64(record, paper.id, student);
+    await deliverDirectBluetoothReceipt({
+      base64,
+      address: options.bluetoothAddress,
+      printerName: options.bluetoothName,
+      html,
+      filename,
+      paper,
+    });
+    return;
+  }
 
   if (btMode === 'rawbt_escpos') {
     const base64 = buildEscPosFeeReceiptBase64(record, paper.id, student);
@@ -1660,7 +1676,20 @@ export async function printSalaryReceiptWithOptions(
   }
 
   // Bluetooth Printer options
-  const btMode: BluetoothPrintMode = options.bluetoothMode ?? 'app_pdf';
+  const btMode: BluetoothPrintMode = options.bluetoothMode ?? 'direct_bt';
+
+  if (btMode === 'direct_bt') {
+    const base64 = buildEscPosSalaryReceiptBase64(record, paper.id, teacher);
+    await deliverDirectBluetoothReceipt({
+      base64,
+      address: options.bluetoothAddress,
+      printerName: options.bluetoothName,
+      html,
+      filename,
+      paper,
+    });
+    return;
+  }
 
   if (btMode === 'rawbt_escpos') {
     const base64 = buildEscPosSalaryReceiptBase64(record, paper.id, teacher);
@@ -1765,6 +1794,52 @@ export async function shareSalaryReceiptWhatsApp(
       'Unable to open WhatsApp',
       'Please check that WhatsApp is installed and try again.',
     );
+  }
+}
+
+// ─── Internal: send ESC/POS bytes directly to a paired Android Bluetooth printer
+async function deliverDirectBluetoothReceipt(params: {
+  base64: string;
+  address?: string;
+  printerName?: string;
+  html: string;
+  filename: string;
+  paper: ReceiptPaperOption;
+}): Promise<void> {
+  const { base64, address, printerName, html, filename, paper } = params;
+  if (!address) {
+    throw new Error('Select a paired Bluetooth printer first, or pair your printer in Bluetooth Settings.');
+  }
+  try {
+    await printEscPosBase64ToBluetooth(address, base64);
+    Alert.alert(
+      'Printed Successfully',
+      `Receipt sent to ${printerName || address} (${paper.shortLabel}).`,
+    );
+  } catch (err) {
+    const reason =
+      err instanceof Error && err.message
+        ? err.message
+        : 'Could not connect to the Bluetooth printer.';
+    Alert.alert(
+      'Bluetooth Print Failed',
+      `${reason}\n\nMake sure the printer is powered on, loaded with paper, and paired in phone Bluetooth Settings.`,
+      [
+        { text: 'OK', style: 'cancel' },
+        {
+          text: 'Send to BT App',
+          onPress: () => {
+            void generateAndSharePdf(
+              html,
+              `Bluetooth Print (${paper.shortLabel}) - ${filename}`,
+              paper.widthPt,
+              paper.heightPt,
+            );
+          },
+        },
+      ],
+    );
+    throw err;
   }
 }
 
