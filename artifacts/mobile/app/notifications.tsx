@@ -152,6 +152,7 @@ export default function NotificationsScreen() {
   const [scheduleTime, setScheduleTime] = useState("08:00");
   const [scheduleTeacherId, setScheduleTeacherId] = useState<string | null>(null);
   const [scheduleFormError, setScheduleFormError] = useState("");
+  const [deletingScheduleId, setDeletingScheduleId] = useState<string | null>(null);
   const unreadInboxCount = inboxQuery.data?.notifications?.filter((item) => !item.read).length ?? 0;
   const adminNotificationCount = adminQuery.data?.history?.length ?? 0;
   const bellCount = isAdmin ? 0 : unreadInboxCount;
@@ -293,14 +294,34 @@ export default function NotificationsScreen() {
   };
 
   const deleteSchedule = async (id: string) => {
+    if (deletingScheduleId) return;
+    setDeletingScheduleId(id);
     try {
-      await authenticatedFetch(`/api/notifications/schedule/${encodeURIComponent(id)}`, {
+      const res = await authenticatedFetch(`/notifications/schedule/${encodeURIComponent(id)}`, {
         method: "DELETE",
       });
+      if (!res.ok) {
+        let message = "Could not delete schedule.";
+        try {
+          const errBody = await res.json();
+          if (errBody && typeof errBody.error === "string" && errBody.error) {
+            message = errBody.error;
+          }
+        } catch {
+          // ignore non-JSON error body
+        }
+        throw new Error(message);
+      }
+      if (editingScheduleId === id) {
+        setShowScheduleForm(false);
+        setEditingScheduleId(null);
+      }
       setFeedback("Scheduled notification removed.");
-      void adminQuery.refetch();
+      await adminQuery.refetch();
     } catch (err) {
       setFeedback(errorText(err, "Could not delete schedule."));
+    } finally {
+      setDeletingScheduleId(null);
     }
   };
 
@@ -698,11 +719,17 @@ export default function NotificationsScreen() {
                             <Pressable
                               accessibilityRole="button"
                               accessibilityLabel="Delete schedule"
-                              onPress={() => item.id && deleteSchedule(item.id)}
-                              style={{ flexDirection: "row", alignItems: "center", gap: 3 }}
+                              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                              disabled={deletingScheduleId === item.id}
+                              onPress={() => item.id && void deleteSchedule(item.id)}
+                              style={{ flexDirection: "row", alignItems: "center", gap: 3, opacity: deletingScheduleId === item.id ? 0.5 : 1 }}
                             >
-                              <Feather name="trash-2" size={12} color={C.red} />
-                              <Text style={{ fontSize: 11, fontWeight: "700", color: C.red }}>Delete</Text>
+                              {deletingScheduleId === item.id
+                                ? <ActivityIndicator size="small" color={C.red} />
+                                : <Feather name="trash-2" size={12} color={C.red} />}
+                              <Text style={{ fontSize: 11, fontWeight: "700", color: C.red }}>
+                                {deletingScheduleId === item.id ? "Deleting…" : "Delete"}
+                              </Text>
                             </Pressable>
                           </View>
                         </View>

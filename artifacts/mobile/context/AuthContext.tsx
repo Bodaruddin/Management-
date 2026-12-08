@@ -123,7 +123,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       ...(init.headers as Record<string, string> | undefined),
       Authorization: `Bearer ${sessionToken}`,
     };
-    return fetch(`${getApiBase()}/api${path}`, { ...init, headers });
+    const normalizedPath = path.startsWith('/api/') ? path.slice(4) : path;
+    return fetch(`${getApiBase()}/api${normalizedPath}`, { ...init, headers });
   }, [sessionToken]);
 
   useEffect(() => {

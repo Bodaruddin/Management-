@@ -174,7 +174,7 @@ router.put("/notifications/schedule", async (req, res) => {
 });
 
 
-router.delete("/notifications/schedule/:id", async (req, res) => {
+router.delete(["/notifications/schedule/:id", "/api/notifications/schedule/:id"], async (req, res) => {
   if (!await requireRole(req.get("authorization"), "admin", res)) return;
   const deleted = await deleteDailyNotificationSchedule(req.params.id);
   if (!deleted) {
