@@ -4,7 +4,7 @@ import {
   StyleSheet, Text, TextInput, TouchableOpacity, View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Feather } from '@expo/vector-icons';
+import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as ImageManipulator from 'expo-image-manipulator';
@@ -17,6 +17,7 @@ import {
   TeacherAttendanceRecord, TeacherLeaveApplication, useApp,
 } from '@/context/AppContext';
 import EmptyState from '@/components/EmptyState';
+import TeacherAttendanceHistoryView from '@/components/TeacherAttendanceHistoryView';
 import { readCurrentLocation } from '@/utils/location';
 import { syncTeacherAutoCheckoutLocation } from '@/utils/teacherAutoCheckout';
 
@@ -1270,41 +1271,83 @@ export default function MyTeacherAttendance() {
   };
 
   return (
-    <View style={[s.root, { backgroundColor: colors.background }]}>
-      <View style={[s.header, { backgroundColor: colors.card, paddingTop: topPad, borderBottomColor: colors.border }]}>
-        <TouchableOpacity onPress={() => router.replace('/teacher')} style={[s.backButton, { backgroundColor: colors.muted }]}>
-          <Feather name="arrow-left" size={22} color={colors.cardForeground} />
+    <View style={[s.root, { backgroundColor: '#F3F5FF' }]}>
+      <LinearGradient
+        colors={['#4F22E8', '#1C22B8', '#0D52FF']}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={[s.heroHeader, { paddingTop: topPad + 4 }]}
+      >
+        <TouchableOpacity
+          onPress={() => router.replace('/teacher')}
+          style={s.heroBackBtn}
+          activeOpacity={0.78}
+          accessibilityRole="button"
+          accessibilityLabel="Back to teacher dashboard"
+        >
+          <Feather name="arrow-left" size={21} color="#FFFFFF" />
         </TouchableOpacity>
-        <View style={s.headerCopy}>
-          <Text style={[s.eyebrow, { color: colors.primary }]}>SECURE ATTENDANCE</Text>
-          <Text style={[s.title, { color: colors.cardForeground }]}>My Attendance</Text>
-          <Text style={[s.subtitle, { color: colors.mutedForeground }]}>
+
+        <View style={s.heroHeaderCenter}>
+          <View style={s.heroTitleRow}>
+            <MaterialCommunityIcons name="shield-check" size={25} color="#4ADE80" />
+            <Text style={s.heroHeaderTitle} numberOfLines={1}>My Attendance</Text>
+          </View>
+          <Text style={s.heroHeaderSub} numberOfLines={1}>
             {!teacherAttendanceSettings.requireFaceVerification
               ? 'GPS-secured attendance'
               : showFacelessAttendanceOption
-                ? 'GPS + admin-approved face-free option'
+                ? 'GPS + admin approved face-free option'
                 : 'GPS + face verification'}
           </Text>
         </View>
-        <TouchableOpacity onPress={refreshAttendanceView} style={[s.iconButton, { backgroundColor: colors.secondary }]}>
-          <Feather name="refresh-cw" size={18} color={colors.primary} />
-        </TouchableOpacity>
-      </View>
 
-      <View style={[s.tabs, { backgroundColor: colors.muted, borderColor: colors.border }]}>
-        {([
-          ['today', 'Today'], ['history', 'History'], ['leave', 'Leave'],
-        ] as [Tab, string][]).map(([value, label]) => (
-          <TouchableOpacity
-            key={value}
-            onPress={() => setTab(value)}
-            style={[s.tab, tab === value && { backgroundColor: colors.card }]}
-            activeOpacity={0.8}
-          >
-            <Text style={[s.tabText, { color: tab === value ? colors.primary : colors.mutedForeground }]}>{label}</Text>
-          </TouchableOpacity>
-        ))}
-      </View>
+        <TouchableOpacity
+          onPress={refreshAttendanceView}
+          style={s.heroRefreshBtn}
+          activeOpacity={0.78}
+          accessibilityRole="button"
+          accessibilityLabel="Refresh attendance"
+        >
+          <Feather name="refresh-cw" size={18} color="#FFFFFF" />
+        </TouchableOpacity>
+      </LinearGradient>
+
+      <View style={s.bodySheet}>
+        <View style={s.pillTabsBar}>
+          {([
+            ['today', 'Today', 'calendar'],
+            ['history', 'History', 'clock'],
+            ['leave', 'Leave', 'send'],
+          ] as [Tab, string, keyof typeof Feather.glyphMap][]).map(([value, label, icon]) => {
+            const active = tab === value;
+            return (
+              <TouchableOpacity
+                key={value}
+                onPress={() => setTab(value)}
+                style={s.pillTabTouch}
+                activeOpacity={0.85}
+              >
+                {active ? (
+                  <LinearGradient
+                    colors={['#7C3AED', '#3B5BFF']}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 0 }}
+                    style={s.pillTabActive}
+                  >
+                    <Feather name={icon} size={15} color="#FFFFFF" />
+                    <Text style={s.pillTabTextActive}>{label}</Text>
+                  </LinearGradient>
+                ) : (
+                  <View style={s.pillTabInactive}>
+                    <Feather name={icon} size={15} color="#312E81" />
+                    <Text style={s.pillTabTextInactive}>{label}</Text>
+                  </View>
+                )}
+              </TouchableOpacity>
+            );
+          })}
+        </View>
 
       {tab === 'today' && (
         faceEnrolled === null || (teacherAttendanceSettings.requireFaceVerification && canUseFacelessAttendance === null) ? (
@@ -1614,91 +1657,13 @@ export default function MyTeacherAttendance() {
       )}
 
       {tab === 'history' && (
-        <View style={{ flex: 1 }}>
-          <View style={[s.historyFilters, { backgroundColor: colors.muted, borderColor: colors.border }]}>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.historyFilterScroll}>
-              {HISTORY_FILTERS.map(filter => {
-                const active = historyFilter === filter.value;
-                return (
-                  <TouchableOpacity
-                    key={filter.value}
-                    onPress={() => setHistoryFilter(filter.value)}
-                    style={[s.historyFilterChip, active && { backgroundColor: colors.card }]}
-                    activeOpacity={0.8}
-                  >
-                    <Text style={[s.historyFilterText, { color: active ? colors.primary : colors.mutedForeground }]}>{filter.label}</Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-          {historyFilter === 'custom' && (
-            <View style={[s.customDatePanel, { backgroundColor: colors.card, borderColor: colors.border }]}> 
-              <View style={s.customDateField}>
-                <Text style={[s.customDateLabel, { color: colors.mutedForeground }]}>From</Text>
-                <TextInput
-                  value={customStartDate}
-                  onChangeText={setCustomStartDate}
-                  placeholder="DD-MM-YYYY"
-                  placeholderTextColor={colors.mutedForeground}
-                  style={[s.customDateInput, { color: colors.text, borderColor: colors.border, backgroundColor: colors.muted }]}
-                  autoCapitalize="none"
-                  keyboardType="numbers-and-punctuation"
-                />
-              </View>
-              <View style={s.customDateField}>
-                <Text style={[s.customDateLabel, { color: colors.mutedForeground }]}>To</Text>
-                <TextInput
-                  value={customEndDate}
-                  onChangeText={setCustomEndDate}
-                  placeholder="DD-MM-YYYY"
-                  placeholderTextColor={colors.mutedForeground}
-                  style={[s.customDateInput, { color: colors.text, borderColor: colors.border, backgroundColor: colors.muted }]}
-                  autoCapitalize="none"
-                  keyboardType="numbers-and-punctuation"
-                />
-              </View>
-              {!!customDateError && <Text style={[s.customDateError, { color: colors.destructive }]}>{customDateError}</Text>}
-            </View>
-          )}
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 16, paddingTop: 12 }}>
-            {[
-              ['Present', historySummary.present, colors.success],
-              ['Late', historySummary.late, colors.warning],
-              ['Absent', historySummary.absent, colors.destructive],
-              ['Holidays', historySummary.holidays, colors.primary],
-            ].map(([label, value, color]) => (
-              <View key={String(label)} style={{ flexGrow: 1, minWidth: '22%', borderRadius: 12, padding: 10, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border }}>
-                <Text style={{ fontSize: 11, color: colors.mutedForeground }}>{label}</Text>
-                <Text style={{ fontSize: 20, fontWeight: '800', color: color as string, marginTop: 3 }}>{value}</Text>
-              </View>
-            ))}
-          </View>
-          <FlatList
-            data={historyEntries}
-            keyExtractor={item => item.id}
-            contentContainerStyle={{ padding: 16, paddingTop: 10, paddingBottom: bottomPad, flexGrow: 1 }}
-            ListEmptyComponent={<EmptyState icon="calendar" title="No Attendance Yet" subtitle={customDateError || 'No attendance records or holidays in this period'} />}
-            renderItem={({ item }) => {
-              const statusColor = item.status === 'late' ? colors.warning : item.status === 'absent' ? colors.destructive : item.status === 'holiday' ? colors.primary : item.status === 'leave' ? colors.warning : colors.success;
-              const title = item.status === 'holiday' ? item.holidayName || 'Holiday' : item.status === 'late' ? 'Late' : item.status === 'absent' ? 'Absent' : item.status === 'leave' ? 'Leave' : 'Present';
-              const details = item.status === 'holiday' ? 'School holiday' : `In ${formatTime(item.checkInAt)} · Out ${formatTime(item.checkOutAt)}`;
-              return (
-                <View style={[s.historyRow, { backgroundColor: colors.card }]}> 
-                  <View style={[s.dateBadge, { backgroundColor: statusColor + '18' }]}> 
-                    <Text style={[s.dateDay, { color: statusColor }]}>{item.date.slice(-2)}</Text>
-                    <Text style={[s.dateMonth, { color: colors.mutedForeground }]}>{item.date.slice(5, 7)}</Text>
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[s.historyTitle, { color: colors.text }]}>{title}</Text>
-                    <Text style={[s.historyMeta, { color: colors.mutedForeground }]}>{details}</Text>
-                  </View>
-                  <Text style={[s.statusText, { color: statusColor }]}>{item.status.toUpperCase()}</Text>
-                </View>
-              );
-            }}
-          />
-        </View>
+        <TeacherAttendanceHistoryView
+          records={myRecords}
+          holidays={teacherHolidays}
+          today={today}
+          bottomPad={bottomPad}
+          formatTime={formatTime}
+        />
       )}
 
       {tab === 'leave' && (
@@ -1754,6 +1719,7 @@ export default function MyTeacherAttendance() {
           ))}
         </ScrollView>
       )}
+      </View>
       <ReEnrollConfirmModal
         visible={showReEnrollConfirm}
         onCancel={() => setShowReEnrollConfirm(false)}
@@ -1825,6 +1791,109 @@ export default function MyTeacherAttendance() {
 
 const styles = (c: ReturnType<typeof useColors>) => StyleSheet.create({
   root: { flex: 1 },
+  heroHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingBottom: 28,
+    gap: 10,
+  },
+  heroBackBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: 'rgba(255, 255, 255, 0.2)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.28)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroRefreshBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 15,
+    backgroundColor: 'rgba(255, 255, 255, 0.2)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.28)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroHeaderCenter: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  heroTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  heroHeaderTitle: {
+    fontSize: 21,
+    fontWeight: '800',
+    color: '#FFFFFF',
+    letterSpacing: -0.3,
+  },
+  heroHeaderSub: {
+    fontSize: 11.5,
+    fontWeight: '500',
+    color: 'rgba(232, 238, 255, 0.92)',
+    marginTop: 3,
+    textAlign: 'center',
+  },
+  bodySheet: {
+    flex: 1,
+    marginTop: -18,
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    backgroundColor: '#F3F5FF',
+    overflow: 'hidden',
+  },
+  pillTabsBar: {
+    flexDirection: 'row',
+    marginHorizontal: 14,
+    marginTop: 14,
+    padding: 4,
+    borderRadius: 999,
+    backgroundColor: '#E8E9FB',
+    borderWidth: 1,
+    borderColor: '#FFFFFF',
+    shadowColor: '#1E1B5E',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.06,
+    shadowRadius: 8,
+    elevation: 2,
+  },
+  pillTabTouch: {
+    flex: 1,
+  },
+  pillTabActive: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    minHeight: 38,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+  },
+  pillTabInactive: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    minHeight: 38,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+  },
+  pillTabTextActive: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  pillTabTextInactive: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: '#312E81',
+  },
   header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, paddingBottom: 15, gap: 11 },
   backButton: { width: 38, height: 38, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   headerCopy: { flex: 1 },
