@@ -18,8 +18,8 @@ import {
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Feather } from '@expo/vector-icons';
+import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
-import * as FileSystem from 'expo-file-system';
 
 interface Props {
   visible: boolean;
@@ -84,13 +84,38 @@ export default function PDFSavedModal({ visible, filename, fileUri, onDismiss }:
   };
 
   const handleOpenFiles = async () => {
+    const uri = fileUri;
     handleDismiss();
-    if (fileUri) {
-      try {
-        const canShare = await Sharing.isAvailableAsync();
-        if (canShare) await Sharing.shareAsync(fileUri, { mimeType: 'application/pdf', UTI: 'com.adobe.pdf' });
-      } catch { /* ignore if sharing unavailable */ }
+    if (uri) {
+      setTimeout(async () => {
+        try {
+          const canShare = await Sharing.isAvailableAsync();
+          if (canShare) await Sharing.shareAsync(uri, { mimeType: 'application/pdf', UTI: 'com.adobe.pdf' });
+        } catch { /* ignore if sharing unavailable */ }
+      }, 240);
     }
+  };
+
+  const handlePrintFile = () => {
+    const uri = fileUri;
+    handleDismiss();
+    if (!uri) return;
+    setTimeout(async () => {
+      try {
+        await Print.printAsync({ uri });
+      } catch {
+        try {
+          const canShare = await Sharing.isAvailableAsync();
+          if (canShare) {
+            await Sharing.shareAsync(uri, {
+              mimeType: 'application/pdf',
+              dialogTitle: `Print ${filename}`,
+              UTI: 'com.adobe.pdf',
+            });
+          }
+        } catch { /* ignore */ }
+      }
+    }, 260);
   };
 
   const checkScale = checkAnim.interpolate({
@@ -152,6 +177,20 @@ export default function PDFSavedModal({ visible, filename, fileUri, onDismiss }:
 
           {/* Actions */}
           <View style={styles.actions}>
+            {Platform.OS !== 'web' && fileUri ? (
+              <TouchableOpacity style={styles.printBtn} onPress={handlePrintFile} activeOpacity={0.8}>
+                <LinearGradient
+                  colors={['#EA580C', '#C2410C']}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 1 }}
+                  style={styles.openBtnGradient}
+                >
+                  <Feather name="printer" size={15} color="#FFF7ED" />
+                  <Text style={styles.printBtnText}>Print</Text>
+                </LinearGradient>
+              </TouchableOpacity>
+            ) : null}
+
             {Platform.OS === 'android' && fileUri ? (
               <TouchableOpacity style={styles.openBtn} onPress={handleOpenFiles} activeOpacity={0.8}>
                 <LinearGradient
@@ -161,7 +200,7 @@ export default function PDFSavedModal({ visible, filename, fileUri, onDismiss }:
                   style={styles.openBtnGradient}
                 >
                   <Feather name="folder" size={15} color="#60A5FA" />
-                  <Text style={styles.openBtnText}>Open File</Text>
+                  <Text style={styles.openBtnText}>Open</Text>
                 </LinearGradient>
               </TouchableOpacity>
             ) : null}
@@ -173,13 +212,13 @@ export default function PDFSavedModal({ visible, filename, fileUri, onDismiss }:
                 end={{ x: 1, y: 1 }}
                 style={styles.okBtn}
               >
-                <Text style={styles.okBtnText}>Got it</Text>
+                <Text style={styles.okBtnText}>Done</Text>
               </LinearGradient>
             </TouchableOpacity>
           </View>
 
           {/* Hint */}
-          <Text style={styles.hint}>Saved to device • Tap "Open File" to view or share</Text>
+          <Text style={styles.hint}>Saved to device • Tap "Print" or "Open" to print, view, or share</Text>
         </View>
       </Animated.View>
     </Modal>
@@ -280,6 +319,18 @@ const styles = StyleSheet.create({
     gap: 10,
     width: '100%',
     marginBottom: 14,
+  },
+  printBtn: {
+    flex: 1,
+    borderRadius: 14,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(251,146,60,0.35)',
+  },
+  printBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#FFF7ED',
   },
   openBtn: {
     flex: 1,

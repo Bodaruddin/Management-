@@ -1222,6 +1222,7 @@ export default function MarksheetScreen() {
 
   // Preview / loading
   const [loading, setLoading]               = useState(false);
+  const [loadingText, setLoadingText]       = useState('Generating marksheet…');
   const downloadInFlight = useRef(false);
   const [downloadReady, setDownloadReady] = useState<{ url: string; filename: string } | null>(null);
   const [previewData, setPreviewData]       = useState<MarksheetData | null>(null);
@@ -1345,8 +1346,8 @@ export default function MarksheetScreen() {
   //   • generates QR codes client-side (no CORS blanks)
   //   • scales content to fit exactly one A4 page
   //   • renders at 3× scale (~288 dpi)
-  async function printHtml(html: string) {
-    await sharedPrintHtml(html);
+  async function printHtml(html: string, filename = 'Marksheet') {
+    await sharedPrintHtml(html, filename, 8);
   }
 
   async function downloadHtml(html: string, filename: string) {
@@ -1406,9 +1407,10 @@ export default function MarksheetScreen() {
     );
   }
 
-  function beginDownload(): boolean {
+  function beginDownload(message = 'Generating marksheet…'): boolean {
     if (downloadInFlight.current) return false;
     downloadInFlight.current = true;
+    setLoadingText(message);
     setLoading(true);
     return true;
   }
@@ -1428,34 +1430,37 @@ export default function MarksheetScreen() {
   const printSingle = useCallback(async (student: Student) => {
     const data = buildSingleData(student);
     if (!data) { Alert.alert('No Results', 'No results found.'); return; }
-    await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setLoading(true);
-    try { await printHtml(buildSingleMarksheetHtml(data, documentBranding, academicSession)); }
-    catch (e: any) { if (!e?.message?.includes('cancel')) Alert.alert('Error', e?.message ?? 'Print failed'); }
-    finally { setLoading(false); }
+    if (!beginDownload('Opening print dialog…')) return;
+    try {
+      await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      await printHtml(buildSingleMarksheetHtml(data, documentBranding, academicSession), `Marksheet – ${student.name}`);
+    }
+    catch (e: any) { if (!e?.message?.toLowerCase?.().includes('cancel')) Alert.alert('Error', e?.message ?? 'Print failed'); }
+    finally { endDownload(); }
   }, [buildSingleData, documentBranding, academicSession]);
 
   const downloadSingle = useCallback(async (student: Student) => {
     const data = buildSingleData(student);
     if (!data) { Alert.alert('No Results', 'No results found.'); return; }
-    if (!beginDownload()) return;
+    if (!beginDownload('Generating marksheet…')) return;
     try {
       await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       await downloadHtml(buildSingleMarksheetHtml(data, documentBranding, academicSession), `Marksheet – ${student.name}`);
     }
-    catch (e: any) { if (!e?.message?.includes('cancel')) Alert.alert('Error', e?.message ?? 'Download failed'); }
+    catch (e: any) { if (!e?.message?.toLowerCase?.().includes('cancel')) Alert.alert('Error', e?.message ?? 'Download failed'); }
     finally { endDownload(); }
   }, [buildSingleData, documentBranding, academicSession]);
 
   const bulkPrint = useCallback(async () => {
     const list = bulkSelected.size > 0 ? bulkStudents.filter(s => bulkSelected.has(s.id)) : bulkStudents;
     if (list.length === 0) { Alert.alert('No Students', 'No students with results.'); return; }
-    await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    setLoading(true);
+    if (!beginDownload(`Preparing ${list.length} marksheet${list.length === 1 ? '' : 's'} to print…`)) return;
     try {
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       const dataList = list
         .map(s => buildSingleData(s))
         .filter(Boolean) as MarksheetData[];
+      if (dataList.length === 0) { Alert.alert('No Data', 'No marksheet data available.'); return; }
       await printMultipleHtmlsAsPdf(
         {
           count: dataList.length,
@@ -1468,15 +1473,16 @@ export default function MarksheetScreen() {
         },
         `Marksheets – ${selectedClass}`,
         8,
+        (done, total) => setLoadingText(`Preparing print (${done}/${total})…`),
       );
-    } catch (e: any) { if (!e?.message?.includes('cancel')) Alert.alert('Error', e?.message ?? 'Print failed'); }
-    finally { setLoading(false); }
-  }, [bulkStudents, bulkSelected, buildSingleData, documentBranding, academicSession]);
+    } catch (e: any) { if (!e?.message?.toLowerCase?.().includes('cancel')) Alert.alert('Error', e?.message ?? 'Print failed'); }
+    finally { endDownload(); }
+  }, [bulkStudents, bulkSelected, buildSingleData, selectedClass, documentBranding, academicSession]);
 
   const bulkDownload = useCallback(async () => {
     const list = bulkSelected.size > 0 ? bulkStudents.filter(s => bulkSelected.has(s.id)) : bulkStudents;
     if (list.length === 0) { Alert.alert('No Students', 'No students with results.'); return; }
-    if (!beginDownload()) return;
+    if (!beginDownload(`Generating ${list.length} marksheet${list.length === 1 ? '' : 's'}…`)) return;
     try {
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       const dataList = list.map(s => buildSingleData(s)).filter(Boolean) as MarksheetData[];
@@ -1500,11 +1506,12 @@ export default function MarksheetScreen() {
         true,
         onSaved,
         8,
+        (done, total) => setLoadingText(`Generating marksheets (${done}/${total})…`),
       );
       if (url && Platform.OS === 'web') {
         setDownloadReady({ url, filename: `${filename}.pdf` });
       }
-    } catch (e: any) { if (!e?.message?.includes('cancel')) Alert.alert('Error', e?.message ?? 'Download failed'); }
+    } catch (e: any) { if (!e?.message?.toLowerCase?.().includes('cancel')) Alert.alert('Error', e?.message ?? 'Download failed'); }
     finally { endDownload(); }
   }, [bulkStudents, bulkSelected, buildSingleData, selectedClass, documentBranding, academicSession]);
 
@@ -1518,17 +1525,19 @@ export default function MarksheetScreen() {
   const printCombined = useCallback(async (student: Student) => {
     const data = buildCombinedData(student);
     if (!data) { Alert.alert('No Results', 'No results found.'); return; }
-    await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setLoading(true);
-    try { await printHtml(buildCombinedMarksheetHtml(data, documentBranding, academicSession)); }
-    catch (e: any) { if (!e?.message?.includes('cancel')) Alert.alert('Error', e?.message ?? 'Print failed'); }
-    finally { setLoading(false); }
+    if (!beginDownload('Opening print dialog…')) return;
+    try {
+      await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      await printHtml(buildCombinedMarksheetHtml(data, documentBranding, academicSession), `Combined Marksheet – ${student.name}`);
+    }
+    catch (e: any) { if (!e?.message?.toLowerCase?.().includes('cancel')) Alert.alert('Error', e?.message ?? 'Print failed'); }
+    finally { endDownload(); }
   }, [buildCombinedData, documentBranding, academicSession]);
 
   const downloadCombined = useCallback(async (student: Student) => {
     const data = buildCombinedData(student);
     if (!data) { Alert.alert('No Results', 'No results found.'); return; }
-    if (!beginDownload()) return;
+    if (!beginDownload('Generating combined marksheet…')) return;
     try {
       await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       await downloadHtml(
@@ -1536,18 +1545,18 @@ export default function MarksheetScreen() {
         combinedMarksheetDownloadName(`Combined Marksheet – ${student.name}`),
       );
     }
-    catch (e: any) { if (!e?.message?.includes('cancel')) Alert.alert('Error', e?.message ?? 'Download failed'); }
+    catch (e: any) { if (!e?.message?.toLowerCase?.().includes('cancel')) Alert.alert('Error', e?.message ?? 'Download failed'); }
     finally { endDownload(); }
   }, [buildCombinedData, documentBranding, academicSession]);
 
   const bulkCombinedPrint = useCallback(async () => {
     if (combinedStudents.length === 0) { Alert.alert('No Students', 'No students with results.'); return; }
-    await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    setLoading(true);
+    const studentsToPrint = bulkSelected.size > 0
+      ? combinedStudents.filter(s => bulkSelected.has(s.id))
+      : combinedStudents;
+    if (!beginDownload(`Preparing ${studentsToPrint.length} marksheet${studentsToPrint.length === 1 ? '' : 's'} to print…`)) return;
     try {
-      const studentsToPrint = bulkSelected.size > 0
-        ? combinedStudents.filter(s => bulkSelected.has(s.id))
-        : combinedStudents;
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       const dataList = studentsToPrint
         .map(s => buildCombinedData(s))
         .filter(Boolean) as CombinedMarksheetData[];
@@ -1564,19 +1573,20 @@ export default function MarksheetScreen() {
         },
         `Combined Marksheets – ${combinedClass}`,
         8,
+        (done, total) => setLoadingText(`Preparing print (${done}/${total})…`),
       );
-    } catch (e: any) { if (!e?.message?.includes('cancel')) Alert.alert('Error', e?.message ?? 'Print failed'); }
-    finally { setLoading(false); }
-  }, [combinedStudents, bulkSelected, buildCombinedData, documentBranding, academicSession]);
+    } catch (e: any) { if (!e?.message?.toLowerCase?.().includes('cancel')) Alert.alert('Error', e?.message ?? 'Print failed'); }
+    finally { endDownload(); }
+  }, [combinedStudents, bulkSelected, buildCombinedData, combinedClass, documentBranding, academicSession]);
 
   const bulkCombinedDownload = useCallback(async () => {
     if (combinedStudents.length === 0) { Alert.alert('No Students', 'No students with results.'); return; }
-    if (!beginDownload()) return;
+    const studentsToDownload = bulkSelected.size > 0
+      ? combinedStudents.filter(s => bulkSelected.has(s.id))
+      : combinedStudents;
+    if (!beginDownload(`Generating ${studentsToDownload.length} marksheet${studentsToDownload.length === 1 ? '' : 's'}…`)) return;
     try {
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      const studentsToDownload = bulkSelected.size > 0
-        ? combinedStudents.filter(s => bulkSelected.has(s.id))
-        : combinedStudents;
       const dataList = studentsToDownload.map(s => buildCombinedData(s)).filter(Boolean) as CombinedMarksheetData[];
       if (dataList.length === 0) { Alert.alert('No Data', 'No marksheet data available.'); return; }
       const filename = combinedMarksheetDownloadName(`Combined Marksheets – ${combinedClass}`);
@@ -1598,11 +1608,12 @@ export default function MarksheetScreen() {
         true,
         onSaved,
         8,
+        (done, total) => setLoadingText(`Generating marksheets (${done}/${total})…`),
       );
       if (url && Platform.OS === 'web') {
         setDownloadReady({ url, filename: `${filename}.pdf` });
       }
-    } catch (e: any) { if (!e?.message?.includes('cancel')) Alert.alert('Error', e?.message ?? 'Download failed'); }
+    } catch (e: any) { if (!e?.message?.toLowerCase?.().includes('cancel')) Alert.alert('Error', e?.message ?? 'Download failed'); }
     finally { endDownload(); }
   }, [combinedStudents, bulkSelected, buildCombinedData, combinedClass, documentBranding, academicSession]);
 
@@ -2117,7 +2128,7 @@ export default function MarksheetScreen() {
         <View style={s.loadingOverlay}>
           <View style={s.loadingBox}>
             <ActivityIndicator size="large" color="#1e3a8a" />
-            <Text style={s.loadingTxt}>Generating marksheet…</Text>
+            <Text style={s.loadingTxt}>{loadingText}</Text>
           </View>
         </View>
       )}
@@ -2205,12 +2216,12 @@ export default function MarksheetScreen() {
 
                 <View style={s.previewActions}>
                   <TouchableOpacity style={[s.previewActionBtn, { backgroundColor: '#EFF6FF' }]}
-                    onPress={() => { setPreviewVisible(false); downloadSingle(previewData.student); }} activeOpacity={0.8}>
+                    onPress={() => { const st = previewData.student; setPreviewVisible(false); setTimeout(() => { void downloadSingle(st); }, 280); }} activeOpacity={0.8}>
                     <Feather name="download" size={18} color="#2563EB" />
                     <Text style={[s.previewActionTxt, { color: '#2563EB' }]}>Download PDF</Text>
                   </TouchableOpacity>
                   <TouchableOpacity style={[s.previewActionBtn, { backgroundColor: '#FFF7ED' }]}
-                    onPress={() => { setPreviewVisible(false); printSingle(previewData.student); }} activeOpacity={0.8}>
+                    onPress={() => { const st = previewData.student; setPreviewVisible(false); setTimeout(() => { void printSingle(st); }, 280); }} activeOpacity={0.8}>
                     <Feather name="printer" size={18} color="#C2410C" />
                     <Text style={[s.previewActionTxt, { color: '#C2410C' }]}>Print</Text>
                   </TouchableOpacity>
@@ -2297,12 +2308,12 @@ export default function MarksheetScreen() {
 
                 <View style={s.previewActions}>
                   <TouchableOpacity style={[s.previewActionBtn, { backgroundColor: '#EFF6FF' }]}
-                    onPress={() => { setCombinedPreviewVisible(false); downloadCombined(combinedPreviewData.student); }} activeOpacity={0.8}>
+                    onPress={() => { const st = combinedPreviewData.student; setCombinedPreviewVisible(false); setTimeout(() => { void downloadCombined(st); }, 280); }} activeOpacity={0.8}>
                     <Feather name="download" size={18} color="#2563EB" />
                     <Text style={[s.previewActionTxt, { color: '#2563EB' }]}>Download PDF</Text>
                   </TouchableOpacity>
                   <TouchableOpacity style={[s.previewActionBtn, { backgroundColor: '#FFF7ED' }]}
-                    onPress={() => { setCombinedPreviewVisible(false); printCombined(combinedPreviewData.student); }} activeOpacity={0.8}>
+                    onPress={() => { const st = combinedPreviewData.student; setCombinedPreviewVisible(false); setTimeout(() => { void printCombined(st); }, 280); }} activeOpacity={0.8}>
                     <Feather name="printer" size={18} color="#C2410C" />
                     <Text style={[s.previewActionTxt, { color: '#C2410C' }]}>Print</Text>
                   </TouchableOpacity>

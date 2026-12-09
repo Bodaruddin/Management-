@@ -44,7 +44,12 @@ type JsPDFClass = new (opts: { unit: string; format: string; orientation: string
 };
 
 interface QRCodeStatic {
-  toDataURL(text: string, options?: Record<string, unknown>): Promise<string>;
+  toDataURL?: (text: string, options?: Record<string, unknown>) => Promise<string>;
+  toString?: (text: string, options?: Record<string, unknown>) => Promise<string>;
+  create?: (
+    text: string,
+    options?: Record<string, unknown>,
+  ) => { modules: { size: number; data: Uint8Array | number[] } };
 }
 
 /**
@@ -107,6 +112,93 @@ function downloadPdfBlob(
  * generated client-side.  Must run BEFORE the iframe is created so the image
  * is fully loaded the instant the iframe renders — no CORS, no timing race.
  */
+const TRANSPARENT_SVG_DATA_URL =
+  'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxIiBoZWlnaHQ9IjEiLz4=';
+
+/** Encode a UTF-8 string (such as an SVG markup string) to base64 safely in Hermes & Web. */
+function utf8ToBase64(str: string): string {
+  const utf8 = encodeURIComponent(str).replace(/%([0-9A-F]{2})/g, (_, hex) =>
+    String.fromCharCode(parseInt(hex, 16)),
+  );
+  return btoa(utf8);
+}
+
+/** Pure-JS SVG builder from qrcode's matrix — works in Hermes with zero DOM/canvas deps. */
+function buildQrSvgFromMatrix(
+  QRCode: QRCodeStatic,
+  data: string,
+  dark: string,
+  light: string,
+): string | null {
+  if (!QRCode.create) return null;
+  const qr = QRCode.create(data, { errorCorrectionLevel: 'M' });
+  const size = qr.modules.size;
+  const mods = qr.modules.data;
+  const margin = 1;
+  const total = size + margin * 2;
+  let path = '';
+  for (let row = 0; row < size; row += 1) {
+    for (let col = 0; col < size; col += 1) {
+      if (mods[row * size + col]) {
+        path += `M${col + margin},${row + margin}h1v1h-1z`;
+      }
+    }
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" shape-rendering="crispEdges"><rect width="${total}" height="${total}" fill="${light}"/><path fill="${dark}" d="${path}"/></svg>`;
+}
+
+/** Generate a QR data URL that works reliably on both Web (canvas) and React Native (pure-JS SVG). */
+async function generateQrDataUrl(
+  QRCode: QRCodeStatic,
+  data: string,
+  width: number,
+  dark: string,
+  light = '#FFFFFF',
+): Promise<string | null> {
+  // On React Native (Hermes), QRCode.toDataURL requires HTML5 <canvas> / document
+  // and fails. Pure-JS SVG generation works instantaneously with zero native/DOM deps.
+  if (Platform.OS !== 'web') {
+    try {
+      const svgFromMatrix = buildQrSvgFromMatrix(QRCode, data, dark, light);
+      if (svgFromMatrix) {
+        return `data:image/svg+xml;base64,${utf8ToBase64(svgFromMatrix)}`;
+      }
+    } catch (matrixErr) {
+      console.warn('[PDF] QR matrix SVG failed:', matrixErr);
+    }
+    if (QRCode.toString) {
+      try {
+        const svg = await QRCode.toString(data, {
+          type: 'svg',
+          margin: 1,
+          color: { dark, light },
+          errorCorrectionLevel: 'M',
+        });
+        if (svg) return `data:image/svg+xml;base64,${utf8ToBase64(svg)}`;
+      } catch (svgErr) {
+        console.warn('[PDF] QR toString SVG failed:', svgErr);
+      }
+    }
+    return null;
+  }
+
+  // Web path: prefer PNG data URL for html2canvas compatibility, fall back to SVG
+  if (QRCode.toDataURL) {
+    try {
+      return await QRCode.toDataURL(data, {
+        width,
+        margin: 1,
+        color: { dark, light },
+        errorCorrectionLevel: 'M',
+      });
+    } catch (canvasErr) {
+      console.warn('[PDF] QR toDataURL failed, falling back to SVG:', canvasErr);
+    }
+  }
+  const svgFromMatrix = buildQrSvgFromMatrix(QRCode, data, dark, light);
+  return svgFromMatrix ? `data:image/svg+xml;base64,${utf8ToBase64(svgFromMatrix)}` : null;
+}
+
 async function preEmbedQrCodes(
   html: string,
   QRCode: QRCodeStatic,
@@ -117,34 +209,43 @@ async function preEmbedQrCodes(
   const urls = [...new Set(html.match(QR_RE) ?? [])];
   if (urls.length === 0) return html;
 
-  console.log('[PDF] Pre-embedding', urls.length, 'QR code(s)…');
-
   for (const url of urls) {
     try {
       const qs = url.split('?')[1] ?? '';
       const params = new URLSearchParams(qs);
-       // URLSearchParams already decodes the data query parameter. Decoding it
-       // a second time can corrupt student names that contain percent-like
-       // sequences and makes QR generation fail silently.
-       const data = params.get('data');
-       if (!data) { console.warn('[PDF] QR URL has no ?data= param:', url.slice(0, 80)); continue; }
+      const data = params.get('data');
+      if (!data) {
+        if (Platform.OS !== 'web') {
+          html = html.split(url).join(TRANSPARENT_SVG_DATA_URL);
+        }
+        continue;
+      }
 
       const rawSize = parseInt(params.get('size')?.split('x')[0] ?? '90', 10) || 90;
       const colorRaw = params.get('color') ?? '000000';
       const dark = colorRaw.startsWith('#') ? colorRaw : `#${colorRaw}`;
+      const bgRaw = params.get('bgcolor') ?? 'FFFFFF';
+      const light = bgRaw.startsWith('#') ? bgRaw : `#${bgRaw}`;
 
-       const dataUrl = await QRCode.toDataURL(data, {
-         width: Math.max(Math.round(rawSize * resolutionMultiplier), rawSize),
-        margin: 1,
-        color: { dark, light: '#FFFFFF' },
-        errorCorrectionLevel: 'M',
-      });
+      const dataUrl = await generateQrDataUrl(
+        QRCode,
+        data,
+        Math.max(Math.round(rawSize * resolutionMultiplier), rawSize),
+        dark,
+        light,
+      );
 
-      // Replace every occurrence of this URL in the HTML string
-      html = html.split(url).join(dataUrl);
-       console.log('[PDF] QR embedded for:', data.slice(0, 50));
+      if (dataUrl) {
+        html = html.split(url).join(dataUrl);
+      } else if (Platform.OS !== 'web') {
+        // Never leave remote QR URLs in native print WebView (they can stall onPageFinished).
+        html = html.split(url).join(TRANSPARENT_SVG_DATA_URL);
+      }
     } catch (e) {
       console.warn('[PDF] QR embed failed for', url.slice(0, 80), '—', e);
+      if (Platform.OS !== 'web') {
+        html = html.split(url).join(TRANSPARENT_SVG_DATA_URL);
+      }
     }
   }
   return html;
@@ -396,10 +497,57 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+function sanitizePdfFilename(filename: string, fallback = 'school-document'): string {
+  const cleaned = filename
+    .replace(/[^\w\s\-\.]/g, '')
+    .replace(/\s+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .trim();
+  return cleaned || fallback;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      value => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      err => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+/**
+ * Strip remote font stylesheets and preconnect tags on native Android/iOS so the
+ * offline WebView used by expo-print never stalls waiting for fonts.googleapis.com.
+ */
+function stripExternalNetworkLinksForNative(html: string): string {
+  return html
+    .replace(/<link[^>]+fonts\.googleapis\.com[^>]*>/gi, '')
+    .replace(/<link[^>]+rel=["']preconnect["'][^>]*>/gi, '');
+}
+
+async function prepareNativeSingleHtml(
+  html: string,
+  QRCode: QRCodeStatic,
+  marginMm = 0,
+): Promise<string> {
+  const offlineHtml = stripExternalNetworkLinksForNative(html);
+  const withQr = await preEmbedQrCodes(offlineHtml, QRCode, 1);
+  const withMargins = applyNativePrintMargins(withQr, marginMm);
+  return compactNativeHtml(withMargins);
+}
+
 function buildWebCombinedHtml(htmlPages: string[]): string {
   if (htmlPages.length === 1) return htmlPages[0];
 
-  const headMatch = htmlPages[0].match(/<head>([\s\S]*?)<\/head>/i);
+  const headMatch = htmlPages[0].match(/<head[^>]*>([\s\S]*?)<\/head>/i);
   const headContent = headMatch ? headMatch[1] : '';
   const pages = htmlPages.map((html, index) => {
     const bodyMatch = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
@@ -421,6 +569,40 @@ function buildWebCombinedHtml(htmlPages: string[]): string {
 </html>`;
 }
 
+/**
+ * Combine multiple already-prepared native pages into one self-contained HTML
+ * document with clean A4 page breaks between every student page (works for
+ * single marksheets, combined annual marksheets, and all 4 admit card templates).
+ */
+function buildNativeCombinedHtml(preparedPages: string[], marginMm: number): string {
+  if (preparedPages.length === 1) {
+    return compactNativeHtml(applyNativePrintMargins(preparedPages[0], marginMm));
+  }
+
+  const headMatch = preparedPages[0].match(/<head[^>]*>([\s\S]*?)<\/head>/i);
+  const headContent = stripExternalNetworkLinksForNative(headMatch ? headMatch[1] : '');
+  const bodies = preparedPages
+    .map((html, index) => {
+      const bodyMatch = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+      const body = bodyMatch ? bodyMatch[1].trim() : html;
+      const isLast = index === preparedPages.length - 1;
+      return `<div class="bulk-page-wrap${isLast ? ' bulk-page-wrap-last' : ''}">${body}</div>`;
+    })
+    .join('');
+
+  const combined = `<!DOCTYPE html><html lang="en"><head>${headContent}<style id="bulk-native-print-overrides">
+  html,body{height:auto!important;min-height:0!important;overflow:visible!important;background:#fff!important;margin:0!important;padding:0!important;}
+  @media print{
+    html,body{height:auto!important;min-height:0!important;overflow:visible!important;background:#fff!important;margin:0!important;padding:0!important;}
+  }
+  .bulk-page-wrap{page-break-after:always!important;break-after:page!important;page-break-inside:avoid!important;break-inside:avoid!important;}
+  .bulk-page-wrap-last{page-break-after:auto!important;break-after:auto!important;}
+  .bulk-page-wrap .page,.bulk-page-wrap .pg{page-break-after:auto!important;break-after:auto!important;}
+</style></head><body>${bodies}</body></html>`;
+
+  return compactNativeHtml(applyNativePrintMargins(combined, marginMm));
+}
+
 async function mergeNativePdfFiles(pdfUris: string[], outputUri: string): Promise<void> {
   const { PDFDocument } = await import('pdf-lib');
   const merged = await PDFDocument.create();
@@ -432,7 +614,6 @@ async function mergeNativePdfFiles(pdfUris: string[], outputUri: string): Promis
     const source = await PDFDocument.load(base64ToBytes(base64));
     const pages = await merged.copyPages(source, source.getPageIndices());
     pages.forEach(page => merged.addPage(page));
-    // Release the largest temporary string as soon as this source is copied.
     base64 = '';
   }
 
@@ -447,7 +628,8 @@ async function mergeNativePdfFiles(pdfUris: string[], outputUri: string): Promis
 function nativeTempUri(prefix: string, index: number): string {
   const directory = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
   if (!directory) throw new Error('Device storage is unavailable for PDF export.');
-  return `${directory}${prefix}-${Date.now()}-${index}.pdf`;
+  const safePrefix = sanitizePdfFilename(prefix, 'doc');
+  return `${directory}${safePrefix}-${Date.now()}-${index}.pdf`;
 }
 
 async function deleteUris(uris: string[]): Promise<void> {
@@ -456,94 +638,121 @@ async function deleteUris(uris: string[]): Promise<void> {
   );
 }
 
+const PRINT_JOB_PREFIX = 'school-print-job-';
+
+/**
+ * Clean up stale temporary print PDFs from *previous* print sessions.
+ * Never delete the current print job URI immediately after Print.printAsync({ uri })
+ * because Android's PrintManager reads the file asynchronously after printAsync resolves.
+ */
+async function cleanupStalePrintJobFiles(): Promise<void> {
+  try {
+    const dir = FileSystem.cacheDirectory;
+    if (!dir) return;
+    const entries = await FileSystem.readDirectoryAsync(dir);
+    const cutoff = Date.now() - 5 * 60 * 1000;
+    const stale = entries.filter(name => {
+      if (!name.startsWith(PRINT_JOB_PREFIX) || !name.endsWith('.pdf')) return false;
+      const match = name.match(/-(\d+)-\d+\.pdf$/);
+      if (!match) return true;
+      return Number(match[1]) < cutoff;
+    });
+    await deleteUris(stale.map(name => `${dir}${name}`));
+  } catch {
+    // Non-critical cache cleanup
+  }
+}
+
+const NATIVE_CHUNK_MAX_PAGES = 20;
+const NATIVE_CHUNK_MAX_BYTES = 6_000_000;
+
+/**
+ * Render bulk HTML pages into a single native PDF quickly and reliably:
+ *  - Strips remote font links & embeds pure-JS SVG QR codes (zero network stalls)
+ *  - Batches up to 20 pages (or 6 MB HTML) per expo-print call so a typical class
+ *    completes in 1 fast WebView print pass instead of 20 sequential WebViews
+ *  - Enforces a 35s timeout per chunk so the UI can never hang forever
+ *  - Only invokes pdf-lib when multiple chunks are required
+ */
 async function createNativeBulkPdf(
   source: BulkHtmlPageSource,
   filename: string,
   marginMm: number,
+  onProgress?: (completed: number, total: number) => void,
 ): Promise<string> {
   const qrModule = await import('qrcode');
   const QRCode = (qrModule.default ?? qrModule) as unknown as QRCodeStatic;
-  const safeName = filename.replace(/['"\\<>]/g, '').trim() || 'school-documents';
-  const pageUris: string[] = [];
-  const batchUris: string[] = [];
-  const batchFiles: string[] = [];
-  const createdFiles: string[] = [];
-  const cleanupUris: string[] = [];
-  const mergeBatchSize = 4;
+  const safeName = sanitizePdfFilename(filename, 'school-documents');
+  const chunkPdfUris: string[] = [];
+  const tempFiles: string[] = [];
   let finalTempUri: string | null = null;
 
   try {
+    let chunkPages: string[] = [];
+    let chunkBytes = 0;
+    let renderedCount = 0;
+
+    const flushChunk = async () => {
+      if (chunkPages.length === 0) return;
+      const chunkHtml = buildNativeCombinedHtml(chunkPages, marginMm);
+      const countInChunk = chunkPages.length;
+      chunkPages = [];
+      chunkBytes = 0;
+
+      const result = await withTimeout(
+        Print.printToFileAsync({ html: chunkHtml }),
+        35_000,
+        'PDF generation timed out. Please try selecting fewer students at once.',
+      );
+      chunkPdfUris.push(result.uri);
+      renderedCount += countInChunk;
+      onProgress?.(renderedCount, source.count);
+    };
+
     for (let index = 0; index < source.count; index += 1) {
-      let html = await source.getPage(index);
-      try {
-        // Native rendering only needs the displayed QR dimensions.  Keeping
-        // the data URL at that size avoids allocating a 3x bitmap per page.
-        html = compactNativeHtml(
-          await preEmbedQrCodes(html, QRCode, 1),
-        );
-        const result = await Print.printToFileAsync({
-          html: applyNativePrintMargins(html, marginMm),
-        });
-        pageUris.push(result.uri);
-        batchUris.push(result.uri);
-      } finally {
-        // Drop both the source HTML and the margin-transformed copy before the
-        // next student is generated.
-        html = '';
+      const rawHtml = await source.getPage(index);
+      const offlineHtml = stripExternalNetworkLinksForNative(rawHtml);
+      const preparedPage = compactNativeHtml(
+        await preEmbedQrCodes(offlineHtml, QRCode, 1),
+      );
+      const pageBytes = preparedPage.length;
+
+      if (
+        chunkPages.length > 0 &&
+        (chunkPages.length >= NATIVE_CHUNK_MAX_PAGES ||
+          chunkBytes + pageBytes > NATIVE_CHUNK_MAX_BYTES)
+      ) {
+        await flushChunk();
+        // Give Android's PrintDocumentAdapter time to tear down before the next chunk.
+        await new Promise<void>(resolve => setTimeout(resolve, 150));
       }
 
-      if (batchUris.length === mergeBatchSize || index === source.count - 1) {
-        const batchFile = nativeTempUri(`${safeName}-batch`, batchFiles.length);
-        batchFiles.push(batchFile);
-        createdFiles.push(batchFile);
-        cleanupUris.push(batchFile);
-        await mergeNativePdfFiles(batchUris, batchFile);
-        await deleteUris(batchUris);
-        batchUris.length = 0;
-        // Give the native print service a scheduling point between batches.
-        await new Promise<void>(resolve => setTimeout(resolve, 0));
-      }
+      chunkPages.push(preparedPage);
+      chunkBytes += pageBytes;
     }
 
-    if (batchFiles.length === 0) {
+    await flushChunk();
+
+    if (chunkPdfUris.length === 0) {
       throw new Error('No PDF pages were generated.');
     }
 
-    let mergeInputs = [...batchFiles];
-    let mergeLevel = 0;
-    while (mergeInputs.length > 1) {
-      const nextLevel: string[] = [];
-      for (let start = 0; start < mergeInputs.length; start += mergeBatchSize) {
-        const group = mergeInputs.slice(start, start + mergeBatchSize);
-        const mergedFile = nativeTempUri(
-          `${safeName}-merge-${mergeLevel}`,
-          nextLevel.length,
-        );
-        createdFiles.push(mergedFile);
-        cleanupUris.push(mergedFile);
-        await mergeNativePdfFiles(group, mergedFile);
-        nextLevel.push(mergedFile);
-      }
-      // Only the next level is needed after all groups have been created.
-      await deleteUris(mergeInputs);
-      mergeInputs = nextLevel;
-      mergeLevel += 1;
+    if (chunkPdfUris.length === 1) {
+      finalTempUri = chunkPdfUris[0];
+      return finalTempUri;
     }
 
-    finalTempUri = mergeInputs[0];
-    // The caller owns the returned file and is responsible for deleting it
-    // after sharing/printing is finished.
+    const mergedUri = nativeTempUri(`${safeName}-merged`, 0);
+    tempFiles.push(mergedUri);
+    await mergeNativePdfFiles(chunkPdfUris, mergedUri);
+    finalTempUri = mergedUri;
     return finalTempUri;
   } catch (error) {
-    await deleteUris(batchUris);
+    await deleteUris([...chunkPdfUris, ...tempFiles]);
     throw error;
   } finally {
-    // Individual print outputs are no longer needed after their batch is
-    // merged.  Intermediate batch files remain only until final merge/copy.
-    await deleteUris(pageUris);
     await deleteUris(
-      [...pageUris, ...createdFiles, ...cleanupUris]
-        .filter(uri => uri !== finalTempUri),
+      [...chunkPdfUris, ...tempFiles].filter(uri => uri !== finalTempUri),
     );
   }
 }
@@ -572,26 +781,15 @@ export async function downloadHtmlAsPdf(
   /* ── Native path ─────────────────────────────────────────────────────── */
   if (Platform.OS !== 'web') {
     console.log('[PDF] Native path — expo-print');
-    // Android's print WebView is more reliable when remote QR requests and
-    // redundant HTML whitespace are removed before layout.  The bulk native
-    // exporter already uses this preparation; use the same path for a single
-    // combined marksheet so it does not remain stuck on the loading overlay.
     const qrModule = await import('qrcode');
     const QRCode = (qrModule.default ?? qrModule) as unknown as QRCodeStatic;
-    const nativeHtml = compactNativeHtml(
-      await preEmbedQrCodes(applyNativePrintMargins(html, marginMm), QRCode, 1),
+    const nativeHtml = await prepareNativeSingleHtml(html, QRCode, marginMm);
+    const { uri } = await withTimeout(
+      Print.printToFileAsync({ html: nativeHtml }),
+      25_000,
+      'PDF generation timed out. Please try again.',
     );
-    const printPromise = Print.printToFileAsync({
-      html: nativeHtml,
-    });
-    const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('PDF generation timed out (20s). Please check your connection.')), 20000),
-    );
-    const { uri } = await Promise.race([printPromise, timeoutPromise]);
-    const safeName = filename
-      .replace(/[^\w\s\-\.]/g, '')
-      .replace(/\s+/g, '_')
-      .trim() || 'school-marksheet';
+    const safeName = sanitizePdfFilename(filename, 'school-marksheet');
     const destUri = `${FileSystem.documentDirectory}${safeName}.pdf`;
 
     const existingFile = await FileSystem.getInfoAsync(destUri);
@@ -849,6 +1047,7 @@ export async function downloadMultipleHtmlsAsPdf(
   triggerDownload = true,
   onSaved?: (filename: string, fileUri: string) => void,
   marginMm = 0,
+  onProgress?: (completed: number, total: number) => void,
 ): Promise<string | null> {
   const source: BulkHtmlPageSource = Array.isArray(htmlPages)
     ? { count: htmlPages.length, getPage: index => htmlPages[index] }
@@ -858,12 +1057,12 @@ export async function downloadMultipleHtmlsAsPdf(
   /* ── Native path: delegate to expo-print ──────────────────────────────── */
   if (Platform.OS !== 'web') {
     console.log('[PDF] Native bulk path — expo-print');
-    const safeName = filename.replace(/['"\\<>]/g, '').trim();
+    const safeName = sanitizePdfFilename(filename, 'school-documents');
     const destUri = `${FileSystem.documentDirectory}${safeName}.pdf`;
-    const generatedUri = await createNativeBulkPdf(source, filename, marginMm);
+    const generatedUri = await createNativeBulkPdf(source, safeName, marginMm, onProgress);
     try {
       const existingFile = await FileSystem.getInfoAsync(destUri);
-      if (existingFile.exists) await FileSystem.deleteAsync(destUri);
+      if (existingFile.exists) await FileSystem.deleteAsync(destUri, { idempotent: true });
       await FileSystem.copyAsync({ from: generatedUri, to: destUri });
 
       if (await Sharing.isAvailableAsync()) {
@@ -1097,10 +1296,47 @@ export async function downloadMultipleHtmlsAsPdf(
  * Keeping this separate from printHtml is important: Print.printAsync({ html })
  * would ask Android to layout the entire class again in one renderer process.
  */
+function isUserCancelledError(err: unknown): boolean {
+  const msg = String((err as { message?: string } | null)?.message ?? '').toLowerCase();
+  return msg.includes('cancel') || msg.includes('did not complete');
+}
+
+/**
+ * Open the native system print dialog for a generated PDF file, keeping the file
+ * alive while Android's asynchronous PrintManager reads it. If the system print
+ * spooler is unavailable or fails, falls back to the share/open PDF sheet so the
+ * user can still print via any installed printer service.
+ */
+async function openNativePrintForPdfUri(pdfUri: string, dialogTitle: string): Promise<void> {
+  await cleanupStalePrintJobFiles();
+  const persistentUri = nativeTempUri(PRINT_JOB_PREFIX, 0);
+  await FileSystem.copyAsync({ from: pdfUri, to: persistentUri });
+  await FileSystem.deleteAsync(pdfUri, { idempotent: true });
+
+  try {
+    await Print.printAsync({ uri: persistentUri });
+    return;
+  } catch (err) {
+    if (isUserCancelledError(err)) return;
+    console.warn('[PDF] Print.printAsync({ uri }) failed, trying share sheet fallback:', err);
+  }
+
+  if (await Sharing.isAvailableAsync()) {
+    await Sharing.shareAsync(persistentUri, {
+      mimeType: 'application/pdf',
+      dialogTitle: dialogTitle || 'Print PDF',
+      UTI: 'com.adobe.pdf',
+    });
+    return;
+  }
+  throw new Error('Could not open the print dialog on this device.');
+}
+
 export async function printMultipleHtmlsAsPdf(
   htmlPages: string[] | BulkHtmlPageSource,
   filename: string,
   marginMm = 0,
+  onProgress?: (completed: number, total: number) => void,
 ): Promise<void> {
   const source: BulkHtmlPageSource = Array.isArray(htmlPages)
     ? { count: htmlPages.length, getPage: index => htmlPages[index] }
@@ -1111,37 +1347,93 @@ export async function printMultipleHtmlsAsPdf(
     const pages = await Promise.all(
       Array.from({ length: source.count }, (_, index) => source.getPage(index)),
     );
-    await printHtml(buildWebCombinedHtml(pages));
+    await printHtml(buildWebCombinedHtml(pages), filename, marginMm);
     return;
   }
 
-  const generatedUri = await createNativeBulkPdf(source, filename, marginMm);
-  try {
-    await Print.printAsync({ uri: generatedUri });
-  } finally {
-    await FileSystem.deleteAsync(generatedUri, { idempotent: true });
+  // Fast path: for small-to-medium classes (up to 20 pages within 6 MB), open the
+  // Android/iOS print dialog directly from a single offline-safe combined HTML
+  // document. If HTML printing fails or the class exceeds 1 chunk, generate a
+  // persistent PDF and print via URI (never deleting the file while printing).
+  if (source.count <= NATIVE_CHUNK_MAX_PAGES) {
+    const qrModule = await import('qrcode');
+    const QRCode = (qrModule.default ?? qrModule) as unknown as QRCodeStatic;
+    const preparedPages: string[] = [];
+    let totalBytes = 0;
+    let fitsSingleHtml = true;
+
+    for (let index = 0; index < source.count; index += 1) {
+      const rawHtml = await source.getPage(index);
+      const offlineHtml = stripExternalNetworkLinksForNative(rawHtml);
+      const prepared = compactNativeHtml(await preEmbedQrCodes(offlineHtml, QRCode, 1));
+      totalBytes += prepared.length;
+      if (totalBytes > NATIVE_CHUNK_MAX_BYTES) {
+        fitsSingleHtml = false;
+        break;
+      }
+      preparedPages.push(prepared);
+    }
+
+    if (fitsSingleHtml && preparedPages.length === source.count) {
+      const combinedHtml = buildNativeCombinedHtml(preparedPages, marginMm);
+      onProgress?.(source.count, source.count);
+      try {
+        await withTimeout(
+          Print.printAsync({ html: combinedHtml }),
+          25_000,
+          'Print dialog timed out.',
+        );
+        return;
+      } catch (err) {
+        if (isUserCancelledError(err)) return;
+        console.warn('[PDF] Direct bulk Print.printAsync({ html }) failed, falling back to PDF print:', err);
+      }
+    }
   }
+
+  const generatedUri = await createNativeBulkPdf(source, filename, marginMm, onProgress);
+  await openNativePrintForPdfUri(generatedUri, `${sanitizePdfFilename(filename, 'Documents')}.pdf`);
 }
 
-/** Open the system print dialog for an HTML document string. */
-export async function printHtml(html: string): Promise<void> {
-  // Print dialogs do not reliably fetch remote QR images, especially on
-  // Android. Embed the QR before opening either the browser print window or
-  // the native print WebView so both paths use the same self-contained HTML.
+/** Open the system print dialog for a single HTML document string. */
+export async function printHtml(
+  html: string,
+  filename = 'Document',
+  marginMm = 0,
+): Promise<void> {
   const qrModule = await import('qrcode');
   const QRCode = (qrModule.default ?? qrModule) as unknown as QRCodeStatic;
-  const preparedHtml = await preEmbedQrCodes(html, QRCode, Platform.OS === 'web' ? 3 : 1);
 
   if (Platform.OS === 'web') {
+    const preparedHtml = await preEmbedQrCodes(html, QRCode, 3);
     const w = window.open('', '_blank');
-    if (w) { w.document.write(preparedHtml); w.document.close(); w.print(); }
-  } else {
-    // The combined marksheet uses a fixed A4 page with a dense table. Apply
-    // the same bounded native-print layout used by the PDF download path so
-    // Android cannot paginate the fixed-height sheet onto a second page.
-    const printableHtml = preparedHtml.includes('combined-page')
-      ? applyNativePrintMargins(preparedHtml, 8)
-      : preparedHtml;
-    await Print.printAsync({ html: printableHtml });
+    if (w) {
+      w.document.write(preparedHtml);
+      w.document.close();
+      w.print();
+    }
+    return;
   }
+
+  const effectiveMargin = marginMm > 0 ? marginMm : html.includes('combined-page') ? 8 : 0;
+  const printableHtml = await prepareNativeSingleHtml(html, QRCode, effectiveMargin);
+
+  try {
+    await withTimeout(
+      Print.printAsync({ html: printableHtml }),
+      25_000,
+      'Print dialog timed out.',
+    );
+    return;
+  } catch (err) {
+    if (isUserCancelledError(err)) return;
+    console.warn('[PDF] Print.printAsync({ html }) failed, trying PDF file print fallback:', err);
+  }
+
+  const { uri } = await withTimeout(
+    Print.printToFileAsync({ html: printableHtml }),
+    25_000,
+    'Could not prepare document for printing.',
+  );
+  await openNativePrintForPdfUri(uri, `${sanitizePdfFilename(filename, 'Document')}.pdf`);
 }
