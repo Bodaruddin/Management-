@@ -761,9 +761,33 @@ export default function TeacherFees() {
                         Collected by {record.collectedBy || 'Teacher'}
                       </Text>
                     </View>
-                    <Text style={[s.previousRecordAmount, { color: colors.success }]}>
-                      ₹{record.amount.toLocaleString('en-IN')}
-                    </Text>
+                    <View style={s.previousRecordRight}>
+                      <Text style={[s.previousRecordAmount, { color: colors.success }]}>
+                        ₹{record.amount.toLocaleString('en-IN')}
+                      </Text>
+                      <TouchableOpacity
+                        onPress={() => {
+                          const targetStudent = selectedStudent ?? students.find(st => st.id === record.studentId);
+                          setShowPreviousPayments(false);
+                          if (Platform.OS === 'ios') {
+                            setTimeout(() => setPrintReceiptTarget({ record, student: targetStudent }), 220);
+                          } else {
+                            setPrintReceiptTarget({ record, student: targetStudent });
+                          }
+                        }}
+                        style={[
+                          s.previousPrintBtn,
+                          { backgroundColor: colors.primary + '15', borderColor: colors.primary + '30' },
+                        ]}
+                        activeOpacity={0.8}
+                        hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Print receipt for ${record.feeTypeName || record.description || 'fee payment'}`}
+                      >
+                        <Feather name="printer" size={12} color={colors.primary} />
+                        <Text style={[s.previousPrintBtnText, { color: colors.primary }]}>Print</Text>
+                      </TouchableOpacity>
+                    </View>
                   </View>
                 ))
               )}
@@ -1024,7 +1048,10 @@ const styles = (c: ReturnType<typeof useColors>) => StyleSheet.create({
   previousRecordIcon: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   previousRecordTitle: { fontSize: 13, fontWeight: '700' },
   previousRecordMeta: { fontSize: 10, marginTop: 3 },
+  previousRecordRight: { alignItems: 'flex-end', gap: 6 },
   previousRecordAmount: { fontSize: 14, fontWeight: '800' },
+  previousPrintBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5 },
+  previousPrintBtnText: { fontSize: 11, fontWeight: '700' },
   previousEmpty: { alignItems: 'center', paddingVertical: 28, paddingHorizontal: 18 },
   previousEmptyIcon: { width: 58, height: 58, borderRadius: 18, alignItems: 'center', justifyContent: 'center', marginBottom: 12 },
   previousEmptyTitle: { fontSize: 15, fontWeight: '700', marginBottom: 5 },
