@@ -8,7 +8,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { Feather } from '@expo/vector-icons';
+import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import Svg, { Circle } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -212,6 +212,10 @@ export default function AttendanceDetailModal({
   }, [monthMap, overviewYear]);
 
   const activeCalendarKey = `${calYear}-${pad2(calMonth + 1)}`;
+  const activeMonthEntry = monthMap[activeCalendarKey];
+  const monthPresentCount = activeMonthEntry?.present.length ?? 0;
+  const monthAbsentCount = activeMonthEntry?.absent.length ?? 0;
+  const monthHolidayCount = activeMonthEntry?.holiday.length ?? 0;
 
   const shiftMonth = (delta: number) => {
     const next = new Date(calYear, calMonth + delta, 1);
@@ -245,21 +249,21 @@ export default function AttendanceDetailModal({
   const strokeDashoffset = circumference - (circumference * clampedPct) / 100;
   const ringColor = clampedPct >= 75 ? '#32E671' : clampedPct >= 50 ? '#FBBF24' : '#F87171';
 
-  const topPad = Platform.OS === 'ios' ? Math.max(insets.top, 16) : 10;
+  const topPad = Math.max(insets.top, 14);
   const bottomPad = Math.max(insets.bottom, 24) + 12;
 
   const getCellVisuals = (status: DayStatus) => {
     switch (status) {
       case 'present':
-        return { bg: '#DDFCEB', fg: '#15803D' };
+        return { bg: '#B4F7D0', border: '#6EE7A8', fg: '#065F46' };
       case 'absent':
-        return { bg: '#FFE2E5', fg: '#DC2626' };
+        return { bg: '#FFD6DD', border: '#FDA4AF', fg: '#9F1239' };
       case 'holiday':
-        return { bg: '#FEF0C7', fg: '#D97706' };
+        return { bg: '#FDE68A', border: '#FCD34D', fg: '#78350F' };
       case 'inactive':
-        return { bg: '#E2E8F0', fg: '#475569' };
+        return { bg: '#E2E8F0', border: '#CBD5E1', fg: '#475569' };
       default:
-        return { bg: '#F1F5FA', fg: '#64748B' };
+        return { bg: '#F4F6FB', border: '#E8ECF5', fg: '#64748B' };
     }
   };
 
@@ -446,7 +450,7 @@ export default function AttendanceDetailModal({
                     if (cell.day === null) {
                       return <View key={cell.key} style={styles.calEmptyTile} />;
                     }
-                    const { bg, fg } = getCellVisuals(cell.status);
+                    const { bg, border, fg } = getCellVisuals(cell.status);
                     const label = `${cell.day} ${SHORT_MONTH_NAMES[calMonth]} ${calYear}`;
                     const isSelected = selectedDayInfo?.label === label;
                     return (
@@ -460,11 +464,39 @@ export default function AttendanceDetailModal({
                         }
                         style={[
                           styles.calDayTile,
-                          { backgroundColor: bg },
+                          { backgroundColor: bg, borderColor: border },
                           isSelected && styles.calDayTileSelected,
                         ]}
                       >
-                        <Text style={[styles.calDayNum, { color: fg }]}>{cell.day}</Text>
+                        {cell.status === 'present' ? (
+                          <View style={styles.calTileMarkRow}>
+                            <View style={[styles.calMiniBadge, { backgroundColor: '#16A34A' }]}>
+                              <Feather name="check" size={9} color="#FFFFFF" />
+                            </View>
+                            <Text style={[styles.calDayNumCompact, { color: fg }]}>{cell.day}</Text>
+                          </View>
+                        ) : cell.status === 'absent' ? (
+                          <View style={styles.calTileMarkRow}>
+                            <View style={[styles.calMiniBadge, { backgroundColor: '#EF4444' }]}>
+                              <Feather name="x" size={9} color="#FFFFFF" />
+                            </View>
+                            <Text style={[styles.calDayNumCompact, { color: fg }]}>{cell.day}</Text>
+                          </View>
+                        ) : cell.status === 'holiday' ? (
+                          <View style={styles.calTileMarkRow}>
+                            <MaterialCommunityIcons name="palm-tree" size={14} color="#C26D00" />
+                            <Text style={[styles.calDayNumCompact, { color: fg }]}>{cell.day}</Text>
+                          </View>
+                        ) : cell.status === 'inactive' ? (
+                          <View style={styles.calTileMarkRow}>
+                            <View style={[styles.calMiniBadge, { backgroundColor: '#64748B' }]}>
+                              <Feather name="minus" size={9} color="#FFFFFF" />
+                            </View>
+                            <Text style={[styles.calDayNumCompact, { color: fg }]}>{cell.day}</Text>
+                          </View>
+                        ) : (
+                          <Text style={[styles.calDayNum, { color: fg }]}>{cell.day}</Text>
+                        )}
                       </TouchableOpacity>
                     );
                   })}
@@ -486,22 +518,22 @@ export default function AttendanceDetailModal({
               </View>
             )}
 
-            {/* Legend */}
+            {/* Selected-Month Legend */}
             <View style={styles.legendRow}>
               <View style={styles.legendItem}>
-                <View style={[styles.legendSwatch, { backgroundColor: '#DDFCEB' }]} />
-                <Text style={styles.legendText}>Present ({presentDays})</Text>
+                <View style={[styles.legendSwatch, { backgroundColor: '#B4F7D0', borderWidth: 1, borderColor: '#6EE7A8' }]} />
+                <Text style={styles.legendText}>Present ({monthPresentCount})</Text>
               </View>
               <View style={styles.legendItem}>
-                <View style={[styles.legendSwatch, { backgroundColor: '#FFE2E5' }]} />
-                <Text style={styles.legendText}>Absent ({absentDays})</Text>
+                <View style={[styles.legendSwatch, { backgroundColor: '#FFD6DD', borderWidth: 1, borderColor: '#FDA4AF' }]} />
+                <Text style={styles.legendText}>Absent ({monthAbsentCount})</Text>
               </View>
               <View style={styles.legendItem}>
-                <View style={[styles.legendSwatch, { backgroundColor: '#FEF0C7' }]} />
-                <Text style={styles.legendText}>Holiday ({holidayDays})</Text>
+                <View style={[styles.legendSwatch, { backgroundColor: '#FDE68A', borderWidth: 1, borderColor: '#FCD34D' }]} />
+                <Text style={styles.legendText}>Holiday ({monthHolidayCount})</Text>
               </View>
               <View style={styles.legendItem}>
-                <View style={[styles.legendSwatch, { backgroundColor: '#E9EEF6' }]} />
+                <View style={[styles.legendSwatch, { backgroundColor: '#F4F6FB', borderWidth: 1, borderColor: '#E2E8F0' }]} />
                 <Text style={styles.legendText}>No Class</Text>
               </View>
             </View>
@@ -885,16 +917,36 @@ const styles = StyleSheet.create({
     flex: 1,
     aspectRatio: 1.06,
     borderRadius: 10,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    paddingHorizontal: 2,
   },
   calDayTileSelected: {
     borderWidth: 2,
     borderColor: '#1D4ED8',
   },
+  calTileMarkRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2.5,
+  },
+  calMiniBadge: {
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   calDayNum: {
-    fontSize: 14.5,
+    fontSize: 14,
     fontWeight: '700',
+    includeFontPadding: false,
+  },
+  calDayNumCompact: {
+    fontSize: 12.5,
+    fontWeight: '800',
     includeFontPadding: false,
   },
   dayDetailPill: {

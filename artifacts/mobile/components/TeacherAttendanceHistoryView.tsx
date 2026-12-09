@@ -78,7 +78,7 @@ export default function TeacherAttendanceHistoryView({
 
   const monthPrefix = `${calYear}-${pad2(calMonth + 1)}`;
 
-  const { entriesByDate, sortedMonthEntries, summary } = useMemo(() => {
+  const { entriesByDate, summary } = useMemo(() => {
     const map = new Map<string, MergedDayEntry>();
 
     for (const record of records) {
@@ -125,7 +125,6 @@ export default function TeacherAttendanceHistoryView({
 
     return {
       entriesByDate: map,
-      sortedMonthEntries: list,
       summary: {
         present,
         late,
@@ -540,54 +539,6 @@ export default function TeacherAttendanceHistoryView({
         </View>
       </View>
 
-      {/* Monthly Check-In / Check-Out Logs */}
-      {sortedMonthEntries.length > 0 && (
-        <View style={s.logsSection}>
-          <Text style={s.logsHeading}>
-            Daily Logs · {SHORT_MONTH_NAMES[calMonth]} {calYear}
-          </Text>
-          {sortedMonthEntries.map(item => {
-            const color =
-              item.status === 'present'
-                ? '#16A34A'
-                : item.status === 'late'
-                  ? '#D97706'
-                  : item.status === 'absent'
-                    ? '#DC2626'
-                    : item.status === 'holiday'
-                      ? '#4F46E5'
-                      : '#7C3AED';
-            const title =
-              item.status === 'holiday'
-                ? item.holidayName || 'Holiday'
-                : item.status === 'late'
-                  ? 'Late'
-                  : item.status === 'absent'
-                    ? 'Absent'
-                    : item.status === 'leave'
-                      ? 'Leave'
-                      : 'Present';
-            const subtitle =
-              item.status === 'holiday'
-                ? 'School holiday'
-                : `In ${formatTime(item.checkInAt)} · Out ${formatTime(item.checkOutAt)}`;
-
-            return (
-              <View key={item.id} style={s.logCard}>
-                <View style={[s.logDateBadge, { backgroundColor: color + '18' }]}>
-                  <Text style={[s.logDateDay, { color }]}>{item.date.slice(8, 10)}</Text>
-                  <Text style={s.logDateMonth}>{SHORT_MONTH_NAMES[calMonth]}</Text>
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={s.logTitle}>{title}</Text>
-                  <Text style={s.logMeta}>{subtitle}</Text>
-                </View>
-                <Text style={[s.logStatus, { color }]}>{item.status.toUpperCase()}</Text>
-              </View>
-            );
-          })}
-        </View>
-      )}
     </ScrollView>
   );
 }
@@ -915,64 +866,4 @@ const s = StyleSheet.create({
     includeFontPadding: false,
   },
 
-  // Daily Logs below overview
-  logsSection: {
-    marginTop: 18,
-  },
-  logsHeading: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: '#1E255E',
-    marginBottom: 10,
-    paddingHorizontal: 2,
-  },
-  logCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#EAEBFB',
-    padding: 12,
-    marginBottom: 8,
-    shadowColor: '#1E1B5E',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 6,
-    elevation: 1,
-  },
-  logDateBadge: {
-    width: 44,
-    height: 44,
-    borderRadius: 13,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  logDateDay: {
-    fontSize: 16,
-    fontWeight: '800',
-    includeFontPadding: false,
-  },
-  logDateMonth: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: '#64748B',
-    marginTop: 1,
-  },
-  logTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#141B4D',
-  },
-  logMeta: {
-    fontSize: 12,
-    color: '#64748B',
-    marginTop: 2,
-  },
-  logStatus: {
-    fontSize: 11,
-    fontWeight: '800',
-    letterSpacing: 0.3,
-  },
 });
