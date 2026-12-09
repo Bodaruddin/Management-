@@ -36,11 +36,29 @@ Regards,
   );
 }
 
+export function formatWhatsAppPhone(rawNumber?: string): string | null {
+  const digits = (rawNumber ?? '').replace(/\D/g, '').replace(/^0+/, '');
+  if (!digits || digits.length < 7) return null;
+  if (digits.length === 10) return `91${digits}`;
+  return digits;
+}
+
+export function buildBirthdayWishMessage(student: Student): string {
+  return (
+    `🎂 *Happy Birthday Dear ${student.name}!* 🎉\n\n` +
+    `On your special day, I wish you good health, happiness and success in all your endeavours. ` +
+    `May all your dreams come true and you always keep shining in life.\n\n` +
+    `May God bless you with good health, joy and a bright future.\n\n` +
+    `With Best Wishes,\n` +
+    `From: *${SCHOOL_INFO.name}*\n` +
+    `📞 ${SCHOOL_INFO.contact}`
+  );
+}
+
 // ─── Send via WhatsApp ────────────────────────────────────────────────────────
 export async function sendReminderWhatsApp(student: Student, message: string): Promise<void> {
-  const digits = student.mobileNumber?.replace(/\D/g, '') ?? '';
-  const phone = digits.startsWith('91') && digits.length > 10 ? digits : `91${digits}`;
-  if (!digits || digits.length < 7) {
+  const phone = formatWhatsAppPhone(student.mobileNumber);
+  if (!phone) {
     Alert.alert('No Mobile Number', `${student.name} does not have a mobile number on record.`);
     return;
   }
@@ -176,138 +194,32 @@ export async function shareBirthdayCardImage(cardRef: any, student: Student): Pr
   });
 }
 
-// ─── Send birthday card to the registered WhatsApp number ──────────────────────
-// Try WhatsApp's direct contact activity first. Some WhatsApp versions do not
-// expose that activity, so fall back to the native image share chooser instead
-// of showing an error even though WhatsApp is installed.
+// ─── Send birthday wish directly to the student's registered WhatsApp number ──
 export async function sendBirthdayCardWhatsApp(
-  cardRef: any,
+  _cardRef: any,
   student: Student,
-  caption: string,
+  caption?: string,
 ): Promise<void> {
-  if (!cardRef?.current) {
-    throw new Error('Birthday card is not ready to share. Please try again.');
-  }
-
-  const digits = student.mobileNumber?.replace(/\D/g, '') ?? '';
-  if (!digits || digits.length < 7) {
+  const phone = formatWhatsAppPhone(student.mobileNumber);
+  if (!phone) {
     Alert.alert('No Mobile Number', `${student.name} does not have a mobile number on record.`);
     return;
   }
-  const phone = digits.startsWith('91') && digits.length > 10 ? digits : `91${digits}`;
-  const imageUri = await captureRef(cardRef, {
-    format: 'png',
-    quality: 1,
-    result: 'tmpfile',
-  });
-
-  if (Platform.OS === 'android') {
-    let lastError: unknown;
-    try {
-      const contentUri = await FileSystem.getContentUriAsync(imageUri);
-      for (const packageName of ['com.whatsapp', 'com.whatsapp.w4b']) {
-        try {
-          const contactPickerClass = `${packageName}.ContactPicker`;
-          await IntentLauncher.startActivityAsync('android.intent.action.SEND', {
-            type: 'image/*',
-            packageName,
-            // expo-intent-launcher only applies packageName when className is
-            // also supplied. ContactPicker accepts ACTION_SEND image intents
-            // and keeps the send inside the targeted WhatsApp app.
-            className: contactPickerClass,
-            flags: 1, // Intent.FLAG_GRANT_READ_URI_PERMISSION
-            extra: {
-              'android.intent.extra.STREAM': contentUri,
-              'android.intent.extra.TEXT': caption,
-              jid: `${phone}@s.whatsapp.net`,
-            },
-          });
-          return;
-        } catch (error) {
-          lastError = error;
-        }
-      }
-    } catch (error) {
-      lastError = error;
-    }
-
-    // ContactPicker is not exported by every WhatsApp build. An implicit
-    // ACTION_SEND still includes WhatsApp in the chooser and preserves both
-    // the image and caption; the jid is honored by builds that support it.
-    try {
-      const contentUri = await FileSystem.getContentUriAsync(imageUri);
-      await IntentLauncher.startActivityAsync('android.intent.action.SEND', {
-        type: 'image/*',
-        flags: 1,
-        extra: {
-          'android.intent.extra.STREAM': contentUri,
-          'android.intent.extra.TEXT': caption,
-          jid: `${phone}@s.whatsapp.net`,
-        },
-      });
-      return;
-    } catch (error) {
-      lastError = error;
-    }
-
-    // Expo's share sheet is a final native fallback for devices where the
-    // implicit intent cannot be resolved. The user can choose WhatsApp and
-    // attach the card to the student's chat without losing the image.
-    try {
-      const available = await Sharing.isAvailableAsync();
-      if (available) {
-        await Sharing.shareAsync(imageUri, {
-          mimeType: 'image/png',
-          dialogTitle: `Happy Birthday – ${student.name}`,
-          UTI: 'public.png',
-        });
+  const message = caption?.trim() ? caption : buildBirthdayWishMessage(student);
+  const nativeUrl = `whatsapp://send?phone=${phone}&text=${encodeURIComponent(message)}`;
+  const webUrl = `https://wa.me/${phone}?text=${encodeURIComponent(message)}`;
+  try {
+    if (Platform.OS !== 'web') {
+      try {
+        await Linking.openURL(nativeUrl);
+        return;
+      } catch {
+        await Linking.openURL(webUrl);
         return;
       }
-    } catch (error) {
-      lastError = error;
     }
-
-    throw new Error('Could not open the Android sharing options. Please try again.', { cause: lastError });
+    await Linking.openURL(webUrl);
+  } catch {
+    Alert.alert('WhatsApp Unavailable', 'Could not open WhatsApp on this device.');
   }
-
-  if (Platform.OS === 'web') {
-    // Browsers cannot target a WhatsApp chat while attaching a local image.
-    // Use Web Share when available, then fall back to the registered chat link.
-    try {
-      if (typeof navigator !== 'undefined' && (navigator as any).share) {
-        const response = await fetch(imageUri);
-        const blob = await response.blob();
-        const file = new File(
-          [blob],
-          `Birthday_${student.name.replace(/\s+/g, '_')}.png`,
-          { type: 'image/png' },
-        );
-        if ((navigator as any).canShare?.({ files: [file] })) {
-          await (navigator as any).share({
-            files: [file],
-            text: caption,
-            title: `Happy Birthday – ${student.name}`,
-          });
-          return;
-        }
-      }
-    } catch {
-      // Continue to the WhatsApp chat-link fallback.
-    }
-
-    await Linking.openURL(`https://wa.me/${phone}?text=${encodeURIComponent(caption)}`);
-    return;
-  }
-
-  // iOS does not expose the same package-targeted Android intent. Keep its
-  // existing native image share behavior rather than falling back to text.
-  const available = await Sharing.isAvailableAsync();
-  if (!available) {
-    throw new Error('Image sharing is unavailable on this device.');
-  }
-  await Sharing.shareAsync(imageUri, {
-    mimeType: 'image/png',
-    dialogTitle: `Happy Birthday – ${student.name}`,
-    UTI: 'public.png',
-  });
 }
