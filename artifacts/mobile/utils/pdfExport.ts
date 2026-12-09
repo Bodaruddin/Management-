@@ -524,8 +524,8 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
 }
 
 /**
- * Strip remote font stylesheets and preconnect tags on native Android/iOS so the
- * offline WebView used by expo-print never stalls waiting for fonts.googleapis.com.
+ * Strip remote font stylesheets and preconnect tags ONLY when the device is
+ * genuinely offline so Android WebView never stalls waiting on unreachable CDNs.
  */
 function stripExternalNetworkLinksForNative(html: string): string {
   return html
@@ -533,13 +533,152 @@ function stripExternalNetworkLinksForNative(html: string): string {
     .replace(/<link[^>]+rel=["']preconnect["'][^>]*>/gi, '');
 }
 
+const nativeFontStyleCache = new Map<string, string>();
+
+/** Convert a fetch Response body to base64 safely across Web and React Native (Hermes). */
+async function responseToBase64(resp: Response): Promise<string | null> {
+  try {
+    if (typeof resp.arrayBuffer === 'function') {
+      const buf = await resp.arrayBuffer();
+      if (buf && buf.byteLength > 0) {
+        return arrayBufferToBase64(buf);
+      }
+    }
+  } catch {
+    // Fall through to FileReader + Blob path on Hermes builds without arrayBuffer()
+  }
+  try {
+    if (typeof resp.blob === 'function' && typeof FileReader !== 'undefined') {
+      const blob = await resp.blob();
+      return await new Promise<string | null>((resolve) => {
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const res = typeof reader.result === 'string' ? reader.result : '';
+          const comma = res.indexOf(',');
+          resolve(comma >= 0 ? res.slice(comma + 1) : null);
+        };
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(blob);
+      });
+    }
+  } catch {
+    // Ignore
+  }
+  return null;
+}
+
+/**
+ * Preserve bold Google Fonts (e.g. Poppins 400-800 & Archivo Black) in native
+ * marksheets and admit cards without risking offline hangs:
+ *  1. Reuse cached inline @font-face <style> if already fetched this session (0ms).
+ *  2. Otherwise fetch & base64-embed Google Fonts with a fast 4s timeout.
+ *  3. If the network IS reachable (CSS fetched OK) but base64 conversion isn't
+ *     available, keep the original <link> tag so Android WebView loads the exact
+ *     bold Google Fonts directly.
+ *  4. Only strip the <link> tag if fetching Google Fonts fails (device offline).
+ */
+async function prepareNativeFonts(html: string): Promise<string> {
+  const LINK_RE = /<link[^>]+href=["'](https:\/\/fonts\.googleapis\.com[^"']+)["'][^>]*>/gi;
+  const fontLinks: string[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = LINK_RE.exec(html)) !== null) {
+    fontLinks.push(match[1]);
+  }
+  if (fontLinks.length === 0) return html;
+
+  const cacheKey = fontLinks.join('|');
+  const cachedStyle = nativeFontStyleCache.get(cacheKey);
+  if (cachedStyle) {
+    const stripped = stripExternalNetworkLinksForNative(html);
+    return stripped.includes('</head>')
+      ? stripped.replace('</head>', `${cachedStyle}\n</head>`)
+      : `${cachedStyle}\n${stripped}`;
+  }
+
+  let cssReachable = false;
+  const embeddedCssBlocks: string[] = [];
+
+  for (const cssUrl of fontLinks) {
+    try {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 4000);
+      const resp = await fetch(cssUrl, {
+        signal: ctl.signal,
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+        },
+      });
+      clearTimeout(timer);
+      if (!resp.ok) continue;
+
+      cssReachable = true;
+      let css = await resp.text();
+      const fileUrls = [
+        ...new Set(
+          [...css.matchAll(/url\((https?:\/\/fonts\.gstatic\.com\/[^)]+)\)/g)].map(m => m[1]),
+        ),
+      ];
+
+      let embeddedCount = 0;
+      await Promise.all(
+        fileUrls.map(async fileUrl => {
+          try {
+            const fc = new AbortController();
+            const ft = setTimeout(() => fc.abort(), 4000);
+            const fr = await fetch(fileUrl, { signal: fc.signal });
+            clearTimeout(ft);
+            if (!fr.ok) return;
+            const b64 = await responseToBase64(fr);
+            if (!b64) return;
+            const mime = fileUrl.includes('.woff2')
+              ? 'font/woff2'
+              : fileUrl.includes('.woff')
+                ? 'font/woff'
+                : 'font/ttf';
+            css = css.split(fileUrl).join(`data:${mime};base64,${b64}`);
+            embeddedCount += 1;
+          } catch {
+            // Skip individual font weight on error
+          }
+        }),
+      );
+
+      // Only cache & replace <link> when every referenced font weight was embedded.
+      if (fileUrls.length > 0 && embeddedCount === fileUrls.length) {
+        embeddedCssBlocks.push(css);
+      }
+    } catch {
+      // Network unreachable or timed out
+    }
+  }
+
+  if (embeddedCssBlocks.length === fontLinks.length) {
+    const inlineStyle = `<style id="embedded-google-fonts">\n${embeddedCssBlocks.join('\n')}\n</style>`;
+    nativeFontStyleCache.set(cacheKey, inlineStyle);
+    const stripped = stripExternalNetworkLinksForNative(html);
+    return stripped.includes('</head>')
+      ? stripped.replace('</head>', `${inlineStyle}\n</head>`)
+      : `${inlineStyle}\n${stripped}`;
+  }
+
+  // Online but base64 embedding couldn't complete all weights: keep <link> so
+  // Android WebView renders the exact bold Archivo Black + Poppins Google Fonts.
+  if (cssReachable) {
+    return html;
+  }
+
+  // Offline: strip unreachable Google Fonts <link> so WebView finishes immediately.
+  return stripExternalNetworkLinksForNative(html);
+}
+
 async function prepareNativeSingleHtml(
   html: string,
   QRCode: QRCodeStatic,
   marginMm = 0,
 ): Promise<string> {
-  const offlineHtml = stripExternalNetworkLinksForNative(html);
-  const withQr = await preEmbedQrCodes(offlineHtml, QRCode, 1);
+  const withFonts = await prepareNativeFonts(html);
+  const withQr = await preEmbedQrCodes(withFonts, QRCode, 1);
   const withMargins = applyNativePrintMargins(withQr, marginMm);
   return compactNativeHtml(withMargins);
 }
@@ -580,7 +719,7 @@ function buildNativeCombinedHtml(preparedPages: string[], marginMm: number): str
   }
 
   const headMatch = preparedPages[0].match(/<head[^>]*>([\s\S]*?)<\/head>/i);
-  const headContent = stripExternalNetworkLinksForNative(headMatch ? headMatch[1] : '');
+  const headContent = headMatch ? headMatch[1] : '';
   const bodies = preparedPages
     .map((html, index) => {
       const bodyMatch = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
@@ -694,7 +833,8 @@ async function createNativeBulkPdf(
 
     const flushChunk = async () => {
       if (chunkPages.length === 0) return;
-      const chunkHtml = buildNativeCombinedHtml(chunkPages, marginMm);
+      const combinedChunk = buildNativeCombinedHtml(chunkPages, marginMm);
+      const chunkHtml = compactNativeHtml(await prepareNativeFonts(combinedChunk));
       const countInChunk = chunkPages.length;
       chunkPages = [];
       chunkBytes = 0;
@@ -711,9 +851,8 @@ async function createNativeBulkPdf(
 
     for (let index = 0; index < source.count; index += 1) {
       const rawHtml = await source.getPage(index);
-      const offlineHtml = stripExternalNetworkLinksForNative(rawHtml);
       const preparedPage = compactNativeHtml(
-        await preEmbedQrCodes(offlineHtml, QRCode, 1),
+        await preEmbedQrCodes(rawHtml, QRCode, 1),
       );
       const pageBytes = preparedPage.length;
 
@@ -1364,8 +1503,7 @@ export async function printMultipleHtmlsAsPdf(
 
     for (let index = 0; index < source.count; index += 1) {
       const rawHtml = await source.getPage(index);
-      const offlineHtml = stripExternalNetworkLinksForNative(rawHtml);
-      const prepared = compactNativeHtml(await preEmbedQrCodes(offlineHtml, QRCode, 1));
+      const prepared = compactNativeHtml(await preEmbedQrCodes(rawHtml, QRCode, 1));
       totalBytes += prepared.length;
       if (totalBytes > NATIVE_CHUNK_MAX_BYTES) {
         fitsSingleHtml = false;
@@ -1375,7 +1513,9 @@ export async function printMultipleHtmlsAsPdf(
     }
 
     if (fitsSingleHtml && preparedPages.length === source.count) {
-      const combinedHtml = buildNativeCombinedHtml(preparedPages, marginMm);
+      const combinedHtml = compactNativeHtml(
+        await prepareNativeFonts(buildNativeCombinedHtml(preparedPages, marginMm)),
+      );
       onProgress?.(source.count, source.count);
       try {
         await withTimeout(

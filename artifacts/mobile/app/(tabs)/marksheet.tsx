@@ -1347,7 +1347,7 @@ export default function MarksheetScreen() {
   //   • scales content to fit exactly one A4 page
   //   • renders at 3× scale (~288 dpi)
   async function printHtml(html: string, filename = 'Marksheet') {
-    await sharedPrintHtml(html, filename, 8);
+    await sharedPrintHtml(html, filename);
   }
 
   async function downloadHtml(html: string, filename: string) {
