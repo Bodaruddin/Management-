@@ -22,6 +22,7 @@ import {
 import { isBirthdayToday, daysUntilBirthday, extractMMDD } from '@/utils/dateUtils';
 import { mergeBirthdayPeople } from '@/utils/birthdayPeople';
 import { sendBirthdayCardWhatsApp, sendReminderWhatsApp } from '@/utils/reminder';
+import BirthdayWishCardModal from '@/components/BirthdayWishCardModal';
 import PremiumAlert from '@/components/PremiumAlert';
 import { ConnectionStatusPill } from '@/components/ConnectionStatusPill';
 import {
@@ -807,97 +808,10 @@ export default function TeacherDashboard() {
       </Modal>
 
       {/* ── Birthday Card Modal ── */}
-      <Modal visible={!!birthdayCard} animationType="fade" transparent>
-        <View style={bc.overlay}>
-          <View style={bc.container}>
-            {birthdayCard && (
-              <>
-                <View style={bc.card} ref={birthdayCardRef} nativeID="birthday-card-capture">
-                  <LinearGradient
-                    colors={['#0F0C29','#302B63','#24243E']}
-                    style={StyleSheet.absoluteFill}
-                    start={{x:0,y:0}} end={{x:1,y:1}}
-                  />
-                  {/* Top gold accent */}
-                  <LinearGradient colors={['transparent','#F59E0B','#FCD34D','#F59E0B','transparent']} style={bc.topAccent} start={{x:0,y:0}} end={{x:1,y:0}} />
-                  <View style={bc.orb1} /><View style={bc.orb2} /><View style={bc.orb3} />
-                  <View style={bc.sparkleRow}>
-                    {['✦','✧','✦','✧','✦','✧','✦'].map((sp, i) => (
-                      <Text key={i} style={[bc.sparkleDot, {opacity: i % 2 === 0 ? 0.7 : 0.3}]}>{sp}</Text>
-                    ))}
-                  </View>
-                  <View style={bc.emojiRow}>
-                    <Text style={bc.sideEmoji}>🎊</Text>
-                    <Text style={bc.mainEmoji}>🎂</Text>
-                    <Text style={bc.sideEmoji}>🎊</Text>
-                  </View>
-                  <Text style={bc.titleSub}>HAPPY</Text>
-                  <Text style={bc.titleMain}>BIRTHDAY</Text>
-                  <LinearGradient colors={['transparent','#F59E0B','#FCD34D','#F59E0B','transparent']} style={bc.shimmer} start={{x:0,y:0}} end={{x:1,y:0}} />
-                  <View style={bc.avatarRing}>
-                    <LinearGradient colors={['#F59E0B','#FCD34D','#F59E0B']} style={bc.avatarG} start={{x:0,y:0}} end={{x:1,y:1}}>
-                      <Text style={bc.avatarLetter}>{birthdayCard.name.charAt(0).toUpperCase()}</Text>
-                    </LinearGradient>
-                  </View>
-                  <Text style={bc.studentName}>{birthdayCard.name}</Text>
-                  <View style={bc.classBadge}>
-                    <Text style={bc.classText}>{birthdayCard.class} · Roll No. {birthdayCard.rollNumber}</Text>
-                  </View>
-                  <View style={bc.messageBox}>
-                    <Text style={bc.msg1}>🎈 Wishing you a fantastic birthday filled with joy, laughter, and endless success!</Text>
-                    <View style={bc.msgDivider} />
-                    <Text style={bc.msg2}>🏆 May this year bring great happiness and remarkable achievements.</Text>
-                  </View>
-                  <View style={bc.schoolRow}>
-                    <Text style={bc.schoolEmoji}>🏫</Text>
-                    <View style={{flex:1}}>
-                      <Text style={bc.schoolName}>{SCHOOL_INFO.name}</Text>
-                      <Text style={bc.schoolContact}>📞 {SCHOOL_INFO.contact}</Text>
-                    </View>
-                    <View style={bc.bottomStars}>
-                      {['⭐','✨','🌟'].map((em, i) => (
-                        <Text key={i} style={{fontSize: i === 2 ? 13 : 11}}>{em}</Text>
-                      ))}
-                    </View>
-                  </View>
-                                </View>
-                <View style={bc.actions}>
-                  <TouchableOpacity
-                    activeOpacity={0.85}
-                    disabled={birthdaySharing}
-                    onPress={async () => {
-                      if (birthdaySharing) return;
-                      setBirthdaySharing(true);
-                      try {
-                        console.log('[BirthdayShare] ── Starting share flow for:', birthdayCard.name);
-                        await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                        await sendBirthdayCard(birthdayCard);
-                        console.log('[BirthdayShare] ── Flow finished, closing modal');
-                        setBirthdayCard(null);
-                      } catch (err: any) {
-                        console.error('[BirthdayShare] ── Unhandled error:', err?.message ?? err, err);
-                        Alert.alert('Sharing Error', err?.message ?? 'An unexpected error occurred. Please try again.');
-                      } finally {
-                        setBirthdaySharing(false);
-                      }
-                    }}
-                    style={bc.whatsappBtn}
-                  >
-                    <LinearGradient colors={['#128C7E','#25D366']} style={bc.whatsappGrad} start={{x:0,y:0}} end={{x:1,y:0}}>
-                      <Feather name="message-circle" size={20} color="#fff" />
-                      <Text style={bc.whatsappTxt}>{birthdaySharing ? 'Preparing…' : 'Send on WhatsApp'}</Text>
-                    </LinearGradient>
-                  </TouchableOpacity>
-                  <TouchableOpacity style={bc.closeBtn} onPress={() => setBirthdayCard(null)} activeOpacity={0.75}>
-                    <Feather name="x" size={16} color="rgba(255,255,255,0.6)" />
-                    <Text style={bc.closeTxt}>Close</Text>
-                  </TouchableOpacity>
-                </View>
-              </>
-            )}
-          </View>
-        </View>
-      </Modal>
+      <BirthdayWishCardModal
+        student={birthdayCard}
+        onClose={() => setBirthdayCard(null)}
+      />
 
       {/* ── PROFILE SHEET ───────────────────────────────────────────────────── */}
       <Modal
