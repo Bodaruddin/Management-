@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback, useEffect } from "react";
+import React, { useState, useMemo, useCallback, useEffect, useRef } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   View,
@@ -18,7 +18,6 @@ import PDFSavedModal from "@/components/PDFSavedModal";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Feather } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
-import * as Print from "expo-print";
 import * as Haptics from "expo-haptics";
 import {
   useApp,
@@ -31,6 +30,7 @@ import { SCHOOL_INFO } from "@/constants/schoolInfo";
 import {
   downloadHtmlAsPdf,
   downloadMultipleHtmlsAsPdf,
+  printHtml as sharedPrintHtml,
   printMultipleHtmlsAsPdf,
 } from "@/utils/pdfExport";
 import {
@@ -674,6 +674,8 @@ export default function AdmitCardScreen() {
   const [template, setTemplate] = useState<Template>("premium");
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
+  const [loadingText, setLoadingText] = useState("Generating PDF…");
+  const actionInFlight = useRef(false);
   const [bulkSelected, setBulkSelected] = useState<Set<string>>(new Set());
   const [showExamPicker, setShowExamPicker] = useState(false);
   const [showClassPicker, setShowClassPicker] = useState(false);
@@ -779,7 +781,10 @@ export default function AdmitCardScreen() {
         Alert.alert("Select Exam", "Please select an exam first.");
         return;
       }
+      if (actionInFlight.current) return;
+      actionInFlight.current = true;
       await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      setLoadingText("Opening print dialog…");
       setLoading(true);
       try {
         const html = buildHtml(
@@ -789,11 +794,12 @@ export default function AdmitCardScreen() {
           documentBranding,
           academicSession,
         );
-        await Print.printAsync({ html });
+        await sharedPrintHtml(html, `Admit Card – ${student.name}`, 0);
       } catch (e: any) {
-        if (!e?.message?.includes("cancelled"))
+        if (!e?.message?.toLowerCase?.().includes("cancel"))
           Alert.alert("Error", e?.message ?? "Print failed");
       } finally {
+        actionInFlight.current = false;
         setLoading(false);
       }
     },
@@ -806,7 +812,10 @@ export default function AdmitCardScreen() {
         Alert.alert("Select Exam", "Please select an exam first.");
         return;
       }
+      if (actionInFlight.current) return;
+      actionInFlight.current = true;
       await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      setLoadingText("Generating admit card PDF…");
       setLoading(true);
       try {
         const html = buildHtml(
@@ -830,9 +839,10 @@ export default function AdmitCardScreen() {
           setDownloadReady({ url, filename: `Admit Card – ${student.name}.pdf` });
         }
       } catch (e: any) {
-        if (!e?.message?.includes("cancelled"))
+        if (!e?.message?.toLowerCase?.().includes("cancel"))
           Alert.alert("PDF Error", e?.message ?? "Download failed");
       } finally {
+        actionInFlight.current = false;
         setLoading(false);
       }
     },
@@ -851,7 +861,10 @@ export default function AdmitCardScreen() {
       Alert.alert("No Students", "No students found for this class.");
       return;
     }
+    if (actionInFlight.current) return;
+    actionInFlight.current = true;
     await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    setLoadingText(`Preparing ${list.length} admit card${list.length === 1 ? "" : "s"} to print…`);
     setLoading(true);
     try {
       await printMultipleHtmlsAsPdf(
@@ -867,11 +880,14 @@ export default function AdmitCardScreen() {
             ),
         },
         `Admit Cards – Class ${selectedClass}`,
+        0,
+        (done, total) => setLoadingText(`Preparing print (${done}/${total})…`),
       );
     } catch (e: any) {
-      if (!e?.message?.includes("cancelled"))
+      if (!e?.message?.toLowerCase?.().includes("cancel"))
         Alert.alert("Error", e?.message ?? "Print failed");
     } finally {
+      actionInFlight.current = false;
       setLoading(false);
     }
   }, [
@@ -879,6 +895,7 @@ export default function AdmitCardScreen() {
     template,
     bulkList,
     bulkSelected,
+    selectedClass,
     documentBranding,
     academicSession,
   ]);
@@ -895,7 +912,10 @@ export default function AdmitCardScreen() {
       Alert.alert("No Students", "No students found for this class.");
       return;
     }
+    if (actionInFlight.current) return;
+    actionInFlight.current = true;
     await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    setLoadingText(`Generating ${list.length} admit card${list.length === 1 ? "" : "s"}…`);
     setLoading(true);
     try {
       const url = await downloadMultipleHtmlsAsPdf(
@@ -916,6 +936,8 @@ export default function AdmitCardScreen() {
         Platform.OS !== "web"
           ? (fn, uri) => setPdfSaved({ filename: fn, fileUri: uri })
           : undefined,
+        0,
+        (done, total) => setLoadingText(`Generating admit cards (${done}/${total})…`),
       );
       if (url && Platform.OS === "web") {
         setDownloadReady({
@@ -924,9 +946,10 @@ export default function AdmitCardScreen() {
         });
       }
     } catch (e: any) {
-      if (!e?.message?.includes("cancelled"))
+      if (!e?.message?.toLowerCase?.().includes("cancel"))
         Alert.alert("PDF Error", e?.message ?? "Download failed");
     } finally {
+      actionInFlight.current = false;
       setLoading(false);
     }
   }, [
@@ -1243,7 +1266,7 @@ export default function AdmitCardScreen() {
                 style={pm.printBtn}
                 onPress={() => {
                   setPreviewVisible(false);
-                  setTimeout(() => printStudent(previewStudent), 200);
+                  setTimeout(() => printStudent(previewStudent), 280);
                 }}
                 activeOpacity={0.85}
               >
@@ -1256,7 +1279,7 @@ export default function AdmitCardScreen() {
                 style={pm.dlBtn}
                 onPress={() => {
                   setPreviewVisible(false);
-                  setTimeout(() => downloadStudent(previewStudent), 200);
+                  setTimeout(() => downloadStudent(previewStudent), 280);
                 }}
                 activeOpacity={0.85}
               >
@@ -1622,7 +1645,7 @@ export default function AdmitCardScreen() {
         <View style={st.loadingOverlay}>
           <View style={st.loadingBox}>
             <ActivityIndicator size="large" color="#2563EB" />
-            <Text style={st.loadingTxt}>Generating PDF…</Text>
+            <Text style={st.loadingTxt}>{loadingText}</Text>
           </View>
         </View>
       )}
