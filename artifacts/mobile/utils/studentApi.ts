@@ -4,6 +4,12 @@ const STUDENT_CACHE_PREFIX = '@student_portal_cache:';
 const AUTH_USER_KEY = '@school_auth_user';
 const REQUEST_TIMEOUT_MS = 10_000;
 
+let activeStudentCacheId: string | null = null;
+
+export function setActiveStudentCacheId(studentId: string | null): void {
+  activeStudentCacheId = studentId ? String(studentId) : null;
+}
+
 export interface StudentApiResult<T = any> {
   ok: boolean;
   status: number;
@@ -26,6 +32,7 @@ export const ACCESS_UNAVAILABLE_TEXT =
 
 async function resolveCurrentStudentId(explicitId?: string): Promise<string | null> {
   if (explicitId) return String(explicitId);
+  if (activeStudentCacheId) return activeStudentCacheId;
   try {
     const raw = await AsyncStorage.getItem(AUTH_USER_KEY);
     if (!raw) return null;
@@ -81,6 +88,48 @@ async function removeStudentCache(path: string, studentId?: string): Promise<voi
   } catch {
     // ignore
   }
+}
+
+export async function clearStudentCacheForId(studentId: string): Promise<void> {
+  if (!studentId) return;
+  try {
+    const prefix = `${STUDENT_CACHE_PREFIX}${studentId}:`;
+    const keys = await AsyncStorage.getAllKeys();
+    const toRemove = keys.filter((k) => k.startsWith(prefix));
+    if (toRemove.length > 0) {
+      await AsyncStorage.multiRemove(toRemove);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export async function patchStudentAvatarInCache(
+  studentId: string,
+  avatarId: string | null,
+): Promise<void> {
+  if (!studentId) return;
+  const paths = ['/student/profile', '/student/dashboard'];
+  await Promise.all(
+    paths.map(async (path) => {
+      try {
+        const key = buildCacheKey(studentId, path);
+        const raw = await AsyncStorage.getItem(key);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (!parsed?.data || typeof parsed.data !== 'object') return;
+        if (parsed.data.student && typeof parsed.data.student === 'object') {
+          parsed.data.student = { ...parsed.data.student, avatarId };
+        }
+        if (parsed.data.profile && typeof parsed.data.profile === 'object') {
+          parsed.data.profile = { ...parsed.data.profile, avatarId };
+        }
+        await AsyncStorage.setItem(key, JSON.stringify(parsed));
+      } catch {
+        // ignore best-effort cache patch
+      }
+    }),
+  );
 }
 
 export async function clearAllStudentCaches(): Promise<void> {

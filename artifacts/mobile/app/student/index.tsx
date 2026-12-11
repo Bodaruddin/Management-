@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -17,6 +17,8 @@ import * as Haptics from 'expo-haptics';
 import { useAuth } from '@/context/AuthContext';
 import StudentBottomNav from '@/components/StudentBottomNav';
 import StudentOfflineBanner from '@/components/StudentOfflineBanner';
+import { StudentAvatar } from '@/components/StudentAvatar';
+import { StudentAccountSwitcherModal } from '@/components/StudentAccountSwitcherModal';
 import { formatClassLabel, readStudentCache, studentApiFetch } from '@/utils/studentApi';
 
 interface FeatureTile {
@@ -54,46 +56,70 @@ function performanceLabel(pct: number | null): string {
 
 export default function StudentDashboardScreen() {
   const insets = useSafeAreaInsets();
-  const { user, authenticatedFetch } = useAuth();
+  const { user, authenticatedFetch, savedStudentAccounts, syncActiveStudentMeta } = useAuth();
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [dashboard, setDashboard] = useState<any>(null);
   const [offlineMeta, setOfflineMeta] = useState<{ offline: boolean; cachedAt?: string | null }>({ offline: false });
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const activeIdRef = useRef<string | undefined>(user?.id);
+  activeIdRef.current = user?.id;
 
   const loadDashboard = useCallback(async (isRefresh = false) => {
+    const requestStudentId = user?.id;
+    if (!requestStudentId) return;
+    let hasCachedData = false;
+
     if (isRefresh) {
       setRefreshing(true);
     } else {
-      const cached = await readStudentCache('/student/dashboard', user?.id);
+      const cached = await readStudentCache('/student/dashboard', requestStudentId);
+      if (activeIdRef.current !== requestStudentId) return;
       if (cached?.data) {
+        hasCachedData = true;
         setDashboard(cached.data);
         setLoading(false);
       } else {
+        setDashboard(null);
         setLoading(true);
       }
     }
     setErrorMsg(null);
-    const res = await studentApiFetch(authenticatedFetch, '/student/dashboard', undefined, { studentId: user?.id });
+    const res = await studentApiFetch(authenticatedFetch, '/student/dashboard', undefined, { studentId: requestStudentId });
+    if (activeIdRef.current !== requestStudentId) return;
+
     if (res.ok && res.data) {
       setDashboard(res.data);
       setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
+      if (!res.fromCache && res.data?.student) {
+        const s = res.data.student;
+        void syncActiveStudentMeta({
+          name: s.name || undefined,
+          studentClass: s.class ?? undefined,
+          studentSection: s.section ?? undefined,
+          rollNumber: s.rollNumber ?? undefined,
+          photo: s.photo ?? null,
+          avatarId: s.avatarId ?? null,
+        });
+      }
     } else {
       setOfflineMeta({ offline: true, cachedAt: null });
-      if (!dashboard) {
+      if (!hasCachedData && !isRefresh) {
         setErrorMsg(res.message || 'Unable to load dashboard right now.');
       }
     }
     setLoading(false);
     setRefreshing(false);
-  }, [authenticatedFetch, user?.id]);
+  }, [authenticatedFetch, user?.id, syncActiveStudentMeta]);
 
   useEffect(() => {
     if (user?.role === 'student') {
+      setDashboard(null);
       void loadDashboard();
     }
-  }, [user?.role, loadDashboard]);
+  }, [user?.role, user?.id, loadDashboard]);
 
   const student = dashboard?.student ?? {
     name: user?.name ?? 'Student',
@@ -101,20 +127,15 @@ export default function StudentDashboardScreen() {
     section: user?.studentSection ?? '',
     rollNumber: user?.rollNumber ?? '',
     photo: user?.photo ?? null,
+    avatarId: user?.avatarId ?? null,
     studentLoginId: user?.studentLoginId ?? user?.username ?? '',
   };
+  const activeAvatarId = user?.avatarId !== undefined ? user.avatarId : (student.avatarId ?? null);
   const perms = dashboard?.permissions ?? {};
   const summary = dashboard?.summary ?? {};
   const upcomingExams: any[] = Array.isArray(dashboard?.upcomingExams) ? dashboard.upcomingExams : [];
   const academicSession = String(dashboard?.academicSession ?? '2026-27').replace('-', '–');
   const classLabel = formatClassLabel(student.class, student.section);
-
-  const initials =
-    String(student.name || 'S')
-      .split(/\s+/)
-      .slice(0, 2)
-      .map((p: string) => p[0]?.toUpperCase() || '')
-      .join('') || 'S';
 
   const attendancePct = typeof summary.attendancePercentage === 'number' ? summary.attendancePercentage : null;
   const totalClasses = typeof summary.totalClasses === 'number' ? summary.totalClasses : null;
@@ -207,23 +228,35 @@ export default function StudentDashboardScreen() {
             <View style={styles.studentRow}>
               <TouchableOpacity style={styles.avatarOuter} onPress={() => openRoute('/student/profile')} activeOpacity={0.85}>
                 <View style={styles.avatarRing}>
-                  {student.photo ? (
-                    <Image source={{ uri: student.photo }} style={styles.avatarImg} />
-                  ) : (
-                    <LinearGradient colors={['#60A5FA', '#4F46E5']} style={styles.avatarFallback}>
-                      <Text style={styles.avatarInitials}>{initials}</Text>
-                    </LinearGradient>
-                  )}
+                  <StudentAvatar
+                    avatarId={activeAvatarId}
+                    photo={student.photo}
+                    name={student.name}
+                    size={68}
+                  />
                 </View>
                 <View style={[styles.statusDot, { backgroundColor: offlineMeta.offline ? '#F59E0B' : '#22C55E' }]} />
               </TouchableOpacity>
 
               <View style={{ flex: 1 }}>
                 <View style={styles.nameAndSession}>
-                  <View style={{ flex: 1 }}>
+                  <TouchableOpacity
+                    style={{ flex: 1 }}
+                    onPress={() => setSwitcherOpen(true)}
+                    activeOpacity={0.82}
+                    accessibilityLabel="Switch or add student account"
+                  >
                     <Text style={styles.helloLabel}>Hello,</Text>
-                    <Text style={styles.studentName} numberOfLines={1}>{student.name} 👋</Text>
-                  </View>
+                    <View style={styles.studentNameRow}>
+                      <Text style={styles.studentName} numberOfLines={1}>{student.name} 👋</Text>
+                      <View style={styles.switchChevronPill}>
+                        <Feather name="chevron-down" size={13} color="#FFFFFF" />
+                        {savedStudentAccounts.length > 1 && (
+                          <Text style={styles.switchCountText}>{savedStudentAccounts.length}</Text>
+                        )}
+                      </View>
+                    </View>
+                  </TouchableOpacity>
                   <View style={styles.sessionPill}>
                     <Feather name="calendar" size={14} color="#FFFFFF" />
                     <View>
@@ -396,6 +429,12 @@ export default function StudentDashboardScreen() {
         </View>
       </ScrollView>
 
+      <StudentAccountSwitcherModal
+        visible={switcherOpen}
+        onClose={() => setSwitcherOpen(false)}
+        onLoggedOutAll={() => router.replace('/login')}
+      />
+
       <StudentBottomNav active="home" />
     </View>
   );
@@ -428,7 +467,20 @@ const styles = StyleSheet.create({
   avatarInitials: { fontSize: 24, fontWeight: '900', color: '#FFFFFF' },
   nameAndSession: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   helloLabel: { fontSize: 13, color: 'rgba(255,255,255,0.88)', fontWeight: '500' },
-  studentName: { fontSize: 20, fontWeight: '900', color: '#FFFFFF', marginTop: 1 },
+  studentNameRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 1 },
+  studentName: { fontSize: 20, fontWeight: '900', color: '#FFFFFF', flexShrink: 1 },
+  switchChevronPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    backgroundColor: 'rgba(255,255,255,0.22)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.34)',
+    borderRadius: 999,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  switchCountText: { color: '#FFFFFF', fontSize: 10.5, fontWeight: '900' },
   sessionPill: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: 'rgba(99, 102, 241, 0.45)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.28)', borderRadius: 14, paddingHorizontal: 9, paddingVertical: 6 },
   sessionTop: { fontSize: 9, color: '#E0E7FF', fontWeight: '700' },
   sessionYear: { fontSize: 12.5, fontWeight: '900', color: '#FFFFFF' },

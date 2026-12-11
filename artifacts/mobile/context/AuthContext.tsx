@@ -4,7 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getApiBase } from '@/constants/api';
 import { setAuthTokenGetter } from '@workspace/api-client-react';
 import { loadCachedAppState } from '@/utils/offlineSync';
-import { clearAllStudentCaches } from '@/utils/studentApi';
+import { clearAllStudentCaches, clearStudentCacheForId, patchStudentAvatarInCache, setActiveStudentCacheId } from '@/utils/studentApi';
 
 export interface AuthUser {
   id: string;
@@ -16,6 +16,7 @@ export interface AuthUser {
   studentSection?: string;
   rollNumber?: string;
   photo?: string | null;
+  avatarId?: string | null;
   linkedTeacherId?: string | null;
   isAdminTeacher?: boolean;
   adminId?: string;
@@ -47,6 +48,20 @@ interface AuthContextType {
   forceLogoutTeacher: (teacherId: string) => Promise<{ success: boolean; error?: string; revokedSessions?: number }>;
   switchToTeacher: (options?: SwitchToTeacherOptions) => Promise<{ success: boolean; error?: string }>;
   switchToAdmin: () => Promise<{ success: boolean; error?: string }>;
+  savedStudentAccounts: SavedStudentAccount[];
+  addStudentAccount: (studentId: string, password: string) => Promise<{ success: boolean; error?: string; user?: AuthUser }>;
+  switchStudentAccount: (studentId: string) => Promise<{ success: boolean; error?: string }>;
+  removeStudentAccount: (studentId: string) => Promise<{ success: boolean; switchedTo?: AuthUser | null; loggedOutAll?: boolean }>;
+  updateStudentAvatar: (avatarId: string | null) => Promise<{ success: boolean; synced: boolean; error?: string }>;
+  syncActiveStudentMeta: (patch: Partial<Pick<AuthUser, 'name' | 'studentClass' | 'studentSection' | 'rollNumber' | 'photo' | 'avatarId'>>) => Promise<void>;
+  logoutAllStudentAccounts: () => Promise<void>;
+}
+
+export interface SavedStudentAccount {
+  user: AuthUser;
+  sessionToken: string;
+  addedAt: string;
+  lastUsedAt: string;
 }
 
 export interface SwitchToTeacherFallback {
@@ -75,6 +90,7 @@ const AUTH_KEY = '@school_auth_user';
 const ADMIN_SESSION_KEY = '@school_admin_session';
 const LINKED_TEACHER_CACHE_KEY = '@school_linked_teacher_cache';
 export const AUTH_TOKEN_KEY = '@school_auth_session_token';
+const SAVED_STUDENT_ACCOUNTS_KEY = '@school_saved_student_accounts_v1';
 const SESSION_CHECK_INTERVAL_MS = 20_000;
 const SWITCH_REQUEST_TIMEOUT_MS = 4_500;
 const UPGRADE_REQUEST_TIMEOUT_MS = 6_000;
@@ -283,6 +299,7 @@ async function loginStudent(
       studentSection: String(s.section ?? 'A'),
       rollNumber: String(s.rollNumber ?? ''),
       photo: typeof s.photo === 'string' ? s.photo : null,
+      avatarId: typeof s.avatarId === 'string' ? s.avatarId : null,
     };
     return { success: true, user: u, sessionToken: data.sessionToken };
   } catch {
@@ -290,9 +307,77 @@ async function loginStudent(
   }
 }
 
+
+function parseSavedStudentAccounts(raw: string | null): SavedStudentAccount[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const valid: SavedStudentAccount[] = [];
+    for (const item of parsed) {
+      if (
+        item &&
+        typeof item === 'object' &&
+        item.user &&
+        typeof item.user.id === 'string' &&
+        item.user.role === 'student' &&
+        typeof item.sessionToken === 'string' &&
+        item.sessionToken.length > 0 &&
+        !seen.has(item.user.id)
+      ) {
+        seen.add(item.user.id);
+        valid.push({
+          user: item.user as AuthUser,
+          sessionToken: item.sessionToken,
+          addedAt: typeof item.addedAt === 'string' ? item.addedAt : new Date().toISOString(),
+          lastUsedAt: typeof item.lastUsedAt === 'string' ? item.lastUsedAt : new Date().toISOString(),
+        });
+      }
+    }
+    return valid;
+  } catch {
+    return [];
+  }
+}
+
+function upsertStudentAccountList(
+  list: SavedStudentAccount[],
+  nextUser: AuthUser,
+  token: string,
+): SavedStudentAccount[] {
+  const now = new Date().toISOString();
+  const idx = list.findIndex((item) => item.user.id === nextUser.id);
+  if (idx >= 0) {
+    const existing = list[idx];
+    const updated = [...list];
+    updated[idx] = {
+      user: {
+        ...existing.user,
+        ...nextUser,
+        avatarId: nextUser.avatarId !== undefined ? nextUser.avatarId : existing.user.avatarId ?? null,
+      },
+      sessionToken: token,
+      addedAt: existing.addedAt,
+      lastUsedAt: now,
+    };
+    return updated;
+  }
+  return [
+    ...list,
+    {
+      user: nextUser,
+      sessionToken: token,
+      addedAt: now,
+      lastUsedAt: now,
+    },
+  ];
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [savedStudentAccounts, setSavedStudentAccounts] = useState<SavedStudentAccount[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
   const authenticatedFetch = useCallback(async (path: string, init: RequestInit = {}) => {
@@ -311,8 +396,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => setAuthTokenGetter(null);
   }, [sessionToken]);
 
-  const clearLocalSession = useCallback(async () => {
-    await AsyncStorage.multiRemove([AUTH_KEY, ADMIN_SESSION_KEY, AUTH_TOKEN_KEY, LINKED_TEACHER_CACHE_KEY]);
+  const clearLocalSession = useCallback(async (clearSavedStudents = true) => {
+    const keysToRemove = [AUTH_KEY, ADMIN_SESSION_KEY, AUTH_TOKEN_KEY, LINKED_TEACHER_CACHE_KEY];
+    if (clearSavedStudents) {
+      keysToRemove.push(SAVED_STUDENT_ACCOUNTS_KEY);
+    }
+    await AsyncStorage.multiRemove(keysToRemove);
+    setActiveStudentCacheId(null);
+    if (clearSavedStudents) {
+      void clearAllStudentCaches();
+      setSavedStudentAccounts([]);
+    }
     setUser(null);
     setSessionToken(null);
   }, []);
@@ -321,19 +415,46 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let cancelled = false;
     const restoreSession = async () => {
       try {
-        const values = await AsyncStorage.multiGet([AUTH_KEY, AUTH_TOKEN_KEY]);
+        const values = await AsyncStorage.multiGet([
+          AUTH_KEY,
+          AUTH_TOKEN_KEY,
+          SAVED_STUDENT_ACCOUNTS_KEY,
+        ]);
         if (cancelled) return;
         const savedUser = values[0]?.[1];
         const savedToken = values[1]?.[1];
+        let accounts = parseSavedStudentAccounts(values[2]?.[1] ?? null);
         if (!savedUser || !savedToken) {
           await AsyncStorage.multiRemove([AUTH_KEY, ADMIN_SESSION_KEY, AUTH_TOKEN_KEY]);
+          setSavedStudentAccounts(accounts);
           return;
         }
         try {
-          setUser(JSON.parse(savedUser) as AuthUser);
-          setSessionToken(savedToken);
+          const parsedUser = JSON.parse(savedUser) as AuthUser;
+          if (parsedUser.role === 'student') {
+            setActiveStudentCacheId(parsedUser.id);
+            const existing = accounts.find((a) => a.user.id === parsedUser.id);
+            const mergedUser: AuthUser = existing
+              ? {
+                  ...existing.user,
+                  ...parsedUser,
+                  avatarId: parsedUser.avatarId ?? existing.user.avatarId ?? null,
+                }
+              : parsedUser;
+            accounts = upsertStudentAccountList(accounts, mergedUser, savedToken);
+            void AsyncStorage.setItem(SAVED_STUDENT_ACCOUNTS_KEY, JSON.stringify(accounts));
+            setSavedStudentAccounts(accounts);
+            setUser(mergedUser);
+            setSessionToken(savedToken);
+          } else {
+            setActiveStudentCacheId(null);
+            setSavedStudentAccounts(accounts);
+            setUser(parsedUser);
+            setSessionToken(savedToken);
+          }
         } catch {
           await AsyncStorage.multiRemove([AUTH_KEY, ADMIN_SESSION_KEY, AUTH_TOKEN_KEY]);
+          setSavedStudentAccounts(accounts);
         }
       } finally {
         if (!cancelled) setIsLoading(false);
@@ -413,7 +534,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           headers: { Authorization: `Bearer ${sessionToken}` },
         });
         if (mounted && response.status === 401) {
-          await clearLocalSession();
+          if (user.role === 'student') {
+            const rawSaved = await AsyncStorage.getItem(SAVED_STUDENT_ACCOUNTS_KEY);
+            const remaining = parseSavedStudentAccounts(rawSaved).filter(
+              (acc) => acc.user.id !== user.id && acc.sessionToken !== sessionToken,
+            );
+            await clearStudentCacheForId(user.id);
+            if (remaining.length > 0) {
+              const fallback = [...remaining].sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt))[0];
+              setActiveStudentCacheId(fallback.user.id);
+              await AsyncStorage.multiSet([
+                [AUTH_KEY, JSON.stringify(fallback.user)],
+                [AUTH_TOKEN_KEY, fallback.sessionToken],
+                [SAVED_STUDENT_ACCOUNTS_KEY, JSON.stringify(remaining)],
+              ]);
+              if (mounted) {
+                setSavedStudentAccounts(remaining);
+                setSessionToken(fallback.sessionToken);
+                setUser(fallback.user);
+              }
+            } else {
+              await clearLocalSession(true);
+            }
+          } else {
+            await clearLocalSession(false);
+          }
         }
       } catch {
         // Keep the cached session during a network outage. Retry on the next
@@ -436,6 +581,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [user?.id, user?.role, sessionToken, clearLocalSession]);
 
   const persistLogin = async (nextUser: AuthUser, token: string) => {
+    if (nextUser.role === 'student') {
+      const rawSaved = await AsyncStorage.getItem(SAVED_STUDENT_ACCOUNTS_KEY);
+      const existingList = parseSavedStudentAccounts(rawSaved);
+      const nextList = upsertStudentAccountList(existingList, nextUser, token);
+      const savedEntry = nextList.find((item) => item.user.id === nextUser.id);
+      const finalUser = savedEntry?.user ?? nextUser;
+      setActiveStudentCacheId(finalUser.id);
+      await AsyncStorage.multiSet([
+        [AUTH_KEY, JSON.stringify(finalUser)],
+        [AUTH_TOKEN_KEY, token],
+        [SAVED_STUDENT_ACCOUNTS_KEY, JSON.stringify(nextList)],
+      ]);
+      setSavedStudentAccounts(nextList);
+      setSessionToken(token);
+      setUser(finalUser);
+      return;
+    }
+    setActiveStudentCacheId(null);
     await AsyncStorage.multiSet([
       [AUTH_KEY, JSON.stringify(nextUser)],
       [AUTH_TOKEN_KEY, token],
@@ -506,6 +669,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const logout = async () => {
     const tokens = new Set<string>();
     if (sessionToken) tokens.add(sessionToken);
+    if (user?.role === 'student') {
+      for (const acc of savedStudentAccounts) {
+        if (acc.sessionToken) tokens.add(acc.sessionToken);
+      }
+    }
     try {
       const storedAdminSession = await AsyncStorage.getItem(ADMIN_SESSION_KEY);
       if (storedAdminSession) {
@@ -525,7 +693,196 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // Local sign-out must still complete if the server is offline.
       }
     }));
-    await clearLocalSession();
+    await clearLocalSession(user?.role === 'student');
+  };
+
+  const logoutAllStudentAccounts = async () => {
+    const tokens = new Set<string>();
+    if (sessionToken && user?.role === 'student') tokens.add(sessionToken);
+    for (const acc of savedStudentAccounts) {
+      if (acc.sessionToken) tokens.add(acc.sessionToken);
+    }
+    await Promise.all([...tokens].map(async (token) => {
+      try {
+        await fetch(`${getApiBase()}/api/auth/logout`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      } catch {
+        // Best-effort server revoke when offline.
+      }
+    }));
+    await clearLocalSession(true);
+  };
+
+  const addStudentAccount = async (
+    studentId: string,
+    password: string,
+  ): Promise<{ success: boolean; error?: string; user?: AuthUser }> => {
+    const trimmed = studentId.trim();
+    if (!trimmed || !password) {
+      return { success: false, error: 'Please enter Student ID and password.' };
+    }
+    const result = await loginStudent(trimmed, password);
+    if (!result.success || !result.user || !result.sessionToken) {
+      return { success: false, error: result.error ?? 'Invalid Student ID or password.' };
+    }
+    await persistLogin(result.user, result.sessionToken);
+    return { success: true, user: result.user };
+  };
+
+  const switchStudentAccount = async (
+    studentId: string,
+  ): Promise<{ success: boolean; error?: string }> => {
+    const rawSaved = await AsyncStorage.getItem(SAVED_STUDENT_ACCOUNTS_KEY);
+    const list = parseSavedStudentAccounts(rawSaved);
+    const currentList = list.length > 0 ? list : savedStudentAccounts;
+    const target = currentList.find((acc) => acc.user.id === studentId);
+    if (!target || !target.sessionToken) {
+      return { success: false, error: 'Saved student account not found. Please add the account again.' };
+    }
+    if (user?.role === 'student' && user.id === target.user.id && sessionToken === target.sessionToken) {
+      return { success: true };
+    }
+    const now = new Date().toISOString();
+    const updatedList = currentList.map((acc) =>
+      acc.user.id === target.user.id ? { ...acc, lastUsedAt: now } : acc,
+    );
+    setActiveStudentCacheId(target.user.id);
+    await AsyncStorage.multiSet([
+      [AUTH_KEY, JSON.stringify(target.user)],
+      [AUTH_TOKEN_KEY, target.sessionToken],
+      [SAVED_STUDENT_ACCOUNTS_KEY, JSON.stringify(updatedList)],
+    ]);
+    setSavedStudentAccounts(updatedList);
+    setSessionToken(target.sessionToken);
+    setUser(target.user);
+    return { success: true };
+  };
+
+  const removeStudentAccount = async (
+    studentId: string,
+  ): Promise<{ success: boolean; switchedTo?: AuthUser | null; loggedOutAll?: boolean }> => {
+    const rawSaved = await AsyncStorage.getItem(SAVED_STUDENT_ACCOUNTS_KEY);
+    const currentList = parseSavedStudentAccounts(rawSaved);
+    const list = currentList.length > 0 ? currentList : savedStudentAccounts;
+    const target = list.find((acc) => acc.user.id === studentId);
+    const remaining = list.filter((acc) => acc.user.id !== studentId);
+
+    const tokenToRevoke = target?.sessionToken || (user?.id === studentId ? sessionToken : null);
+    if (tokenToRevoke) {
+      void fetch(`${getApiBase()}/api/auth/logout`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokenToRevoke}` },
+      }).catch(() => undefined);
+    }
+    await clearStudentCacheForId(studentId);
+
+    if (user?.role === 'student' && user.id === studentId) {
+      if (remaining.length > 0) {
+        const nextAcc = [...remaining].sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt))[0];
+        setActiveStudentCacheId(nextAcc.user.id);
+        await AsyncStorage.multiSet([
+          [AUTH_KEY, JSON.stringify(nextAcc.user)],
+          [AUTH_TOKEN_KEY, nextAcc.sessionToken],
+          [SAVED_STUDENT_ACCOUNTS_KEY, JSON.stringify(remaining)],
+        ]);
+        setSavedStudentAccounts(remaining);
+        setSessionToken(nextAcc.sessionToken);
+        setUser(nextAcc.user);
+        return { success: true, switchedTo: nextAcc.user, loggedOutAll: false };
+      }
+      await clearLocalSession(true);
+      return { success: true, switchedTo: null, loggedOutAll: true };
+    }
+
+    await AsyncStorage.setItem(SAVED_STUDENT_ACCOUNTS_KEY, JSON.stringify(remaining));
+    setSavedStudentAccounts(remaining);
+    return { success: true, switchedTo: null, loggedOutAll: false };
+  };
+
+  const syncActiveStudentMeta = useCallback(async (
+    patch: Partial<Pick<AuthUser, 'name' | 'studentClass' | 'studentSection' | 'rollNumber' | 'photo' | 'avatarId'>>,
+  ) => {
+    if (!user || user.role !== 'student') return;
+    const nextUser: AuthUser = {
+      ...user,
+      ...(patch.name !== undefined && patch.name ? { name: patch.name } : {}),
+      ...(patch.studentClass !== undefined ? { studentClass: patch.studentClass } : {}),
+      ...(patch.studentSection !== undefined ? { studentSection: patch.studentSection } : {}),
+      ...(patch.rollNumber !== undefined ? { rollNumber: patch.rollNumber } : {}),
+      ...(patch.photo !== undefined ? { photo: patch.photo } : {}),
+      ...(patch.avatarId !== undefined ? { avatarId: patch.avatarId } : {}),
+    };
+    const changed =
+      nextUser.name !== user.name ||
+      nextUser.studentClass !== user.studentClass ||
+      nextUser.studentSection !== user.studentSection ||
+      nextUser.rollNumber !== user.rollNumber ||
+      nextUser.photo !== user.photo ||
+      nextUser.avatarId !== user.avatarId;
+    if (!changed) return;
+
+    const rawSaved = await AsyncStorage.getItem(SAVED_STUDENT_ACCOUNTS_KEY);
+    const currentList = parseSavedStudentAccounts(rawSaved);
+    const updatedList = (currentList.length > 0 ? currentList : savedStudentAccounts).map((acc) =>
+      acc.user.id === nextUser.id ? { ...acc, user: nextUser } : acc,
+    );
+    await AsyncStorage.multiSet([
+      [AUTH_KEY, JSON.stringify(nextUser)],
+      [SAVED_STUDENT_ACCOUNTS_KEY, JSON.stringify(updatedList)],
+    ]);
+    setSavedStudentAccounts(updatedList);
+    setUser(nextUser);
+  }, [user, savedStudentAccounts]);
+
+  const updateStudentAvatar = async (
+    avatarId: string | null,
+  ): Promise<{ success: boolean; synced: boolean; error?: string }> => {
+    if (!user || user.role !== 'student' || !sessionToken) {
+      return { success: false, synced: false, error: 'Please sign in as a student first.' };
+    }
+    const nextUser: AuthUser = { ...user, avatarId };
+    const rawSaved = await AsyncStorage.getItem(SAVED_STUDENT_ACCOUNTS_KEY);
+    const currentList = parseSavedStudentAccounts(rawSaved);
+    const baseList = currentList.length > 0 ? currentList : savedStudentAccounts;
+    const updatedList = upsertStudentAccountList(baseList, nextUser, sessionToken);
+
+    await AsyncStorage.multiSet([
+      [AUTH_KEY, JSON.stringify(nextUser)],
+      [SAVED_STUDENT_ACCOUNTS_KEY, JSON.stringify(updatedList)],
+    ]);
+    await patchStudentAvatarInCache(user.id, avatarId);
+    setSavedStudentAccounts(updatedList);
+    setUser(nextUser);
+
+    try {
+      const res = await fetchWithTimeout(
+        `${getApiBase()}/api/student/profile/avatar`,
+        {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${sessionToken}`,
+          },
+          body: JSON.stringify({ avatarId }),
+        },
+        6_000,
+      );
+      if (!res.ok) {
+        if (res.status === 400 || res.status === 401 || res.status === 403) {
+          return {
+            success: false,
+            synced: false,
+            error: (await readApiError(res)) ?? 'Could not save avatar.',
+          };
+        }
+        return { success: true, synced: false };
+      }
+      return { success: true, synced: true };
+    } catch {
+      return { success: true, synced: false };
+    }
   };
 
   const forceLogoutTeacher = async (teacherId: string) => {
@@ -754,6 +1111,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     <AuthContext.Provider value={{
       user, isLoading, authenticatedFetch, login, logout, changeStudentPassword, changeAdminCredentials, forceLogoutTeacher,
       listAdminUsers, createAdminUser, updateAdminUser, switchToTeacher, switchToAdmin,
+      savedStudentAccounts, addStudentAccount, switchStudentAccount, removeStudentAccount,
+      updateStudentAvatar, syncActiveStudentMeta, logoutAllStudentAccounts,
     }}>
       {children}
     </AuthContext.Provider>

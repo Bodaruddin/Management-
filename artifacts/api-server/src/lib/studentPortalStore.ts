@@ -16,6 +16,7 @@ const KEYS = {
   NOTICES: "student_school_notices",
   HOLIDAYS: "student_school_holidays",
   DOCUMENT_BRANDING: "document_branding",
+  AVATARS: "student_portal_avatars",
 } as const;
 
 export const ACCESS_DISABLED_MESSAGE =
@@ -259,6 +260,61 @@ export function safeCredential(rec: StudentCredentialRecord) {
     updatedAt: rec.updatedAt,
     updatedBy: rec.updatedBy,
   };
+}
+
+
+// ─── Student Avatar Store (strict allowlist) ──────────────────────────────────
+export const VALID_STUDENT_AVATAR_IDS = [
+  "boy_scholar",
+  "girl_scholar",
+  "boy_glasses",
+  "girl_glasses",
+  "boy_cap",
+  "girl_hijab",
+  "boy_topi",
+  "girl_artist",
+  "boy_science",
+  "girl_star",
+  "owl_wisdom",
+  "rocket_dreamer",
+] as const;
+
+export type StudentAvatarId = (typeof VALID_STUDENT_AVATAR_IDS)[number];
+
+export function isValidStudentAvatarId(value: unknown): value is StudentAvatarId {
+  return typeof value === "string" && (VALID_STUDENT_AVATAR_IDS as readonly string[]).includes(value);
+}
+
+export async function getStudentAvatarMap(): Promise<Record<string, StudentAvatarId>> {
+  const raw = await readSetting<unknown>(KEYS.AVATARS, {});
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const result: Record<string, StudentAvatarId> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (isValidStudentAvatarId(v)) {
+      result[String(k)] = v;
+    }
+  }
+  return result;
+}
+
+export async function getStudentAvatarId(studentId: string): Promise<StudentAvatarId | null> {
+  const map = await getStudentAvatarMap();
+  return map[String(studentId)] ?? null;
+}
+
+export async function setStudentAvatarId(
+  studentId: string,
+  avatarId: StudentAvatarId | null,
+): Promise<StudentAvatarId | null> {
+  const map = await getStudentAvatarMap();
+  const key = String(studentId);
+  if (avatarId === null) {
+    delete map[key];
+  } else {
+    map[key] = avatarId;
+  }
+  await writeSetting(KEYS.AVATARS, map);
+  return avatarId;
 }
 
 // ─── Permissions Store ────────────────────────────────────────────────────────
