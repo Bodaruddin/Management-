@@ -12,7 +12,6 @@
     },
     "android": {
       "package": "com.schoolmanagement.app",
-      "googleServicesFile": "./google-services.json",
       "softwareKeyboardLayoutMode": "resize",
       "permissions": [
         "ACCESS_COARSE_LOCATION",
