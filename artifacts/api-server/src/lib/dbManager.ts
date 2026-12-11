@@ -428,11 +428,6 @@ export function getAdapter(): DataAdapter {
   return _activeAdapter;
 }
 
-/** @deprecated Use getAdapter() — kept for any direct-drizzle callers */
-export function getDb() {
-  return getAdapter();
-}
-
 export function getActiveConnectionInfo() {
   // A deployment configured with DATABASE_URL / APP_DATABASE_URL has a valid
   // shared database even when it has no entry in the local connection manager.

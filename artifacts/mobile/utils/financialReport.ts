@@ -1,4 +1,5 @@
 import { SCHOOL_INFO } from '@/constants/schoolInfo';
+import { escapeHtml } from '@/utils/documentBranding';
 import type { DocumentBranding, Expense, FeeRecord, SalaryRecord } from '@/context/AppContext';
 import { documentLogoHtml } from '@/utils/documentBranding';
 
@@ -13,15 +14,6 @@ export interface FinancialReportData {
   totalSalaryPending: number;
   totalExpenses: number;
   netBalance: number;
-}
-
-function escapeHtml(value: unknown): string {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
 }
 
 function amount(value: number): string {

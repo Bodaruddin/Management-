@@ -424,24 +424,6 @@ export async function loadCachedAppState<T extends Record<string, any>>(
   }
 }
 
-export async function clearCachedAppState(): Promise<void> {
-  return serializeCacheOp(async () => {
-    try {
-      const dir = getNativeDocDir();
-      if (dir) {
-        await FileSystem.deleteAsync(`${dir}${CACHE_FILE_NAME}`, { idempotent: true });
-        await FileSystem.deleteAsync(`${dir}${CACHE_TMP_FILE_NAME}`, { idempotent: true });
-      }
-      await AsyncStorage.multiRemove([
-        CACHE_META_KEY,
-        ...Object.values(CACHE_SLICE_KEYS),
-      ]);
-    } catch {
-      // Ignore storage clear errors
-    }
-  });
-}
-
 // ─── Persistent FIFO Offline Write Queue ──────────────────────────────────────
 export async function loadOfflineQueue(): Promise<OfflineMutation[]> {
   if (getNativeDocDir()) {
@@ -497,17 +479,6 @@ export async function enqueueOfflineMutation(
     const nextQueue = [...queue, entry];
     await persistOfflineQueue(nextQueue);
     return nextQueue;
-  });
-}
-
-export async function clearOfflineQueue(): Promise<void> {
-  return serializeQueueOp(async () => {
-    const dir = getNativeDocDir();
-    if (dir) {
-      await FileSystem.deleteAsync(`${dir}${QUEUE_FILE_NAME}`, { idempotent: true }).catch(() => undefined);
-      await FileSystem.deleteAsync(`${dir}${QUEUE_TMP_FILE_NAME}`, { idempotent: true }).catch(() => undefined);
-    }
-    await AsyncStorage.removeItem(OFFLINE_QUEUE_KEY).catch(() => undefined);
   });
 }
 

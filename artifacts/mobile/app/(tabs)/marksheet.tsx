@@ -23,6 +23,7 @@ import {
   printMultipleHtmlsAsPdf,
 } from '@/utils/pdfExport';
 import {
+  escapeHtml,
   documentLogoHtml,
   principalSignatureHtml,
   teacherSignatureHtml,
@@ -94,15 +95,6 @@ function fmtDate(d: string): string {
     : new Date(raw);
   if (Number.isNaN(date.getTime())) return '—';
   return `${String(date.getDate()).padStart(2, '0')} / ${String(date.getMonth() + 1).padStart(2, '0')} / ${date.getFullYear()}`;
-}
-
-function escapeHtml(value: unknown): string {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
 }
 
 function displayNameHtml(value: unknown): string {

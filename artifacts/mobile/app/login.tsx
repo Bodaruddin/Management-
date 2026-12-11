@@ -82,7 +82,7 @@ export default function LoginScreen() {
       {/* Header */}
       <View style={s.header}>
         <Image
-          source={require('../assets/images/school-logo.png')}
+          source={require('../assets/images/icon.png')}
           style={s.logoImg}
           resizeMode="contain"
         />

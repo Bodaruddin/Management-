@@ -24,6 +24,7 @@ import {
   Student,
   DocumentBranding,
   SubjectSchedule,
+  getExamScheduleForClass,
   getExamSubjectsForClass,
   isGraduatedStudent,
   compareStudentRollNumbers,
@@ -80,17 +81,6 @@ function formatScheduleTime(sched?: SubjectSchedule): string {
   const e = (sched.endTime || '').trim();
   if (s && e) return `${s} – ${e}`;
   return s || e || '';
-}
-
-function getExamScheduleForClass(exam: Exam | null, className: string): SubjectSchedule[] {
-  if (!exam) return [];
-  if (exam.classSubjects && exam.classSubjects.length > 0) {
-    const match = exam.classSubjects.find(cs => cs.class === className);
-    if (match) {
-      return match.subjectSchedule ?? match.subjectSchedules ?? exam.subjectSchedule ?? [];
-    }
-  }
-  return exam.subjectSchedule ?? [];
 }
 
 function getExamClasses(exam: Exam): string[] {
@@ -186,7 +176,7 @@ export default function ExamSheetGeneratorView({
   const [attDate, setAttDate] = useState<string>(() => {
     if (firstExam && firstExamClass) {
       const subs = getExamSubjectsForClass(firstExam, firstExamClass);
-      const scheds = getExamScheduleForClass(firstExam, firstExamClass);
+      const scheds = getExamScheduleForClass(firstExam, firstExamClass) ?? [];
       const match = subs[0] ? scheds.find(sc => sc.subject === subs[0]) : undefined;
       return formatDisplayDate(match?.date || firstExam.date);
     }
@@ -195,7 +185,7 @@ export default function ExamSheetGeneratorView({
   const [attTime, setAttTime] = useState<string>(() => {
     if (firstExam && firstExamClass) {
       const subs = getExamSubjectsForClass(firstExam, firstExamClass);
-      const scheds = getExamScheduleForClass(firstExam, firstExamClass);
+      const scheds = getExamScheduleForClass(firstExam, firstExamClass) ?? [];
       const match = subs[0] ? scheds.find(sc => sc.subject === subs[0]) : undefined;
       return formatScheduleTime(match) || '10:00 AM – 11:00 AM';
     }
@@ -283,7 +273,7 @@ export default function ExamSheetGeneratorView({
     const nextSub = subs[0] || '';
     if (nextSub) setAttSubject(nextSub);
     const scheds = nextClass && nextClass !== 'BLANK'
-      ? getExamScheduleForClass(exam, nextClass)
+      ? (getExamScheduleForClass(exam, nextClass) ?? [])
       : (exam.subjectSchedule || []);
     const match = nextSub ? scheds.find(sc => sc.subject === nextSub) : undefined;
     setAttDate(formatDisplayDate(match?.date || exam.date));
@@ -303,7 +293,7 @@ export default function ExamSheetGeneratorView({
       if (subs.length > 0 && !subs.includes(attSubject)) {
         const nextSub = subs[0];
         setAttSubject(nextSub);
-        const scheds = getExamScheduleForClass(selectedAttExam, cls);
+        const scheds = getExamScheduleForClass(selectedAttExam, cls) ?? [];
         const match = scheds.find(sc => sc.subject === nextSub);
         if (match?.date) setAttDate(formatDisplayDate(match.date));
         const schedTime = formatScheduleTime(match);
@@ -316,7 +306,7 @@ export default function ExamSheetGeneratorView({
     setAttSubject(subjectName);
     if (selectedAttExam) {
       const cls = attSelectedClass !== 'BLANK' ? attSelectedClass : attClassInput.trim();
-      const scheds = getExamScheduleForClass(selectedAttExam, cls);
+      const scheds = getExamScheduleForClass(selectedAttExam, cls) ?? [];
       const match = scheds.find(sc => sc.subject === subjectName);
       if (match?.date) setAttDate(formatDisplayDate(match.date));
       const schedTime = formatScheduleTime(match);

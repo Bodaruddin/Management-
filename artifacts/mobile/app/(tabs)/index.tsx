@@ -79,25 +79,6 @@ const MONTH_SHORT = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct'
 const MONTH_LONG  = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 const WEEKDAY     = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 
-// ─── Age from date of birth ───────────────────────────────────────────────────
-function calcAge(dob: string): number {
-  if (!dob) return 0;
-  let b: Date;
-  // Handle DD-MM-YYYY or DD/MM/YYYY (user-facing format)
-  const ddmmyyyy = dob.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})$/);
-  if (ddmmyyyy) {
-    b = new Date(Number(ddmmyyyy[3]), Number(ddmmyyyy[2]) - 1, Number(ddmmyyyy[1]));
-  } else {
-    b = new Date(dob); // fallback: YYYY-MM-DD (legacy stored data)
-  }
-  if (isNaN(b.getTime())) return 0;
-  const today = new Date();
-  let age = today.getFullYear() - b.getFullYear();
-  const m = today.getMonth() - b.getMonth();
-  if (m < 0 || (m === 0 && today.getDate() < b.getDate())) age--;
-  return Math.max(0, age);
-}
-
 // ─── Birthday confetti scatter ────────────────────────────────────────────────
 function BdayConfetti() {
   const pieces = [
@@ -163,7 +144,7 @@ function AppHeader({ onAvatarPress, userName }: { onAvatarPress: () => void; use
         {/* Left: logo + title */}
         <View style={ah.left}>
           <Image
-            source={require('../../assets/images/school-logo.png')}
+            source={require('../../assets/images/icon.png')}
             style={ah.logoImg}
             resizeMode="contain"
           />

@@ -1,6 +1,6 @@
 import { SCHOOL_INFO } from '@/constants/schoolInfo';
 import type { DocumentBranding, Student } from '@/context/AppContext';
-import { documentLogoHtml } from '@/utils/documentBranding';
+import { documentLogoHtml, escapeHtml } from '@/utils/documentBranding';
 
 export interface SeatLabelEntry {
   classLabel: string;
@@ -25,15 +25,6 @@ export interface ExamAttendanceSheetOptions {
   students: Pick<Student, 'rollNumber' | 'name'>[];
   branding: DocumentBranding;
   rowsPerPage?: number;
-}
-
-function escapeHtml(value: string): string {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }
 
 export function getDefaultSeatSession(): string {

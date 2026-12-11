@@ -1,5 +1,14 @@
 import type { DocumentBranding } from '@/context/AppContext';
 
+export function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export function documentLogoHtml(
   branding: DocumentBranding,
   width: number,
@@ -8,14 +17,6 @@ export function documentLogoHtml(
 ): string {
   if (!branding.logoDataUrl) return '';
   return `<img src="${branding.logoDataUrl}" alt="${alt}" width="${width}" height="${height}" style="width:${width}px;height:${height}px;object-fit:contain;display:block;margin:0 auto" />`;
-}
-
-export function documentSignatureHtml(
-  branding: DocumentBranding,
-  width = 130,
-  height = 40,
-): string {
-  return signatureImageHtml(branding.signatureDataUrl, 'Authorised signature', width, height);
 }
 
 export function principalSignatureHtml(

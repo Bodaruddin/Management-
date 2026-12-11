@@ -52,16 +52,6 @@ export async function requestBluetoothPrinterPermissions(): Promise<boolean> {
   }
 }
 
-export async function isBluetoothAdapterEnabled(): Promise<boolean> {
-  const mod = getNativeModule();
-  if (!mod) return false;
-  try {
-    return await mod.isBluetoothEnabled();
-  } catch {
-    return false;
-  }
-}
-
 export async function getPairedBluetoothPrinters(): Promise<PairedBluetoothDevice[]> {
   const mod = getNativeModule();
   if (!mod) {
