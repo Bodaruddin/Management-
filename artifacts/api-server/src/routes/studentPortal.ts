@@ -1,0 +1,1780 @@
+import { Router, type Response } from "express";
+import { getAdapter } from "../lib/dbManager.js";
+import {
+  bearerToken,
+  createAuthSession,
+  findAuthSession,
+  revokeStudentSessions,
+  type AuthSession,
+} from "../lib/authSessions.js";
+import {
+  ACCESS_DISABLED_MESSAGE,
+  ADMIT_CARD_FEE_PENDING_MESSAGE,
+  ADMIT_CARD_READY_MESSAGE,
+  addSystemNotice,
+  appendPortalAuditLog,
+  calculateStudentFeeClearance,
+  computeGrade,
+  createEntityId,
+  examAppliesToClass,
+  findAdmitCardSetting,
+  getAdmitCardExceptions,
+  getAdmitCardSettings,
+  getClassRoutines,
+  getCurrentAcademicSession,
+  getDocumentBranding,
+  getExamPublishingMap,
+  getExamScheduleForClassServer,
+  getExamSubjectsForClassServer,
+  getHomeworkAssignments,
+  getHomeworkSubmissions,
+  getPortalAuditLog,
+  getSchoolHolidays,
+  getSchoolNotices,
+  getStudentCredentials,
+  getStudentPermissions,
+  getStudyMaterials,
+  hashStudentPassword,
+  safeCredential,
+  saveAdmitCardExceptions,
+  saveAdmitCardSettings,
+  saveClassRoutines,
+  saveExamPublishingMap,
+  saveHomeworkAssignments,
+  saveHomeworkSubmissions,
+  saveSchoolHolidays,
+  saveSchoolNotices,
+  saveStudentCredentials,
+  saveStudentPermissions,
+  saveStudyMaterials,
+  verifyStudentPassword,
+  type AdmitCardSetting,
+  type RequiredFeeScope,
+} from "../lib/studentPortalStore.js";
+
+const router = Router();
+
+// ─── Role Auth Guards ─────────────────────────────────────────────────────────
+async function requireSession(
+  authorization: string | undefined,
+  allowedRoles: Array<"admin" | "teacher" | "student">,
+  res: Response,
+): Promise<AuthSession | null> {
+  const session = await findAuthSession(bearerToken(authorization));
+  if (!session) {
+    res.status(401).json({ error: "SESSION_REQUIRED", message: "Please sign in to continue." });
+    return null;
+  }
+  if (!allowedRoles.includes(session.role)) {
+    res.status(403).json({ error: "FORBIDDEN", message: "You do not have permission for this action." });
+    return null;
+  }
+  return session;
+}
+
+async function resolveAdminActorName(adminId: string): Promise<string> {
+  try {
+    const setting = await getAdapter().appSettings.get("admin_users");
+    if (Array.isArray(setting?.value)) {
+      const match = setting.value.find((u: any) => String(u?.id) === String(adminId));
+      if (match?.name) return String(match.name);
+    }
+  } catch {
+    // fallback
+  }
+  return "Administrator";
+}
+
+async function resolveStaffActorName(session: AuthSession): Promise<string> {
+  if (session.role === "admin") return resolveAdminActorName(session.userId);
+  try {
+    const teachers = await getAdapter().teachers.list();
+    const t = teachers.find((x: any) => String(x?.id) === String(session.userId));
+    if (t?.name) return String(t.name);
+  } catch {
+    // fallback
+  }
+  return "Teacher";
+}
+
+async function getAuthenticatedStudent(authorization: string | undefined, res: Response) {
+  const session = await requireSession(authorization, ["student"], res);
+  if (!session) return null;
+  const [students, credentials] = await Promise.all([
+    getAdapter().students.list(true),
+    getStudentCredentials(),
+  ]);
+  const cred = credentials.find((c) => c.studentId === session.userId);
+  if (!cred || !cred.isActive) {
+    res.status(401).json({ error: "ACCOUNT_DISABLED", message: "Your student account is disabled." });
+    return null;
+  }
+  const student = students.find((s: any) => String(s.id) === String(session.userId));
+  if (!student) {
+    res.status(404).json({ error: "STUDENT_NOT_FOUND", message: "Student record not found." });
+    return null;
+  }
+  return { session, student, credential: cred, allStudents: students };
+}
+
+function buildStudentExamResultPayload(student: any, exam: any, result: any) {
+  const subjects = getExamSubjectsForClassServer(exam, student.class);
+  const schedule = getExamScheduleForClassServer(exam, student.class);
+  const marksMap: Record<string, number> =
+    result?.marks && typeof result.marks === "object" ? result.marks : {};
+
+  const subjectList = subjects.length > 0 ? subjects : Object.keys(marksMap);
+  const subjectRows = subjectList.map((subject) => {
+    const schedMatch = schedule.find(
+      (s: any) => String(s?.subject ?? "").toLowerCase() === subject.toLowerCase(),
+    );
+    const fullMarks = Number(schedMatch?.maxMarks ?? exam?.maxMarks ?? 100) || 100;
+    const obtainedMarks = Number(marksMap[subject] ?? 0) || 0;
+    const passMarks = Math.ceil(fullMarks * 0.3);
+    const passed = obtainedMarks >= passMarks;
+    return {
+      subject,
+      fullMarks,
+      obtainedMarks,
+      passMarks,
+      passed,
+    };
+  });
+
+  const totalFullMarks = subjectRows.reduce((s, r) => s + r.fullMarks, 0);
+  const totalObtainedMarks = subjectRows.reduce((s, r) => s + r.obtainedMarks, 0);
+  const percentage =
+    totalFullMarks > 0 ? Number(((totalObtainedMarks / totalFullMarks) * 100).toFixed(1)) : 0;
+  const grade = computeGrade(percentage);
+  const passed = subjectRows.length > 0 && subjectRows.every((r) => r.passed) && percentage >= 30;
+
+  return {
+    examId: String(exam.id),
+    examName: String(exam.name),
+    examDate: String(exam.date ?? ""),
+    className: String(student.class ?? ""),
+    subjects: subjectRows,
+    totalFullMarks,
+    totalObtainedMarks,
+    percentage,
+    grade,
+    status: passed ? "PASS" : "FAIL",
+  };
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 1. STUDENT AUTHENTICATION
+// ═════════════════════════════════════════════════════════════════════════════
+
+router.post("/student/auth/login", async (req, res) => {
+  try {
+    const rawId = String(req.body?.studentId ?? req.body?.username ?? "").trim();
+    const password = String(req.body?.password ?? "");
+
+    if (!rawId || !password) {
+      res.status(400).json({ error: "Please enter Student ID and password." });
+      return;
+    }
+
+    const [credentials, students] = await Promise.all([
+      getStudentCredentials(),
+      getAdapter().students.list(true),
+    ]);
+
+    const lower = rawId.toLowerCase();
+    // Match by explicit studentLoginId OR linked student's admissionNo
+    const cred = credentials.find((c) => {
+      if (c.studentLoginId.toLowerCase() === lower) return true;
+      const st = students.find((s: any) => String(s.id) === String(c.studentId));
+      return Boolean(st?.admissionNo && String(st.admissionNo).toLowerCase() === lower);
+    });
+
+    if (!cred) {
+      res.status(401).json({ error: "Invalid Student ID or password." });
+      return;
+    }
+    if (!cred.isActive) {
+      res.status(403).json({
+        error: "Your student account is currently disabled. Please contact school administration.",
+      });
+      return;
+    }
+
+    if (!verifyStudentPassword(password, cred.passwordHash, cred.salt)) {
+      res.status(401).json({ error: "Invalid Student ID or password." });
+      return;
+    }
+
+    const student = students.find((s: any) => String(s.id) === String(cred.studentId));
+    if (!student) {
+      res.status(404).json({ error: "Linked student record no longer exists." });
+      return;
+    }
+
+    const { sessionToken, expiresAt } = await createAuthSession(String(student.id), "student");
+    res.json({
+      valid: true,
+      sessionToken,
+      expiresAt: new Date(expiresAt).toISOString(),
+      student: {
+        id: String(student.id),
+        name: String(student.name ?? ""),
+        studentLoginId: cred.studentLoginId,
+        class: String(student.class ?? ""),
+        section: String(student.section ?? ""),
+        rollNumber: String(student.rollNumber ?? ""),
+        admissionNo: String(student.admissionNo ?? ""),
+        photo: student.photo ?? null,
+      },
+    });
+  } catch (err: any) {
+    if (err?.code === "NO_DB_CONNECTION") {
+      res.status(503).json({ error: "DATABASE_NOT_READY" });
+      return;
+    }
+    res.status(500).json({ error: "Could not sign in right now. Please try again." });
+  }
+});
+
+router.post("/student/auth/change-password", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const currentPassword = String(req.body?.currentPassword ?? "");
+  const newPassword = String(req.body?.newPassword ?? "");
+
+  if (!currentPassword || !newPassword) {
+    res.status(400).json({ error: "Current password and new password are required." });
+    return;
+  }
+  if (newPassword.length < 4 || newPassword.length > 64) {
+    res.status(400).json({ error: "New password must be between 4 and 64 characters." });
+    return;
+  }
+
+  if (!verifyStudentPassword(currentPassword, ctx.credential.passwordHash, ctx.credential.salt)) {
+    res.status(400).json({ error: "Current password is incorrect." });
+    return;
+  }
+
+  const { hash, salt } = hashStudentPassword(newPassword);
+  const credentials = await getStudentCredentials();
+  const next = credentials.map((c) =>
+    c.studentId === ctx.student.id
+      ? {
+          ...c,
+          passwordHash: hash,
+          salt,
+          updatedAt: new Date().toISOString(),
+          updatedBy: `Student (${ctx.credential.studentLoginId})`,
+        }
+      : c,
+  );
+  await saveStudentCredentials(next);
+  res.json({ success: true });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 2. STUDENT PORTAL ENDPOINTS (STRICT SELF-DATA ISOLATION + BACKEND PERMISSIONS)
+// ═════════════════════════════════════════════════════════════════════════════
+
+router.get("/student/dashboard", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const { student, credential } = ctx;
+  const [
+    permissions,
+    attendanceAll,
+    examsAll,
+    resultsAll,
+    publishingMap,
+    feeRecordsAll,
+    feeTypesAll,
+    notices,
+    homework,
+    materials,
+    holidays,
+    branding,
+  ] = await Promise.all([
+    getStudentPermissions(),
+    getAdapter().attendance.list(),
+    getAdapter().exams.list(),
+    getAdapter().examResults.list(),
+    getExamPublishingMap(),
+    getAdapter().feeRecords.list(),
+    getAdapter().feeTypes.list(),
+    getSchoolNotices(),
+    getHomeworkAssignments(),
+    getStudyMaterials(),
+    getSchoolHolidays(),
+    getDocumentBranding(),
+  ]);
+
+  // Attendance summary (only if allowed)
+  const myAttendance = attendanceAll.filter((r: any) => String(r.studentId) === String(student.id));
+  const presentDays = myAttendance.filter((r: any) => r.status === "present").length;
+  const absentDays = myAttendance.filter((r: any) => r.status === "absent").length;
+  const holidayDays = myAttendance.filter((r: any) => r.status === "holiday").length;
+  const totalClassDays = presentDays + absentDays;
+  const attendancePercentage =
+    totalClassDays > 0 ? Math.round((presentDays / totalClassDays) * 100) : 0;
+
+  // Overall Performance (STRICTLY from published exams, and only when allowViewResults is ON)
+  const myExams = examsAll.filter((e: any) => examAppliesToClass(e, student.class));
+  let overallPerformance: number | null = null;
+  let publishedResultsCount = 0;
+
+  if (permissions.allowViewResults) {
+    const publishedExamIds = new Set(
+      myExams.filter((e: any) => publishingMap[String(e.id)]?.published === true).map((e: any) => String(e.id)),
+    );
+    const myPublishedResults = resultsAll.filter(
+      (r: any) => String(r.studentId) === String(student.id) && publishedExamIds.has(String(r.examId)),
+    );
+    publishedResultsCount = myPublishedResults.length;
+    if (myPublishedResults.length > 0) {
+      let sumPct = 0;
+      for (const r of myPublishedResults) {
+        const exam = myExams.find((e: any) => String(e.id) === String(r.examId));
+        if (!exam) continue;
+        const built = buildStudentExamResultPayload(student, exam, r);
+        sumPct += built.percentage;
+      }
+      overallPerformance = Math.round(sumPct / myPublishedResults.length);
+    }
+  }
+
+  // Upcoming exams
+  const todayISO = new Date().toISOString().split("T")[0];
+  const upcomingExams = myExams
+    .filter((e: any) => String(e.date ?? "") >= todayISO)
+    .sort((a: any, b: any) => String(a.date ?? "").localeCompare(String(b.date ?? "")))
+    .map((e: any) => {
+      const sched = getExamScheduleForClassServer(e, student.class);
+      const firstTime = sched[0]?.time || (sched[0]?.startTime ? `${sched[0].startTime}${sched[0].endTime ? ` – ${sched[0].endTime}` : ""}` : "09:00 AM");
+      return {
+        id: String(e.id),
+        name: String(e.name),
+        date: String(e.date ?? ""),
+        time: firstTime,
+        subjectCount: getExamSubjectsForClassServer(e, student.class).length,
+      };
+    });
+
+  // Fee status summary (server-calculated, gated by allowViewFees)
+  const feeSummary = permissions.allowViewFees
+    ? calculateStudentFeeClearance(student, feeRecordsAll, feeTypesAll)
+    : null;
+
+  const classNotices = notices.filter(
+    (n) => n.targetClass === "ALL" || n.targetClass.toLowerCase() === String(student.class).toLowerCase(),
+  );
+  const classHomework = homework.filter(
+    (h) => h.className === "ALL" || h.className.toLowerCase() === String(student.class).toLowerCase(),
+  );
+  const classMaterials = materials.filter(
+    (m) => m.className === "ALL" || m.className.toLowerCase() === String(student.class).toLowerCase(),
+  );
+
+  res.json({
+    student: {
+      id: String(student.id),
+      studentLoginId: credential.studentLoginId,
+      name: String(student.name ?? ""),
+      class: String(student.class ?? ""),
+      section: String(student.section ?? ""),
+      rollNumber: String(student.rollNumber ?? ""),
+      admissionNo: String(student.admissionNo ?? ""),
+      photo: student.photo ?? null,
+    },
+    academicSession: getCurrentAcademicSession(),
+    schoolLogoDataUrl: branding?.logoDataUrl ?? null,
+    permissions,
+    summary: {
+      attendancePercentage: permissions.allowViewAttendance ? attendancePercentage : null,
+      totalClasses: permissions.allowViewAttendance ? totalClassDays : null,
+      presentDays: permissions.allowViewAttendance ? presentDays : null,
+      absentDays: permissions.allowViewAttendance ? absentDays : null,
+      holidayDays: permissions.allowViewAttendance ? holidayDays : null,
+      overallPerformance,
+      publishedResultsCount,
+      upcomingExamsCount: upcomingExams.length,
+      noticesCount: classNotices.length + (feeSummary && feeSummary.pendingAmount > 0 ? 1 : 0),
+      homeworkCount: classHomework.length,
+      materialsCount: classMaterials.length,
+      holidaysCount: holidays.length,
+      feeStatus: feeSummary?.feeStatus ?? null,
+      pendingFees: feeSummary?.pendingAmount ?? null,
+    },
+    upcomingExams: upcomingExams.slice(0, 5),
+    recentNotices: classNotices.slice(0, 5),
+  });
+});
+
+router.get("/student/profile", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+  const { student, credential } = ctx;
+  res.json({
+    student: {
+      id: String(student.id),
+      studentLoginId: credential.studentLoginId,
+      name: String(student.name ?? ""),
+      fatherName: String(student.fatherName ?? ""),
+      motherName: String(student.motherName ?? ""),
+      class: String(student.class ?? ""),
+      section: String(student.section ?? ""),
+      rollNumber: String(student.rollNumber ?? ""),
+      admissionNo: String(student.admissionNo ?? ""),
+      dateOfBirth: String(student.dateOfBirth ?? ""),
+      gender: String(student.gender ?? ""),
+      mobileNumber: String(student.mobileNumber ?? ""),
+      address: String(student.address ?? ""),
+      photo: student.photo ?? null,
+      status: String(student.status ?? "active"),
+      academicSession: getCurrentAcademicSession(),
+    },
+  });
+});
+
+router.get("/student/attendance", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const permissions = await getStudentPermissions();
+  if (!permissions.allowViewAttendance) {
+    res.status(403).json({ error: "ACCESS_DISABLED", message: ACCESS_DISABLED_MESSAGE });
+    return;
+  }
+
+  const allRecords = await getAdapter().attendance.list();
+  const mine = allRecords
+    .filter((r: any) => String(r.studentId) === String(ctx.student.id))
+    .sort((a: any, b: any) => String(b.date ?? "").localeCompare(String(a.date ?? "")));
+
+  const present = mine.filter((r: any) => r.status === "present").length;
+  const absent = mine.filter((r: any) => r.status === "absent").length;
+  const holiday = mine.filter((r: any) => r.status === "holiday").length;
+  const leave = mine.filter((r: any) => r.status === "leave" || r.status === "inactive").length;
+  const totalClasses = present + absent;
+  const percentage = totalClasses > 0 ? Math.round((present / totalClasses) * 100) : 0;
+
+  res.json({
+    summary: { present, absent, holiday, leave, totalClasses, percentage },
+    records: mine.map((r: any) => ({
+      id: String(r.id),
+      date: String(r.date ?? ""),
+      status: String(r.status ?? ""),
+      takenBy: String(r.takenBy ?? ""),
+    })),
+  });
+});
+
+router.get("/student/results", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const permissions = await getStudentPermissions();
+  if (!permissions.allowViewResults) {
+    res.status(403).json({ error: "ACCESS_DISABLED", message: ACCESS_DISABLED_MESSAGE });
+    return;
+  }
+
+  const [examsAll, resultsAll, publishingMap] = await Promise.all([
+    getAdapter().exams.list(),
+    getAdapter().examResults.list(),
+    getExamPublishingMap(),
+  ]);
+
+  // STRICT: Only return exams explicitly published by Admin for students
+  const publishedResults = examsAll
+    .filter((exam: any) => {
+      if (!examAppliesToClass(exam, ctx.student.class)) return false;
+      const pub = publishingMap[String(exam.id)];
+      return pub?.published === true;
+    })
+    .map((exam: any) => {
+      const rec = resultsAll.find(
+        (r: any) =>
+          String(r.examId) === String(exam.id) && String(r.studentId) === String(ctx.student.id),
+      );
+      if (!rec) return null;
+      const pub = publishingMap[String(exam.id)];
+      const built = buildStudentExamResultPayload(ctx.student, exam, rec);
+      return {
+        ...built,
+        publishedAt: pub?.publishedAt ?? null,
+        canDownloadMarksheet: Boolean(permissions.allowDownloadMarksheet && pub?.allowDownload !== false),
+      };
+    })
+    .filter(Boolean)
+    .sort((a: any, b: any) => String(b.examDate).localeCompare(String(a.examDate)));
+
+  res.json({
+    allowDownloadMarksheet: permissions.allowDownloadMarksheet,
+    results: publishedResults,
+  });
+});
+
+router.get("/student/results/:examId/marksheet", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const examId = String(req.params.examId ?? "");
+  const [permissions, publishingMap, examsAll, resultsAll, branding] = await Promise.all([
+    getStudentPermissions(),
+    getExamPublishingMap(),
+    getAdapter().exams.list(),
+    getAdapter().examResults.list(),
+    getDocumentBranding(),
+  ]);
+
+  if (!permissions.allowViewResults || !permissions.allowDownloadMarksheet) {
+    res.status(403).json({ error: "ACCESS_DISABLED", message: ACCESS_DISABLED_MESSAGE });
+    return;
+  }
+
+  const pub = publishingMap[examId];
+  if (!pub?.published || pub.allowDownload === false) {
+    res.status(403).json({
+      error: "RESULT_NOT_PUBLISHED",
+      message: "Marksheet download is not currently published for this examination.",
+    });
+    return;
+  }
+
+  const exam = examsAll.find((e: any) => String(e.id) === examId);
+  if (!exam || !examAppliesToClass(exam, ctx.student.class)) {
+    res.status(404).json({ error: "EXAM_NOT_FOUND", message: "Examination not found." });
+    return;
+  }
+
+  const rec = resultsAll.find(
+    (r: any) => String(r.examId) === examId && String(r.studentId) === String(ctx.student.id),
+  );
+  if (!rec) {
+    res.status(404).json({ error: "RESULT_NOT_FOUND", message: "Your result for this exam is not available yet." });
+    return;
+  }
+
+  const result = buildStudentExamResultPayload(ctx.student, exam, rec);
+  res.json({
+    student: {
+      id: String(ctx.student.id),
+      name: String(ctx.student.name ?? ""),
+      fatherName: String(ctx.student.fatherName ?? ""),
+      motherName: String(ctx.student.motherName ?? ""),
+      class: String(ctx.student.class ?? ""),
+      section: String(ctx.student.section ?? ""),
+      rollNumber: String(ctx.student.rollNumber ?? ""),
+      admissionNo: String(ctx.student.admissionNo ?? ""),
+      dateOfBirth: String(ctx.student.dateOfBirth ?? ""),
+      photo: ctx.student.photo ?? null,
+    },
+    academicSession: getCurrentAcademicSession(),
+    result,
+    branding,
+  });
+});
+
+// ─── Smart Admit Card List & Live Server-Verified Download ────────────────────
+router.get("/student/admit-cards", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const [permissions, examsAll, admitSettings, exceptions, feeRecordsAll, feeTypesAll] = await Promise.all([
+    getStudentPermissions(),
+    getAdapter().exams.list(),
+    getAdmitCardSettings(),
+    getAdmitCardExceptions(),
+    getAdapter().feeRecords.list(),
+    getAdapter().feeTypes.list(),
+  ]);
+
+  if (!permissions.allowViewAdmitCard) {
+    res.status(403).json({ error: "ACCESS_DISABLED", message: ACCESS_DISABLED_MESSAGE });
+    return;
+  }
+
+  const myExams = examsAll
+    .filter((e: any) => examAppliesToClass(e, ctx.student.class))
+    .sort((a: any, b: any) => String(b.date ?? "").localeCompare(String(a.date ?? "")));
+
+  const cards = myExams
+    .map((exam: any) => {
+      const setting = findAdmitCardSetting(admitSettings, String(exam.id), String(ctx.student.class));
+      if (!setting || !setting.generated || !setting.published) {
+        return null;
+      }
+
+      const feeSummary = calculateStudentFeeClearance(ctx.student, feeRecordsAll, feeTypesAll, setting);
+      const activeException = exceptions.find(
+        (ex) =>
+          ex.active &&
+          String(ex.studentId) === String(ctx.student.id) &&
+          String(ex.examId) === String(exam.id),
+      );
+
+      const condition1AdminPermission = Boolean(
+        permissions.allowViewAdmitCard && permissions.allowDownloadAdmitCard,
+      );
+      const condition2Published = Boolean(
+        setting.generated && setting.published && setting.allowStudentDownload,
+      );
+      const condition3FeeCleared = Boolean(
+        !setting.requireFeeClearance || feeSummary.isCleared || activeException,
+      );
+
+      const canDownload = condition1AdminPermission && condition2Published && condition3FeeCleared;
+
+      let statusMessage = ADMIT_CARD_READY_MESSAGE;
+      if (!condition1AdminPermission || !setting.allowStudentDownload) {
+        statusMessage = ACCESS_DISABLED_MESSAGE;
+      } else if (!condition3FeeCleared) {
+        statusMessage = ADMIT_CARD_FEE_PENDING_MESSAGE;
+      } else if (activeException && !feeSummary.isCleared) {
+        statusMessage = `Special admin approval granted (${activeException.reason}). Your admit card is ready to download.`;
+      }
+
+      return {
+        examId: String(exam.id),
+        examName: String(exam.name),
+        examDate: String(exam.date ?? ""),
+        className: String(ctx.student.class ?? ""),
+        schedule: getExamScheduleForClassServer(exam, ctx.student.class),
+        subjects: getExamSubjectsForClassServer(exam, ctx.student.class),
+        requireFeeClearance: setting.requireFeeClearance,
+        conditions: {
+          adminPermission: condition1AdminPermission,
+          published: condition2Published,
+          feeCleared: condition3FeeCleared,
+          exceptionGranted: Boolean(activeException),
+          exceptionReason: activeException?.reason ?? null,
+          exceptionApprovedBy: activeException?.grantedByAdminName ?? null,
+        },
+        canDownload,
+        statusMessage,
+        feeSummary,
+      };
+    })
+    .filter(Boolean);
+
+  res.json({
+    allowDownloadAdmitCard: permissions.allowDownloadAdmitCard,
+    admitCards: cards,
+  });
+});
+
+router.get("/student/admit-cards/:examId/download", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const examId = String(req.params.examId ?? "");
+  // RE-CHECK ALL 3 CONDITIONS LIVE ON SERVER EVERY TIME STUDENT ATTEMPTS DOWNLOAD
+  const [permissions, examsAll, admitSettings, exceptions, feeRecordsAll, feeTypesAll, branding] =
+    await Promise.all([
+      getStudentPermissions(),
+      getAdapter().exams.list(),
+      getAdmitCardSettings(),
+      getAdmitCardExceptions(),
+      getAdapter().feeRecords.list(),
+      getAdapter().feeTypes.list(),
+      getDocumentBranding(),
+    ]);
+
+  // Condition 1: Admin Permission
+  if (!permissions.allowViewAdmitCard || !permissions.allowDownloadAdmitCard) {
+    res.status(403).json({
+      error: "ACCESS_DISABLED",
+      message: ACCESS_DISABLED_MESSAGE,
+    });
+    return;
+  }
+
+  const exam = examsAll.find((e: any) => String(e.id) === examId);
+  if (!exam || !examAppliesToClass(exam, ctx.student.class)) {
+    res.status(404).json({ error: "EXAM_NOT_FOUND", message: "Examination not found." });
+    return;
+  }
+
+  // Condition 2: Generated & Published Admit Card
+  const setting = findAdmitCardSetting(admitSettings, examId, String(ctx.student.class));
+  if (!setting || !setting.generated || !setting.published || !setting.allowStudentDownload) {
+    res.status(403).json({
+      error: "ADMIT_CARD_NOT_PUBLISHED",
+      message: ACCESS_DISABLED_MESSAGE,
+    });
+    return;
+  }
+
+  // Condition 3: Live Server-Side Fee Clearance OR Active Admin Exception
+  const feeSummary = calculateStudentFeeClearance(ctx.student, feeRecordsAll, feeTypesAll, setting);
+  const activeException = exceptions.find(
+    (ex) =>
+      ex.active &&
+      String(ex.studentId) === String(ctx.student.id) &&
+      String(ex.examId) === examId,
+  );
+
+  if (setting.requireFeeClearance && !feeSummary.isCleared && !activeException) {
+    res.status(403).json({
+      error: "FEE_PENDING",
+      message: ADMIT_CARD_FEE_PENDING_MESSAGE,
+      feeSummary,
+    });
+    return;
+  }
+
+  const subjects = getExamSubjectsForClassServer(exam, ctx.student.class);
+  const schedule = getExamScheduleForClassServer(exam, ctx.student.class);
+
+  res.json({
+    verified: true,
+    verifiedAt: new Date().toISOString(),
+    academicSession: getCurrentAcademicSession(),
+    student: {
+      id: String(ctx.student.id),
+      name: String(ctx.student.name ?? ""),
+      fatherName: String(ctx.student.fatherName ?? ""),
+      motherName: String(ctx.student.motherName ?? ""),
+      class: String(ctx.student.class ?? ""),
+      section: String(ctx.student.section ?? ""),
+      rollNumber: String(ctx.student.rollNumber ?? ""),
+      admissionNo: String(ctx.student.admissionNo ?? ""),
+      dateOfBirth: String(ctx.student.dateOfBirth ?? ""),
+      photo: ctx.student.photo ?? null,
+    },
+    exam: {
+      id: String(exam.id),
+      name: String(exam.name),
+      date: String(exam.date ?? ""),
+      maxMarks: Number(exam.maxMarks ?? 100),
+      subjects,
+      schedule,
+    },
+    branding,
+    feeCleared: feeSummary.isCleared,
+    exceptionApplied: Boolean(activeException),
+  });
+});
+
+// ─── Fee Details (Read-Only, Live Server Calculation) ─────────────────────────
+router.get("/student/fees", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const permissions = await getStudentPermissions();
+  if (!permissions.allowViewFees) {
+    res.status(403).json({ error: "ACCESS_DISABLED", message: ACCESS_DISABLED_MESSAGE });
+    return;
+  }
+
+  const [feeRecordsAll, feeTypesAll, branding] = await Promise.all([
+    getAdapter().feeRecords.list(),
+    getAdapter().feeTypes.list(),
+    getDocumentBranding(),
+  ]);
+
+  const summary = calculateStudentFeeClearance(ctx.student, feeRecordsAll, feeTypesAll, {
+    requiredFeeScope: "annual",
+    requiredFeeTypeIds: [],
+    previousDuesRequired: 0,
+  });
+
+  res.json({
+    student: {
+      id: String(ctx.student.id),
+      name: String(ctx.student.name ?? ""),
+      class: String(ctx.student.class ?? ""),
+      rollNumber: String(ctx.student.rollNumber ?? ""),
+      fatherName: String(ctx.student.fatherName ?? ""),
+    },
+    summary,
+    branding,
+  });
+});
+
+// ─── Exam Schedule, Study Materials, Homework, Routine, Holidays, Notices, Leaderboard ──
+router.get("/student/exam-schedule", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const examsAll = await getAdapter().exams.list();
+  const list = examsAll
+    .filter((e: any) => examAppliesToClass(e, ctx.student.class))
+    .sort((a: any, b: any) => String(b.date ?? "").localeCompare(String(a.date ?? "")))
+    .map((exam: any) => ({
+      id: String(exam.id),
+      name: String(exam.name),
+      date: String(exam.date ?? ""),
+      maxMarks: Number(exam.maxMarks ?? 100),
+      subjects: getExamSubjectsForClassServer(exam, ctx.student.class),
+      schedule: getExamScheduleForClassServer(exam, ctx.student.class),
+    }));
+
+  res.json({ exams: list });
+});
+
+router.get("/student/study-materials", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const all = await getStudyMaterials();
+  const mine = all.filter(
+    (m) => m.className === "ALL" || m.className.toLowerCase() === String(ctx.student.class).toLowerCase(),
+  );
+  res.json({ materials: mine });
+});
+
+router.get("/student/homework", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const [permissions, allHomework, allSubmissions] = await Promise.all([
+    getStudentPermissions(),
+    getHomeworkAssignments(),
+    getHomeworkSubmissions(),
+  ]);
+
+  const mine = allHomework
+    .filter(
+      (h) => h.className === "ALL" || h.className.toLowerCase() === String(ctx.student.class).toLowerCase(),
+    )
+    .map((hw) => {
+      const sub = allSubmissions.find(
+        (s) => s.homeworkId === hw.id && String(s.studentId) === String(ctx.student.id),
+      );
+      return {
+        ...hw,
+        canSubmit: Boolean(permissions.allowHomeworkSubmission && hw.allowSubmission),
+        mySubmission: sub ?? null,
+      };
+    });
+
+  res.json({
+    allowHomeworkSubmission: permissions.allowHomeworkSubmission,
+    homework: mine,
+  });
+});
+
+router.post("/student/homework/:id/submit", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const homeworkId = String(req.params.id ?? "");
+  const answerText = String(req.body?.answerText ?? "").trim();
+  const attachmentUrl = String(req.body?.attachmentUrl ?? "").trim();
+
+  if (!answerText && !attachmentUrl) {
+    res.status(400).json({ error: "Please write your answer or attach a link before submitting." });
+    return;
+  }
+
+  const [permissions, allHomework, allSubmissions] = await Promise.all([
+    getStudentPermissions(),
+    getHomeworkAssignments(),
+    getHomeworkSubmissions(),
+  ]);
+
+  const hw = allHomework.find((h) => h.id === homeworkId);
+  if (!hw) {
+    res.status(404).json({ error: "Homework assignment not found." });
+    return;
+  }
+  if (!permissions.allowHomeworkSubmission || !hw.allowSubmission) {
+    res.status(403).json({ error: "ACCESS_DISABLED", message: "Homework submission is disabled." });
+    return;
+  }
+
+  const existingIdx = allSubmissions.findIndex(
+    (s) => s.homeworkId === homeworkId && String(s.studentId) === String(ctx.student.id),
+  );
+  const nextSub = {
+    id: existingIdx >= 0 ? allSubmissions[existingIdx].id : createEntityId("hwsub"),
+    homeworkId,
+    studentId: String(ctx.student.id),
+    studentName: String(ctx.student.name ?? ""),
+    className: String(ctx.student.class ?? ""),
+    rollNumber: String(ctx.student.rollNumber ?? ""),
+    answerText,
+    attachmentUrl: attachmentUrl || undefined,
+    submittedAt: new Date().toISOString(),
+    status: "submitted" as const,
+  };
+
+  if (existingIdx >= 0) {
+    allSubmissions[existingIdx] = nextSub;
+  } else {
+    allSubmissions.unshift(nextSub);
+  }
+  await saveHomeworkSubmissions(allSubmissions);
+  res.json({ submission: nextSub });
+});
+
+router.get("/student/routine", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const all = await getClassRoutines();
+  const mine = all
+    .filter((r) => r.className.toLowerCase() === String(ctx.student.class).toLowerCase())
+    .sort((a, b) => a.period - b.period);
+  res.json({ routine: mine });
+});
+
+router.get("/student/holidays", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const [configuredHolidays, attendanceAll] = await Promise.all([
+    getSchoolHolidays(),
+    getAdapter().attendance.list(),
+  ]);
+
+  const seenDates = new Set(configuredHolidays.map((h) => h.date));
+  const derivedFromAttendance = attendanceAll
+    .filter((r: any) => String(r.studentId) === String(ctx.student.id) && r.status === "holiday" && !seenDates.has(r.date))
+    .map((r: any) => {
+      seenDates.add(r.date);
+      return {
+        id: `att_hol_${r.date}`,
+        title: String(r.takenBy || "School Holiday").replace(/^System\s*—\s*/i, ""),
+        date: String(r.date),
+        description: "Recorded on school attendance calendar",
+        createdBy: "School Calendar",
+        createdAt: String(r.date),
+      };
+    });
+
+  const merged = [...configuredHolidays, ...derivedFromAttendance].sort((a, b) =>
+    String(b.date).localeCompare(String(a.date)),
+  );
+  res.json({ holidays: merged });
+});
+
+router.get("/student/notices", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const [notices, feeRecordsAll, feeTypesAll, permissions] = await Promise.all([
+    getSchoolNotices(),
+    getAdapter().feeRecords.list(),
+    getAdapter().feeTypes.list(),
+    getStudentPermissions(),
+  ]);
+
+  const classNotices = notices.filter(
+    (n) => n.targetClass === "ALL" || n.targetClass.toLowerCase() === String(ctx.student.class).toLowerCase(),
+  );
+
+  // Add live smart fee notification based on real fee status
+  const dynamicAlerts: any[] = [];
+  if (permissions.allowViewFees) {
+    const feeSummary = calculateStudentFeeClearance(ctx.student, feeRecordsAll, feeTypesAll);
+    if (feeSummary.totalApplicableFees > 0) {
+      if (feeSummary.pendingAmount > 0) {
+        dynamicAlerts.push({
+          id: "live_fee_pending",
+          title: "Fee Payment Pending",
+          body: `You have ₹${feeSummary.pendingAmount.toLocaleString("en-IN")} pending out of ₹${feeSummary.totalApplicableFees.toLocaleString("en-IN")}. Clear dues to keep admit card downloads unlocked.`,
+          category: "fee",
+          targetClass: ctx.student.class,
+          createdBy: "Fee Department",
+          createdAt: new Date().toISOString(),
+        });
+      } else {
+        dynamicAlerts.push({
+          id: "live_fee_paid",
+          title: "Fees Fully Paid",
+          body: `All applicable fees (₹${feeSummary.totalApplicableFees.toLocaleString("en-IN")}) are fully cleared. Thank you!`,
+          category: "fee",
+          targetClass: ctx.student.class,
+          createdBy: "Fee Department",
+          createdAt: new Date().toISOString(),
+        });
+      }
+    }
+  }
+
+  res.json({ notices: [...dynamicAlerts, ...classNotices] });
+});
+
+router.get("/student/leaderboard", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const permissions = await getStudentPermissions();
+  if (!permissions.allowViewResults) {
+    res.status(403).json({ error: "ACCESS_DISABLED", message: ACCESS_DISABLED_MESSAGE });
+    return;
+  }
+
+  const [examsAll, resultsAll, publishingMap] = await Promise.all([
+    getAdapter().exams.list(),
+    getAdapter().examResults.list(),
+    getExamPublishingMap(),
+  ]);
+
+  const publishedExams = examsAll.filter(
+    (e: any) => examAppliesToClass(e, ctx.student.class) && publishingMap[String(e.id)]?.published === true,
+  );
+  const publishedIds = new Set(publishedExams.map((e: any) => String(e.id)));
+
+  const classmates = ctx.allStudents.filter(
+    (s: any) => String(s.class).toLowerCase() === String(ctx.student.class).toLowerCase() && s.status !== "graduated",
+  );
+
+  const rankings = classmates
+    .map((st: any) => {
+      const stResults = resultsAll.filter(
+        (r: any) => String(r.studentId) === String(st.id) && publishedIds.has(String(r.examId)),
+      );
+      if (stResults.length === 0) return null;
+      let totalObt = 0;
+      let totalFull = 0;
+      for (const r of stResults) {
+        const exam = publishedExams.find((e: any) => String(e.id) === String(r.examId));
+        if (!exam) continue;
+        const built = buildStudentExamResultPayload(st, exam, r);
+        totalObt += built.totalObtainedMarks;
+        totalFull += built.totalFullMarks;
+      }
+      const percentage = totalFull > 0 ? Number(((totalObt / totalFull) * 100).toFixed(1)) : 0;
+      return {
+        studentId: String(st.id),
+        isMe: String(st.id) === String(ctx.student.id),
+        name: String(st.name ?? ""),
+        rollNumber: String(st.rollNumber ?? ""),
+        examsCount: stResults.length,
+        percentage,
+        grade: computeGrade(percentage),
+      };
+    })
+    .filter(Boolean)
+    .sort((a: any, b: any) => b.percentage - a.percentage)
+    .map((item: any, idx: number) => ({ rank: idx + 1, ...item }));
+
+  res.json({
+    className: ctx.student.class,
+    publishedExamsCount: publishedExams.length,
+    leaderboard: rankings,
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 3. ADMIN STUDENT PORTAL CONTROLS (PERMISSIONS, ACCOUNTS, PUBLISHING, ADMIT CARDS)
+// ═════════════════════════════════════════════════════════════════════════════
+
+router.get("/admin/student-portal/overview", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin"], res);
+  if (!session) return;
+
+  const [
+    permissions,
+    credentials,
+    publishingMap,
+    admitSettings,
+    exceptions,
+    auditLog,
+    materials,
+    homework,
+    notices,
+    routine,
+    holidays,
+  ] = await Promise.all([
+    getStudentPermissions(),
+    getStudentCredentials(),
+    getExamPublishingMap(),
+    getAdmitCardSettings(),
+    getAdmitCardExceptions(),
+    getPortalAuditLog(),
+    getStudyMaterials(),
+    getHomeworkAssignments(),
+    getSchoolNotices(),
+    getClassRoutines(),
+    getSchoolHolidays(),
+  ]);
+
+  res.json({
+    permissions,
+    credentials: credentials.map(safeCredential),
+    examPublishing: publishingMap,
+    admitCardSettings: admitSettings,
+    admitCardExceptions: exceptions,
+    auditLog: auditLog.slice(0, 60),
+    materials,
+    homework,
+    notices,
+    routine,
+    holidays,
+  });
+});
+
+router.put("/admin/student-portal/permissions", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin"], res);
+  if (!session) return;
+
+  const actorName = await resolveAdminActorName(session.userId);
+  const current = await getStudentPermissions();
+  const body = req.body ?? {};
+  const next = {
+    allowViewResults: typeof body.allowViewResults === "boolean" ? body.allowViewResults : current.allowViewResults,
+    allowDownloadMarksheet:
+      typeof body.allowDownloadMarksheet === "boolean"
+        ? body.allowDownloadMarksheet
+        : current.allowDownloadMarksheet,
+    allowViewAdmitCard:
+      typeof body.allowViewAdmitCard === "boolean" ? body.allowViewAdmitCard : current.allowViewAdmitCard,
+    allowDownloadAdmitCard:
+      typeof body.allowDownloadAdmitCard === "boolean"
+        ? body.allowDownloadAdmitCard
+        : current.allowDownloadAdmitCard,
+    allowViewAttendance:
+      typeof body.allowViewAttendance === "boolean" ? body.allowViewAttendance : current.allowViewAttendance,
+    allowViewFees: typeof body.allowViewFees === "boolean" ? body.allowViewFees : current.allowViewFees,
+    allowHomeworkSubmission:
+      typeof body.allowHomeworkSubmission === "boolean"
+        ? body.allowHomeworkSubmission
+        : current.allowHomeworkSubmission,
+    updatedAt: new Date().toISOString(),
+    updatedBy: actorName,
+  };
+
+  await saveStudentPermissions(next);
+  await appendPortalAuditLog({
+    action: "UPDATE_STUDENT_PERMISSIONS",
+    actorId: session.userId,
+    actorName,
+    actorRole: "admin",
+    target: "Student Access Permissions",
+    details: JSON.stringify({
+      results: next.allowViewResults,
+      marksheetPdf: next.allowDownloadMarksheet,
+      admitView: next.allowViewAdmitCard,
+      admitPdf: next.allowDownloadAdmitCard,
+      attendance: next.allowViewAttendance,
+      fees: next.allowViewFees,
+    }),
+  });
+  res.json({ permissions: next });
+});
+
+// ─── Admin Student Credentials Management ─────────────────────────────────────
+router.post("/admin/student-portal/credentials", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin"], res);
+  if (!session) return;
+
+  const studentId = String(req.body?.studentId ?? "").trim();
+  const studentLoginId = String(req.body?.studentLoginId ?? "").trim();
+  const password = String(req.body?.password ?? "");
+  const isActive = req.body?.isActive !== false;
+
+  if (!studentId || !studentLoginId) {
+    res.status(400).json({ error: "studentId and studentLoginId are required." });
+    return;
+  }
+
+  const [students, credentials] = await Promise.all([
+    getAdapter().students.list(true),
+    getStudentCredentials(),
+  ]);
+
+  const student = students.find((s: any) => String(s.id) === studentId);
+  if (!student) {
+    res.status(404).json({ error: "Student not found." });
+    return;
+  }
+
+  const conflict = credentials.find(
+    (c) => c.studentId !== studentId && c.studentLoginId.toLowerCase() === studentLoginId.toLowerCase(),
+  );
+  if (conflict) {
+    res.status(409).json({ error: `Student ID "${studentLoginId}" is already assigned to another student.` });
+    return;
+  }
+
+  const existing = credentials.find((c) => c.studentId === studentId);
+  if (!existing && password.length < 4) {
+    res.status(400).json({ error: "Password must be at least 4 characters." });
+    return;
+  }
+
+  const actorName = await resolveAdminActorName(session.userId);
+  const now = new Date().toISOString();
+  const pw = password
+    ? hashStudentPassword(password)
+    : { hash: existing!.passwordHash, salt: existing!.salt };
+
+  const record = {
+    studentId,
+    studentLoginId,
+    passwordHash: pw.hash,
+    salt: pw.salt,
+    isActive,
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: now,
+    updatedBy: actorName,
+  };
+
+  const next = existing
+    ? credentials.map((c) => (c.studentId === studentId ? record : c))
+    : [...credentials, record];
+  await saveStudentCredentials(next);
+
+  if (!isActive || (existing && password)) {
+    await revokeStudentSessions(studentId);
+  }
+
+  await appendPortalAuditLog({
+    action: existing ? "UPDATE_STUDENT_CREDENTIAL" : "CREATE_STUDENT_CREDENTIAL",
+    actorId: session.userId,
+    actorName,
+    actorRole: "admin",
+    target: `${student.name} (${studentLoginId})`,
+    details: isActive ? "Account active" : "Account disabled",
+  });
+
+  res.json({ credential: safeCredential(record) });
+});
+
+router.post("/admin/student-portal/credentials/bulk-generate", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin"], res);
+  if (!session) return;
+
+  const targetClass = String(req.body?.className ?? "ALL").trim();
+  const defaultPassword = String(req.body?.defaultPassword ?? "123456").trim();
+  if (defaultPassword.length < 4) {
+    res.status(400).json({ error: "Default password must be at least 4 characters." });
+    return;
+  }
+
+  const [students, credentials] = await Promise.all([
+    getAdapter().students.list(false),
+    getStudentCredentials(),
+  ]);
+
+  const existingByStudent = new Set(credentials.map((c) => c.studentId));
+  const usedLoginIds = new Set(credentials.map((c) => c.studentLoginId.toLowerCase()));
+  const actorName = await resolveAdminActorName(session.userId);
+  const now = new Date().toISOString();
+
+  const targets = students.filter((s: any) => {
+    if (s.status === "graduated") return false;
+    if (existingByStudent.has(String(s.id))) return false;
+    if (targetClass !== "ALL" && String(s.class).toLowerCase() !== targetClass.toLowerCase()) return false;
+    return true;
+  });
+
+  const createdList: Array<{ studentId: string; name: string; className: string; studentLoginId: string }> = [];
+  const next = [...credentials];
+
+  for (const st of targets) {
+    const cleanClass = String(st.class ?? "STU").replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
+    const cleanRoll = String(st.rollNumber ?? "0").replace(/[^a-zA-Z0-9]/g, "");
+    let candidate = String(st.admissionNo ?? "").trim() || `STU-${cleanClass}-${cleanRoll}`;
+    let suffix = 1;
+    while (usedLoginIds.has(candidate.toLowerCase())) {
+      candidate = `STU-${cleanClass}-${cleanRoll}-${suffix++}`;
+    }
+    usedLoginIds.add(candidate.toLowerCase());
+    const { hash, salt } = hashStudentPassword(defaultPassword);
+    next.push({
+      studentId: String(st.id),
+      studentLoginId: candidate,
+      passwordHash: hash,
+      salt,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+      updatedBy: actorName,
+    });
+    createdList.push({
+      studentId: String(st.id),
+      name: String(st.name ?? ""),
+      className: String(st.class ?? ""),
+      studentLoginId: candidate,
+    });
+  }
+
+  await saveStudentCredentials(next);
+  if (createdList.length > 0) {
+    await appendPortalAuditLog({
+      action: "BULK_GENERATE_STUDENT_CREDENTIALS",
+      actorId: session.userId,
+      actorName,
+      actorRole: "admin",
+      target: targetClass === "ALL" ? "All Classes" : targetClass,
+      details: `Generated ${createdList.length} student login account(s)`,
+    });
+  }
+
+  res.json({ createdCount: createdList.length, created: createdList });
+});
+
+router.delete("/admin/student-portal/credentials/:studentId", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin"], res);
+  if (!session) return;
+
+  const studentId = String(req.params.studentId ?? "");
+  const credentials = await getStudentCredentials();
+  const remaining = credentials.filter((c) => c.studentId !== studentId);
+  await saveStudentCredentials(remaining);
+  await revokeStudentSessions(studentId);
+  res.json({ deleted: true });
+});
+
+// ─── Admin Per-Exam Result Publishing ─────────────────────────────────────────
+router.put("/admin/student-portal/exam-publishing/:examId", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin"], res);
+  if (!session) return;
+
+  const examId = String(req.params.examId ?? "");
+  const published = Boolean(req.body?.published);
+  const allowDownload = req.body?.allowDownload !== false;
+  const actorName = await resolveAdminActorName(session.userId);
+
+  const [map, exams] = await Promise.all([getExamPublishingMap(), getAdapter().exams.list()]);
+  const exam = exams.find((e: any) => String(e.id) === examId);
+  if (!exam) {
+    res.status(404).json({ error: "Examination not found." });
+    return;
+  }
+
+  const wasPublished = map[examId]?.published === true;
+  map[examId] = {
+    examId,
+    published,
+    allowDownload,
+    publishedAt: published ? map[examId]?.publishedAt || new Date().toISOString() : null,
+    updatedBy: actorName,
+  };
+  await saveExamPublishingMap(map);
+
+  if (published && !wasPublished) {
+    await addSystemNotice({
+      title: `Results Published: ${exam.name}`,
+      body: `Examination results for ${exam.name} are now available in the My Results section.`,
+      category: "result",
+      targetClass: exam.class || "ALL",
+      createdBy: actorName,
+    });
+  }
+
+  await appendPortalAuditLog({
+    action: published ? "PUBLISH_EXAM_RESULT" : "HIDE_EXAM_RESULT",
+    actorId: session.userId,
+    actorName,
+    actorRole: "admin",
+    target: String(exam.name),
+    details: `published=${published}, allowDownload=${allowDownload}`,
+  });
+
+  res.json({ config: map[examId] });
+});
+
+// ─── Admin Admit Card Settings & Individual Exceptions ────────────────────────
+router.put("/admin/student-portal/admit-cards", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin"], res);
+  if (!session) return;
+
+  const examId = String(req.body?.examId ?? "").trim();
+  const className = String(req.body?.className ?? "ALL").trim() || "ALL";
+  if (!examId) {
+    res.status(400).json({ error: "examId is required." });
+    return;
+  }
+
+  const [settings, exams] = await Promise.all([getAdmitCardSettings(), getAdapter().exams.list()]);
+  const exam = exams.find((e: any) => String(e.id) === examId);
+  if (!exam) {
+    res.status(404).json({ error: "Examination not found." });
+    return;
+  }
+
+  const actorName = await resolveAdminActorName(session.userId);
+  const prev = settings.find(
+    (s) => s.examId === examId && s.className.toLowerCase() === className.toLowerCase(),
+  );
+
+  const scopeRaw = String(req.body?.requiredFeeScope ?? prev?.requiredFeeScope ?? "annual");
+  const requiredFeeScope: RequiredFeeScope =
+    scopeRaw === "all_applicable" || scopeRaw === "selected_fee_types" ? scopeRaw : "annual";
+
+  const nextSetting: AdmitCardSetting = {
+    examId,
+    className,
+    generated: typeof req.body?.generated === "boolean" ? req.body.generated : (prev?.generated ?? true),
+    published: typeof req.body?.published === "boolean" ? req.body.published : (prev?.published ?? false),
+    allowStudentDownload:
+      typeof req.body?.allowStudentDownload === "boolean"
+        ? req.body.allowStudentDownload
+        : (prev?.allowStudentDownload ?? true),
+    requireFeeClearance:
+      typeof req.body?.requireFeeClearance === "boolean"
+        ? req.body.requireFeeClearance
+        : (prev?.requireFeeClearance ?? true),
+    requiredFeeScope,
+    requiredFeeTypeIds: Array.isArray(req.body?.requiredFeeTypeIds)
+      ? req.body.requiredFeeTypeIds.map(String)
+      : (prev?.requiredFeeTypeIds ?? []),
+    previousDuesRequired: Math.max(
+      0,
+      Number(req.body?.previousDuesRequired ?? prev?.previousDuesRequired ?? 0) || 0,
+    ),
+    updatedAt: new Date().toISOString(),
+    updatedBy: actorName,
+  };
+
+  const filtered = settings.filter(
+    (s) => !(s.examId === examId && s.className.toLowerCase() === className.toLowerCase()),
+  );
+  filtered.unshift(nextSetting);
+  await saveAdmitCardSettings(filtered);
+
+  if (nextSetting.published && !prev?.published) {
+    await addSystemNotice({
+      title: `Admit Card Published: ${exam.name}`,
+      body: `Admit cards for ${exam.name}${className !== "ALL" ? ` (${className})` : ""} are now published. Open Admit Card to check eligibility and download.`,
+      category: "admit_card",
+      targetClass: className,
+      createdBy: actorName,
+    });
+  }
+
+  await appendPortalAuditLog({
+    action: "UPDATE_ADMIT_CARD_SETTINGS",
+    actorId: session.userId,
+    actorName,
+    actorRole: "admin",
+    target: `${exam.name} (${className})`,
+    details: `generated=${nextSetting.generated}, published=${nextSetting.published}, feeClearance=${nextSetting.requireFeeClearance}, scope=${nextSetting.requiredFeeScope}`,
+  });
+
+  res.json({ setting: nextSetting });
+});
+
+router.post("/admin/student-portal/admit-cards/exceptions", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin"], res);
+  if (!session) return;
+
+  const studentId = String(req.body?.studentId ?? "").trim();
+  const examId = String(req.body?.examId ?? "").trim();
+  const reason = String(req.body?.reason ?? "").trim();
+
+  if (!studentId || !examId || !reason) {
+    res.status(400).json({ error: "studentId, examId, and reason are required." });
+    return;
+  }
+
+  const [students, exams, exceptions] = await Promise.all([
+    getAdapter().students.list(true),
+    getAdapter().exams.list(),
+    getAdmitCardExceptions(),
+  ]);
+
+  const student = students.find((s: any) => String(s.id) === studentId);
+  const exam = exams.find((e: any) => String(e.id) === examId);
+  if (!student || !exam) {
+    res.status(404).json({ error: "Student or Examination not found." });
+    return;
+  }
+
+  const actorName = await resolveAdminActorName(session.userId);
+  const created = {
+    id: createEntityId("admit_exc"),
+    studentId,
+    studentName: String(student.name ?? ""),
+    className: String(student.class ?? ""),
+    rollNumber: String(student.rollNumber ?? ""),
+    examId,
+    examName: String(exam.name ?? ""),
+    reason,
+    grantedByAdminId: session.userId,
+    grantedByAdminName: actorName,
+    grantedAt: new Date().toISOString(),
+    active: true,
+  };
+
+  // Replace any prior exception for same student+exam
+  const remaining = exceptions.filter(
+    (e) => !(String(e.studentId) === studentId && String(e.examId) === examId),
+  );
+  remaining.unshift(created);
+  await saveAdmitCardExceptions(remaining);
+
+  await appendPortalAuditLog({
+    action: "GRANT_ADMIT_CARD_FEE_EXCEPTION",
+    actorId: session.userId,
+    actorName,
+    actorRole: "admin",
+    target: `${student.name} (${student.class}) — ${exam.name}`,
+    details: `Reason: ${reason}`,
+  });
+
+  res.json({ exception: created });
+});
+
+router.delete("/admin/student-portal/admit-cards/exceptions/:id", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin"], res);
+  if (!session) return;
+
+  const id = String(req.params.id ?? "");
+  const exceptions = await getAdmitCardExceptions();
+  const target = exceptions.find((e) => e.id === id);
+  const remaining = exceptions.filter((e) => e.id !== id);
+  await saveAdmitCardExceptions(remaining);
+
+  if (target) {
+    const actorName = await resolveAdminActorName(session.userId);
+    await appendPortalAuditLog({
+      action: "REVOKE_ADMIT_CARD_FEE_EXCEPTION",
+      actorId: session.userId,
+      actorName,
+      actorRole: "admin",
+      target: `${target.studentName} — ${target.examName}`,
+      details: "Exception revoked",
+    });
+  }
+  res.json({ deleted: true });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 4. STAFF (ADMIN & TEACHER) CONTENT MANAGEMENT: MATERIALS, HOMEWORK, NOTICES, ROUTINE, HOLIDAYS
+// ═════════════════════════════════════════════════════════════════════════════
+
+router.post("/staff/student-portal/materials", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin", "teacher"], res);
+  if (!session) return;
+
+  const title = String(req.body?.title ?? "").trim();
+  const subject = String(req.body?.subject ?? "").trim();
+  const className = String(req.body?.className ?? "ALL").trim() || "ALL";
+  const description = String(req.body?.description ?? "").trim();
+  const fileUrl = String(req.body?.fileUrl ?? "").trim();
+  const fileName = String(req.body?.fileName ?? title).trim();
+
+  if (!title || !subject) {
+    res.status(400).json({ error: "Title and subject are required." });
+    return;
+  }
+
+  const actorName = await resolveStaffActorName(session);
+  const list = await getStudyMaterials();
+  const item = {
+    id: createEntityId("mat"),
+    title,
+    subject,
+    className,
+    description,
+    fileUrl,
+    fileName,
+    uploadedBy: actorName,
+    uploadedAt: new Date().toISOString(),
+  };
+  list.unshift(item);
+  await saveStudyMaterials(list);
+
+  await addSystemNotice({
+    title: `New Study Material: ${title}`,
+    body: `${subject} study material uploaded by ${actorName}.`,
+    category: "material",
+    targetClass: className,
+    createdBy: actorName,
+  });
+
+  res.json({ material: item });
+});
+
+router.delete("/staff/student-portal/materials/:id", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin", "teacher"], res);
+  if (!session) return;
+  const list = await getStudyMaterials();
+  await saveStudyMaterials(list.filter((m) => m.id !== String(req.params.id)));
+  res.json({ deleted: true });
+});
+
+router.post("/staff/student-portal/homework", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin", "teacher"], res);
+  if (!session) return;
+
+  const title = String(req.body?.title ?? "").trim();
+  const subject = String(req.body?.subject ?? "").trim();
+  const className = String(req.body?.className ?? "ALL").trim() || "ALL";
+  const instructions = String(req.body?.instructions ?? "").trim();
+  const dueDate = String(req.body?.dueDate ?? "").trim();
+  const attachmentUrl = String(req.body?.attachmentUrl ?? "").trim();
+  const allowSubmission = req.body?.allowSubmission !== false;
+
+  if (!title || !subject || !dueDate) {
+    res.status(400).json({ error: "Title, subject, and due date are required." });
+    return;
+  }
+
+  const actorName = await resolveStaffActorName(session);
+  const list = await getHomeworkAssignments();
+  const item = {
+    id: createEntityId("hw"),
+    title,
+    subject,
+    className,
+    instructions,
+    dueDate,
+    attachmentUrl: attachmentUrl || undefined,
+    allowSubmission,
+    createdBy: actorName,
+    createdAt: new Date().toISOString(),
+  };
+  list.unshift(item);
+  await saveHomeworkAssignments(list);
+
+  await addSystemNotice({
+    title: `New Homework: ${title}`,
+    body: `${subject} assignment due on ${dueDate}. ${instructions.slice(0, 120)}`,
+    category: "homework",
+    targetClass: className,
+    createdBy: actorName,
+  });
+
+  res.json({ homework: item });
+});
+
+router.delete("/staff/student-portal/homework/:id", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin", "teacher"], res);
+  if (!session) return;
+  const list = await getHomeworkAssignments();
+  await saveHomeworkAssignments(list.filter((h) => h.id !== String(req.params.id)));
+  res.json({ deleted: true });
+});
+
+router.get("/staff/student-portal/homework/:id/submissions", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin", "teacher"], res);
+  if (!session) return;
+  const all = await getHomeworkSubmissions();
+  res.json({ submissions: all.filter((s) => s.homeworkId === String(req.params.id)) });
+});
+
+router.post("/staff/student-portal/notices", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin", "teacher"], res);
+  if (!session) return;
+
+  const title = String(req.body?.title ?? "").trim();
+  const body = String(req.body?.body ?? "").trim();
+  const targetClass = String(req.body?.targetClass ?? "ALL").trim() || "ALL";
+  const category = String(req.body?.category ?? "general") as any;
+
+  if (!title || !body) {
+    res.status(400).json({ error: "Title and message are required." });
+    return;
+  }
+
+  const actorName = await resolveStaffActorName(session);
+  const notice = await addSystemNotice({
+    title,
+    body,
+    category,
+    targetClass,
+    createdBy: actorName,
+  });
+  res.json({ notice });
+});
+
+router.delete("/staff/student-portal/notices/:id", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin"], res);
+  if (!session) return;
+  const list = await getSchoolNotices();
+  await saveSchoolNotices(list.filter((n) => n.id !== String(req.params.id)));
+  res.json({ deleted: true });
+});
+
+router.post("/staff/student-portal/routine", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin"], res);
+  if (!session) return;
+
+  const className = String(req.body?.className ?? "").trim();
+  const dayOfWeek = String(req.body?.dayOfWeek ?? "Monday").trim();
+  const period = Math.max(1, Number(req.body?.period ?? 1) || 1);
+  const startTime = String(req.body?.startTime ?? "").trim();
+  const endTime = String(req.body?.endTime ?? "").trim();
+  const subject = String(req.body?.subject ?? "").trim();
+  const teacherName = String(req.body?.teacherName ?? "").trim();
+  const roomNo = String(req.body?.roomNo ?? "").trim();
+
+  if (!className || !subject || !startTime) {
+    res.status(400).json({ error: "Class, subject, and start time are required." });
+    return;
+  }
+
+  const list = await getClassRoutines();
+  const entry = {
+    id: createEntityId("rout"),
+    className,
+    dayOfWeek,
+    period,
+    startTime,
+    endTime,
+    subject,
+    teacherName,
+    roomNo: roomNo || undefined,
+  };
+  list.push(entry);
+  await saveClassRoutines(list);
+  res.json({ entry });
+});
+
+router.delete("/staff/student-portal/routine/:id", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin"], res);
+  if (!session) return;
+  const list = await getClassRoutines();
+  await saveClassRoutines(list.filter((r) => r.id !== String(req.params.id)));
+  res.json({ deleted: true });
+});
+
+router.post("/staff/student-portal/holidays", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin"], res);
+  if (!session) return;
+
+  const title = String(req.body?.title ?? "").trim();
+  const date = String(req.body?.date ?? "").trim();
+  const endDate = String(req.body?.endDate ?? "").trim();
+  const description = String(req.body?.description ?? "").trim();
+
+  if (!title || !date) {
+    res.status(400).json({ error: "Holiday title and date are required." });
+    return;
+  }
+
+  const actorName = await resolveAdminActorName(session.userId);
+  const list = await getSchoolHolidays();
+  const holiday = {
+    id: createEntityId("hol"),
+    title,
+    date,
+    endDate: endDate || undefined,
+    description: description || undefined,
+    createdBy: actorName,
+    createdAt: new Date().toISOString(),
+  };
+  list.unshift(holiday);
+  await saveSchoolHolidays(list);
+
+  await addSystemNotice({
+    title: `School Holiday: ${title}`,
+    body: `School will remain closed on ${date}${endDate ? ` to ${endDate}` : ""}. ${description}`,
+    category: "holiday",
+    targetClass: "ALL",
+    createdBy: actorName,
+  });
+
+  res.json({ holiday });
+});
+
+router.delete("/staff/student-portal/holidays/:id", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin"], res);
+  if (!session) return;
+  const list = await getSchoolHolidays();
+  await saveSchoolHolidays(list.filter((h) => h.id !== String(req.params.id)));
+  res.json({ deleted: true });
+});
+
+export default router;

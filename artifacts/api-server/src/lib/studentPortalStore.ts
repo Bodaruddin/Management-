@@ -1,0 +1,599 @@
+import { randomBytes, scryptSync, timingSafeEqual } from "crypto";
+import { getAdapter } from "./dbManager.js";
+
+// ─── AppSettings Storage Keys (works identically on PostgreSQL & Firebase) ────
+const KEYS = {
+  CREDENTIALS: "student_portal_credentials",
+  PERMISSIONS: "student_access_permissions",
+  EXAM_PUBLISHING: "student_exam_result_publishing",
+  ADMIT_CARD_SETTINGS: "student_admit_card_settings",
+  ADMIT_CARD_EXCEPTIONS: "student_admit_card_exceptions",
+  AUDIT_LOG: "student_portal_audit_log",
+  STUDY_MATERIALS: "student_study_materials",
+  HOMEWORK: "student_homework_assignments",
+  HOMEWORK_SUBMISSIONS: "student_homework_submissions",
+  CLASS_ROUTINES: "student_class_routines",
+  NOTICES: "student_school_notices",
+  HOLIDAYS: "student_school_holidays",
+  DOCUMENT_BRANDING: "document_branding",
+} as const;
+
+export const ACCESS_DISABLED_MESSAGE =
+  "Access is currently unavailable. Please contact your school administration.";
+
+export const ADMIT_CARD_FEE_PENDING_MESSAGE =
+  "Your admit card is currently unavailable because some fees are pending.";
+
+export const ADMIT_CARD_READY_MESSAGE =
+  "Congratulations! Your fees are fully paid. Your admit card is ready to download.";
+
+// ─── Domain Types ──────────────────────────────────────────────────────────────
+export interface StudentCredentialRecord {
+  studentId: string;
+  studentLoginId: string;
+  passwordHash: string;
+  salt: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface StudentAccessPermissions {
+  allowViewResults: boolean;
+  allowDownloadMarksheet: boolean;
+  allowViewAdmitCard: boolean;
+  allowDownloadAdmitCard: boolean;
+  allowViewAttendance: boolean;
+  allowViewFees: boolean;
+  allowHomeworkSubmission: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export const DEFAULT_STUDENT_PERMISSIONS: StudentAccessPermissions = {
+  allowViewResults: true,
+  allowDownloadMarksheet: true,
+  allowViewAdmitCard: true,
+  allowDownloadAdmitCard: true,
+  allowViewAttendance: true,
+  allowViewFees: true,
+  allowHomeworkSubmission: true,
+};
+
+export interface ExamResultPublishConfig {
+  examId: string;
+  published: boolean;
+  allowDownload: boolean;
+  publishedAt?: string | null;
+  updatedBy?: string;
+}
+
+export type RequiredFeeScope = "annual" | "all_applicable" | "selected_fee_types";
+
+export interface AdmitCardSetting {
+  examId: string;
+  className: string; // "ALL" or specific class name
+  generated: boolean;
+  published: boolean;
+  allowStudentDownload: boolean;
+  requireFeeClearance: boolean;
+  requiredFeeScope: RequiredFeeScope;
+  requiredFeeTypeIds: string[];
+  previousDuesRequired: number;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface AdmitCardException {
+  id: string;
+  studentId: string;
+  studentName: string;
+  className: string;
+  rollNumber: string;
+  examId: string;
+  examName: string;
+  reason: string;
+  grantedByAdminId: string;
+  grantedByAdminName: string;
+  grantedAt: string;
+  active: boolean;
+}
+
+export interface StudentPortalAuditEntry {
+  id: string;
+  action: string;
+  actorId: string;
+  actorName: string;
+  actorRole: string;
+  target: string;
+  details: string;
+  timestamp: string;
+}
+
+export interface StudyMaterialItem {
+  id: string;
+  title: string;
+  subject: string;
+  className: string; // "ALL" or class name
+  description: string;
+  fileUrl: string;
+  fileName: string;
+  uploadedBy: string;
+  uploadedAt: string;
+}
+
+export interface HomeworkAssignment {
+  id: string;
+  title: string;
+  subject: string;
+  className: string;
+  instructions: string;
+  dueDate: string;
+  attachmentUrl?: string;
+  allowSubmission: boolean;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface HomeworkSubmission {
+  id: string;
+  homeworkId: string;
+  studentId: string;
+  studentName: string;
+  className: string;
+  rollNumber: string;
+  answerText: string;
+  attachmentUrl?: string;
+  submittedAt: string;
+  status: "submitted" | "reviewed";
+  remarks?: string;
+}
+
+export interface ClassRoutineEntry {
+  id: string;
+  className: string;
+  dayOfWeek: string; // Monday..Saturday
+  period: number;
+  startTime: string;
+  endTime: string;
+  subject: string;
+  teacherName: string;
+  roomNo?: string;
+}
+
+export interface SchoolNotice {
+  id: string;
+  title: string;
+  body: string;
+  category: "exam" | "result" | "admit_card" | "fee" | "homework" | "material" | "holiday" | "general";
+  targetClass: string; // "ALL" or class name
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface SchoolHoliday {
+  id: string;
+  title: string;
+  date: string;
+  endDate?: string;
+  description?: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface FeeClearanceSummary {
+  annualFee: number;
+  discountAmount: number;
+  netAnnualPayable: number;
+  additionalFeesApplicable: number;
+  previousDues: number;
+  totalApplicableFees: number;
+  annualPaid: number;
+  additionalPaid: number;
+  totalPaid: number;
+  pendingAmount: number;
+  feeStatus: "fully_paid" | "partially_paid" | "pending";
+  isCleared: boolean;
+  confirmedPayments: Array<{
+    id: string;
+    date: string;
+    amount: number;
+    feeTypeName: string;
+    feeCategory: string;
+    receiptNumber: string;
+    paymentMethod: string;
+    description: string;
+  }>;
+}
+
+// ─── Password Hashing (scrypt + random salt + timingSafeEqual) ────────────────
+export function hashStudentPassword(password: string, existingSalt?: string): { hash: string; salt: string } {
+  const salt = existingSalt || randomBytes(16).toString("hex");
+  const derived = scryptSync(password, salt, 64).toString("hex");
+  return { hash: derived, salt };
+}
+
+export function verifyStudentPassword(password: string, hash: string, salt: string): boolean {
+  if (!password || !hash || !salt) return false;
+  try {
+    const derived = scryptSync(password, salt, 64);
+    const stored = Buffer.from(hash, "hex");
+    if (derived.length !== stored.length) return false;
+    return timingSafeEqual(derived, stored);
+  } catch {
+    return false;
+  }
+}
+
+function makeId(prefix: string): string {
+  return `${prefix}_${Date.now()}_${randomBytes(4).toString("hex")}`;
+}
+
+async function readSetting<T>(key: string, fallback: T): Promise<T> {
+  const row = await getAdapter().appSettings.get(key);
+  if (!row || row.value === undefined || row.value === null) return fallback;
+  return row.value as T;
+}
+
+async function writeSetting(key: string, value: unknown): Promise<void> {
+  await getAdapter().appSettings.set(key, value);
+}
+
+// ─── Credentials Store ────────────────────────────────────────────────────────
+export async function getStudentCredentials(): Promise<StudentCredentialRecord[]> {
+  const list = await readSetting<unknown>(KEYS.CREDENTIALS, []);
+  return Array.isArray(list) ? (list as StudentCredentialRecord[]) : [];
+}
+
+export async function saveStudentCredentials(list: StudentCredentialRecord[]): Promise<void> {
+  await writeSetting(KEYS.CREDENTIALS, list);
+}
+
+export function safeCredential(rec: StudentCredentialRecord) {
+  return {
+    studentId: rec.studentId,
+    studentLoginId: rec.studentLoginId,
+    isActive: rec.isActive,
+    createdAt: rec.createdAt,
+    updatedAt: rec.updatedAt,
+    updatedBy: rec.updatedBy,
+  };
+}
+
+// ─── Permissions Store ────────────────────────────────────────────────────────
+export async function getStudentPermissions(): Promise<StudentAccessPermissions> {
+  const stored = await readSetting<Partial<StudentAccessPermissions>>(KEYS.PERMISSIONS, {});
+  return {
+    ...DEFAULT_STUDENT_PERMISSIONS,
+    ...(stored && typeof stored === "object" ? stored : {}),
+  };
+}
+
+export async function saveStudentPermissions(perms: StudentAccessPermissions): Promise<StudentAccessPermissions> {
+  await writeSetting(KEYS.PERMISSIONS, perms);
+  return perms;
+}
+
+// ─── Per-Exam Result Publishing ───────────────────────────────────────────────
+export async function getExamPublishingMap(): Promise<Record<string, ExamResultPublishConfig>> {
+  const raw = await readSetting<Record<string, ExamResultPublishConfig>>(KEYS.EXAM_PUBLISHING, {});
+  return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+}
+
+export async function saveExamPublishingMap(map: Record<string, ExamResultPublishConfig>): Promise<void> {
+  await writeSetting(KEYS.EXAM_PUBLISHING, map);
+}
+
+// ─── Admit Card Settings & Exceptions ─────────────────────────────────────────
+export async function getAdmitCardSettings(): Promise<AdmitCardSetting[]> {
+  const raw = await readSetting<unknown>(KEYS.ADMIT_CARD_SETTINGS, []);
+  return Array.isArray(raw) ? (raw as AdmitCardSetting[]) : [];
+}
+
+export async function saveAdmitCardSettings(list: AdmitCardSetting[]): Promise<void> {
+  await writeSetting(KEYS.ADMIT_CARD_SETTINGS, list);
+}
+
+export function findAdmitCardSetting(
+  settings: AdmitCardSetting[],
+  examId: string,
+  className: string,
+): AdmitCardSetting | null {
+  const exact = settings.find(
+    (s) => s.examId === examId && s.className.toLowerCase() === className.toLowerCase(),
+  );
+  if (exact) return exact;
+  return settings.find((s) => s.examId === examId && s.className === "ALL") ?? null;
+}
+
+export async function getAdmitCardExceptions(): Promise<AdmitCardException[]> {
+  const raw = await readSetting<unknown>(KEYS.ADMIT_CARD_EXCEPTIONS, []);
+  return Array.isArray(raw) ? (raw as AdmitCardException[]) : [];
+}
+
+export async function saveAdmitCardExceptions(list: AdmitCardException[]): Promise<void> {
+  await writeSetting(KEYS.ADMIT_CARD_EXCEPTIONS, list);
+}
+
+// ─── Audit Log ────────────────────────────────────────────────────────────────
+export async function getPortalAuditLog(): Promise<StudentPortalAuditEntry[]> {
+  const raw = await readSetting<unknown>(KEYS.AUDIT_LOG, []);
+  return Array.isArray(raw) ? (raw as StudentPortalAuditEntry[]) : [];
+}
+
+export async function appendPortalAuditLog(entry: Omit<StudentPortalAuditEntry, "id" | "timestamp">): Promise<void> {
+  const log = await getPortalAuditLog();
+  log.unshift({
+    id: makeId("audit"),
+    ...entry,
+    timestamp: new Date().toISOString(),
+  });
+  await writeSetting(KEYS.AUDIT_LOG, log.slice(0, 300));
+}
+
+// ─── Academic Content Stores ──────────────────────────────────────────────────
+export async function getStudyMaterials(): Promise<StudyMaterialItem[]> {
+  const raw = await readSetting<unknown>(KEYS.STUDY_MATERIALS, []);
+  return Array.isArray(raw) ? (raw as StudyMaterialItem[]) : [];
+}
+export async function saveStudyMaterials(items: StudyMaterialItem[]): Promise<void> {
+  await writeSetting(KEYS.STUDY_MATERIALS, items);
+}
+
+export async function getHomeworkAssignments(): Promise<HomeworkAssignment[]> {
+  const raw = await readSetting<unknown>(KEYS.HOMEWORK, []);
+  return Array.isArray(raw) ? (raw as HomeworkAssignment[]) : [];
+}
+export async function saveHomeworkAssignments(items: HomeworkAssignment[]): Promise<void> {
+  await writeSetting(KEYS.HOMEWORK, items);
+}
+
+export async function getHomeworkSubmissions(): Promise<HomeworkSubmission[]> {
+  const raw = await readSetting<unknown>(KEYS.HOMEWORK_SUBMISSIONS, []);
+  return Array.isArray(raw) ? (raw as HomeworkSubmission[]) : [];
+}
+export async function saveHomeworkSubmissions(items: HomeworkSubmission[]): Promise<void> {
+  await writeSetting(KEYS.HOMEWORK_SUBMISSIONS, items);
+}
+
+export async function getClassRoutines(): Promise<ClassRoutineEntry[]> {
+  const raw = await readSetting<unknown>(KEYS.CLASS_ROUTINES, []);
+  return Array.isArray(raw) ? (raw as ClassRoutineEntry[]) : [];
+}
+export async function saveClassRoutines(items: ClassRoutineEntry[]): Promise<void> {
+  await writeSetting(KEYS.CLASS_ROUTINES, items);
+}
+
+export async function getSchoolNotices(): Promise<SchoolNotice[]> {
+  const raw = await readSetting<unknown>(KEYS.NOTICES, []);
+  return Array.isArray(raw) ? (raw as SchoolNotice[]) : [];
+}
+export async function saveSchoolNotices(items: SchoolNotice[]): Promise<void> {
+  await writeSetting(KEYS.NOTICES, items);
+}
+
+export async function addSystemNotice(notice: Omit<SchoolNotice, "id" | "createdAt">): Promise<SchoolNotice> {
+  const notices = await getSchoolNotices();
+  const created: SchoolNotice = {
+    id: makeId("notice"),
+    ...notice,
+    createdAt: new Date().toISOString(),
+  };
+  notices.unshift(created);
+  await saveSchoolNotices(notices.slice(0, 200));
+  return created;
+}
+
+export async function getSchoolHolidays(): Promise<SchoolHoliday[]> {
+  const raw = await readSetting<unknown>(KEYS.HOLIDAYS, []);
+  return Array.isArray(raw) ? (raw as SchoolHoliday[]) : [];
+}
+export async function saveSchoolHolidays(items: SchoolHoliday[]): Promise<void> {
+  await writeSetting(KEYS.HOLIDAYS, items);
+}
+
+export async function getDocumentBranding(): Promise<Record<string, string | null>> {
+  const raw = await readSetting<Record<string, string | null>>(KEYS.DOCUMENT_BRANDING, {
+    logoDataUrl: null,
+    signatureDataUrl: null,
+    principalSignatureDataUrl: null,
+    teacherSignatureDataUrl: null,
+    examInChargeSignatureDataUrl: null,
+  });
+  return raw;
+}
+
+// ─── Strict Server-Side Fee Clearance Calculator ──────────────────────────────
+function isConfirmedFeeRecord(rec: any): boolean {
+  const amount = Number(rec?.amount ?? 0);
+  if (!Number.isFinite(amount) || amount <= 0) return false;
+  const status = String(rec?.status ?? "confirmed").toLowerCase().trim();
+  if (["pending", "failed", "cancelled", "canceled", "rejected", "waived"].includes(status)) {
+    return false;
+  }
+  return true;
+}
+
+function isAnnualFeeRecord(rec: any, additionalTypeIds?: Set<string>, additionalTypeNames?: Set<string>): boolean {
+  if (rec?.feeCategory === "annual") return true;
+  if (rec?.feeCategory === "additional") return false;
+  const typeId = String(rec?.feeTypeId ?? "").trim();
+  const typeName = String(rec?.feeTypeName ?? "").toLowerCase().trim();
+  if (typeName.includes("annual fee") || typeName.includes("tuition")) return true;
+  if (typeId && additionalTypeIds?.has(typeId)) return false;
+  if (typeName && additionalTypeNames?.has(typeName)) return false;
+  // Legacy records without feeCategory or explicit additional feeType default to annual fee
+  return true;
+}
+
+export function calculateStudentFeeClearance(
+  student: any,
+  allFeeRecords: any[],
+  allFeeTypes: any[],
+  admitSetting?: Pick<AdmitCardSetting, "requiredFeeScope" | "requiredFeeTypeIds" | "previousDuesRequired"> | null,
+): FeeClearanceSummary {
+  const annualFee = Math.max(0, Number(student?.annualFee ?? 0) || 0);
+  const discountType = student?.discountType === "percent" ? "percent" : "fixed";
+  const discountValue = Math.max(0, Number(student?.discountValue ?? 0) || 0);
+  const discountAmount =
+    discountType === "percent"
+      ? Math.round((annualFee * Math.min(100, discountValue)) / 100)
+      : Math.min(annualFee, discountValue);
+  const netAnnualPayable = Math.max(0, annualFee - discountAmount);
+
+  const studentRecords = allFeeRecords
+    .filter((rec) => String(rec?.studentId) === String(student?.id) && isConfirmedFeeRecord(rec))
+    .sort((a, b) => String(b?.date ?? "").localeCompare(String(a?.date ?? "")));
+
+  const additionalTypeIds = new Set(
+    allFeeTypes
+      .filter((ft) => ft?.category === "additional" || (!ft?.category && !String(ft?.name ?? "").toLowerCase().includes("annual fee")))
+      .map((ft) => String(ft.id)),
+  );
+  const additionalTypeNames = new Set(
+    allFeeTypes
+      .filter((ft) => ft?.category === "additional" || (!ft?.category && !String(ft?.name ?? "").toLowerCase().includes("annual fee")))
+      .map((ft) => String(ft?.name ?? "").toLowerCase().trim())
+      .filter(Boolean),
+  );
+
+  const annualPaid = studentRecords
+    .filter((rec) => isAnnualFeeRecord(rec, additionalTypeIds, additionalTypeNames))
+    .reduce((sum, rec) => sum + Number(rec.amount || 0), 0);
+
+  const scope: RequiredFeeScope = admitSetting?.requiredFeeScope ?? "annual";
+  const requiredTypeIds = new Set(
+    Array.isArray(admitSetting?.requiredFeeTypeIds) ? admitSetting!.requiredFeeTypeIds.map(String) : [],
+  );
+
+  // Additional fee obligations configured by Admin
+  let additionalFeesApplicable = 0;
+  let additionalPaid = 0;
+
+  if (scope === "all_applicable" || scope === "selected_fee_types") {
+    const applicableTypes = allFeeTypes.filter((ft) => {
+      if (ft?.waived || ft?.cancelled) return false;
+      const isAdd = ft?.category === "additional" || !String(ft?.name ?? "").toLowerCase().includes("annual fee");
+      if (!isAdd) return false;
+      if (scope === "selected_fee_types") {
+        return requiredTypeIds.has(String(ft.id));
+      }
+      return true;
+    });
+
+    for (const ft of applicableTypes) {
+      const feeAmt = Math.max(0, Number(ft?.amount ?? 0) || 0);
+      additionalFeesApplicable += feeAmt;
+      const paidForType = studentRecords
+        .filter(
+          (rec) =>
+            !isAnnualFeeRecord(rec, additionalTypeIds, additionalTypeNames) &&
+            (String(rec.feeTypeId ?? "") === String(ft.id) ||
+              String(rec.feeTypeName ?? "").toLowerCase() === String(ft.name ?? "").toLowerCase()),
+        )
+        .reduce((sum, rec) => sum + Number(rec.amount || 0), 0);
+      additionalPaid += Math.min(feeAmt, paidForType);
+    }
+  } else {
+    // Even in annual scope, track additional payments for display history without lowering annual obligation
+    additionalPaid = 0;
+  }
+
+  const previousDues = Math.max(
+    0,
+    Number(student?.previousDues ?? 0) || 0,
+    Number(admitSetting?.previousDuesRequired ?? 0) || 0,
+  );
+
+  const totalApplicableFees = netAnnualPayable + additionalFeesApplicable + previousDues;
+  const totalPaidForObligations = Math.min(netAnnualPayable, annualPaid) + additionalPaid;
+  const extraAnnualSurplus = Math.max(0, annualPaid - netAnnualPayable);
+  const totalPaid = totalPaidForObligations + Math.min(previousDues, extraAnnualSurplus);
+  const pendingAmount = Math.max(0, totalApplicableFees - totalPaid);
+
+  const feeStatus: "fully_paid" | "partially_paid" | "pending" =
+    totalApplicableFees === 0 || pendingAmount === 0
+      ? "fully_paid"
+      : totalPaid > 0
+        ? "partially_paid"
+        : "pending";
+
+  const confirmedPayments = studentRecords.map((rec) => ({
+    id: String(rec.id),
+    date: String(rec.date ?? ""),
+    amount: Number(rec.amount ?? 0),
+    feeTypeName: String(rec.feeTypeName ?? rec.description ?? "Fee Payment"),
+    feeCategory: String(rec.feeCategory ?? (isAnnualFeeRecord(rec, additionalTypeIds, additionalTypeNames) ? "annual" : "additional")),
+    receiptNumber: String(rec.receiptNumber ?? ""),
+    paymentMethod: String(rec.paymentMethod ?? "Cash"),
+    description: String(rec.description ?? ""),
+  }));
+
+  return {
+    annualFee,
+    discountAmount,
+    netAnnualPayable,
+    additionalFeesApplicable,
+    previousDues,
+    totalApplicableFees,
+    annualPaid,
+    additionalPaid,
+    totalPaid,
+    pendingAmount,
+    feeStatus,
+    isCleared: pendingAmount === 0,
+    confirmedPayments,
+  };
+}
+
+// ─── Academic Helpers ─────────────────────────────────────────────────────────
+export function getExamSubjectsForClassServer(exam: any, className: string): string[] {
+  if (Array.isArray(exam?.classSubjects) && exam.classSubjects.length > 0) {
+    const match = exam.classSubjects.find(
+      (cs: any) => String(cs?.class ?? "").toLowerCase() === className.toLowerCase(),
+    );
+    if (match && Array.isArray(match.subjects)) return match.subjects.map(String);
+  }
+  return Array.isArray(exam?.subjects) ? exam.subjects.map(String) : [];
+}
+
+export function getExamScheduleForClassServer(exam: any, className: string): any[] {
+  if (Array.isArray(exam?.classSubjects) && exam.classSubjects.length > 0) {
+    const match = exam.classSubjects.find(
+      (cs: any) => String(cs?.class ?? "").toLowerCase() === className.toLowerCase(),
+    );
+    if (match) {
+      return match.subjectSchedule ?? match.subjectSchedules ?? exam.subjectSchedule ?? [];
+    }
+  }
+  return Array.isArray(exam?.subjectSchedule) ? exam.subjectSchedule : [];
+}
+
+export function examAppliesToClass(exam: any, className: string): boolean {
+  const cls = className.toLowerCase();
+  if (Array.isArray(exam?.classSubjects) && exam.classSubjects.length > 0) {
+    return exam.classSubjects.some((cs: any) => String(cs?.class ?? "").toLowerCase() === cls);
+  }
+  return String(exam?.class ?? "").toLowerCase() === cls;
+}
+
+export function computeGrade(percentage: number): string {
+  if (percentage >= 90) return "A+";
+  if (percentage >= 80) return "A";
+  if (percentage >= 70) return "B+";
+  if (percentage >= 60) return "B";
+  if (percentage >= 50) return "C";
+  if (percentage >= 30) return "D";
+  return "F";
+}
+
+export function getCurrentAcademicSession(): string {
+  const now = new Date();
+  const y = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+  return `${y}-${String((y + 1) % 100).padStart(2, "0")}`;
+}
+
+export function createEntityId(prefix: string): string {
+  return makeId(prefix);
+}

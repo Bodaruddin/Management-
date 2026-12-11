@@ -146,7 +146,7 @@ function RootLayoutNav() {
 
   // Register push token for teachers and admins
   useEffect(() => {
-    if (Platform.OS === 'web' || !user || isAndroidExpoGo()) return;
+    if (Platform.OS === 'web' || !user || user.role === 'student' || isAndroidExpoGo()) return;
     let mounted = true;
 
     const registerDevice = async () => {
@@ -197,6 +197,8 @@ function RootLayoutNav() {
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="login" options={{ animation: 'fade' }} />
         <Stack.Screen name="teacher" />
+        <Stack.Screen name="student" />
+        <Stack.Screen name="admin-student-portal" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="messaging" options={{ animation: 'slide_from_bottom' }} />
         <Stack.Screen name="db-manager" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="notifications" options={{ animation: 'slide_from_right' }} />

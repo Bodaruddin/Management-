@@ -23,6 +23,7 @@ import inactivationRequestsRouter from "./inactivationRequests";
 import settingsRouter from "./settings";
 import teacherAttendanceRouter from "./teacherAttendance";
 import notificationsRouter from "./notifications";
+import studentPortalRouter from "./studentPortal";
 
 const router: IRouter = Router();
 
@@ -50,5 +51,6 @@ router.use(inactivationRequestsRouter);
 router.use(settingsRouter);
 router.use(teacherAttendanceRouter);
 router.use(notificationsRouter);
+router.use(studentPortalRouter);
 
 export default router;
