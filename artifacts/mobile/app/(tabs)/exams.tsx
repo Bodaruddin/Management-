@@ -20,8 +20,9 @@ import {
 import EmptyState from '@/components/EmptyState';
 import PremiumAlert from '@/components/PremiumAlert';
 import { SCHOOL_INFO } from '@/constants/schoolInfo';
+import ExamSheetGeneratorView from '@/components/ExamSheetGeneratorView';
 
-type Screen = 'list' | 'results' | 'classSelect' | 'marks' | 'marksheet' | 'subjects' | 'finalResults';
+type Screen = 'list' | 'results' | 'classSelect' | 'marks' | 'marksheet' | 'subjects' | 'finalResults' | 'seatLabels' | 'attendanceSheet';
 
 interface ClassAssignment {
   class: string;
@@ -1746,6 +1747,20 @@ export default function ExamsScreen() {
     );
   }
 
+  // ── Seat Labels & Exam Attendance Sheet Generator Views ──────────────────
+  if (screen === 'seatLabels' || screen === 'attendanceSheet') {
+    return (
+      <ExamSheetGeneratorView
+        mode={screen}
+        exams={exams}
+        students={students}
+        classes={classes}
+        documentBranding={documentBranding}
+        onBack={() => setScreen('list')}
+      />
+    );
+  }
+
   // ── Exam List View ────────────────────────────────────────────────────────
   return (
     <View style={[s.root, { backgroundColor: colors.background }]}>
@@ -1763,63 +1778,105 @@ export default function ExamsScreen() {
         </View>
       </View>
 
-      {/* ── Quick Actions ── */}
-      <View style={{ paddingHorizontal: 16, paddingTop: 14, paddingBottom: 4 }}>
-        <Text style={[qa.sectionLabel, { color: colors.mutedForeground }]}>QUICK ACTIONS</Text>
-        <View style={qa.actionRow}>
-          <TouchableOpacity
-            style={[qa.card, qa.compactCard, { backgroundColor: colors.success + '12', borderColor: colors.success + '30' }]}
-            onPress={() => { setFrReportKind('combined'); setFrExamIds([]); setFrClass(null); setScreen('finalResults'); }}
-            activeOpacity={0.82}
-          >
-            <View style={qa.compactTop}>
-              <View style={[qa.compactIconWrap, { backgroundColor: colors.success }]}>
-                <Feather name="award" size={17} color="#fff" />
-              </View>
-              <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
-            </View>
-            <Text style={[qa.compactCardTitle, { color: colors.text }]} numberOfLines={2}>
-              Combined Results
-            </Text>
-            <Text style={[qa.compactCardSub, { color: colors.mutedForeground }]} numberOfLines={3}>
-              Select exams and download a PDF.
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            testID="download-class-all-exam-marks"
-            style={[qa.card, qa.compactCard, { backgroundColor: colors.primary + '10', borderColor: colors.primary + '30' }]}
-            onPress={() => {
-              setFrReportKind('classMarks');
-              setFrExamIds([]);
-              setFrClass(null);
-              setScreen('finalResults');
-            }}
-            activeOpacity={0.82}
-          >
-            <View style={qa.compactTop}>
-              <View style={[qa.compactIconWrap, { backgroundColor: colors.primary }]}>
-                <Feather name="download" size={17} color="#fff" />
-              </View>
-              <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
-            </View>
-            <Text style={[qa.compactCardTitle, { color: colors.text }]} numberOfLines={2}>
-              Class All Marks
-            </Text>
-            <Text style={[qa.compactCardSub, { color: colors.mutedForeground }]} numberOfLines={3}>
-              Select exams, choose a class, and download.
-            </Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-
-      <View style={{ paddingHorizontal: 16, paddingTop: 14 }}>
-        <Text style={[qa.sectionLabel, { color: colors.mutedForeground }]}>ALL EXAMS</Text>
-      </View>
-
       <FlatList
         data={[...exams].sort((a, b) => b.date.localeCompare(a.date))}
         keyExtractor={i => i.id}
-        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 8, paddingBottom: botPad, flexGrow: 1 }}
+        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 14, paddingBottom: botPad, flexGrow: 1 }}
+        ListHeaderComponent={
+          <View>
+            {/* ── Quick Actions (2×2 Grid) ── */}
+            <Text style={[qa.sectionLabel, { color: colors.mutedForeground }]}>QUICK ACTIONS</Text>
+            <View style={qa.actionRow}>
+              <TouchableOpacity
+                style={[qa.card, qa.compactCard, { backgroundColor: colors.success + '12', borderColor: colors.success + '30' }]}
+                onPress={() => { setFrReportKind('combined'); setFrExamIds([]); setFrClass(null); setScreen('finalResults'); }}
+                activeOpacity={0.82}
+              >
+                <View style={qa.compactTop}>
+                  <View style={[qa.compactIconWrap, { backgroundColor: colors.success }]}>
+                    <Feather name="award" size={17} color="#fff" />
+                  </View>
+                  <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
+                </View>
+                <Text style={[qa.compactCardTitle, { color: colors.text }]} numberOfLines={2}>
+                  Combined Results
+                </Text>
+                <Text style={[qa.compactCardSub, { color: colors.mutedForeground }]} numberOfLines={3}>
+                  Select exams and download a PDF.
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                testID="download-class-all-exam-marks"
+                style={[qa.card, qa.compactCard, { backgroundColor: colors.primary + '10', borderColor: colors.primary + '30' }]}
+                onPress={() => {
+                  setFrReportKind('classMarks');
+                  setFrExamIds([]);
+                  setFrClass(null);
+                  setScreen('finalResults');
+                }}
+                activeOpacity={0.82}
+              >
+                <View style={qa.compactTop}>
+                  <View style={[qa.compactIconWrap, { backgroundColor: colors.primary }]}>
+                    <Feather name="download" size={17} color="#fff" />
+                  </View>
+                  <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
+                </View>
+                <Text style={[qa.compactCardTitle, { color: colors.text }]} numberOfLines={2}>
+                  Class All Marks
+                </Text>
+                <Text style={[qa.compactCardSub, { color: colors.mutedForeground }]} numberOfLines={3}>
+                  Select exams, choose a class, and download.
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={[qa.actionRow, { marginTop: 10 }]}>
+              <TouchableOpacity
+                testID="download-exam-seat-labels"
+                style={[qa.card, qa.compactCard, { backgroundColor: '#7C3AED12', borderColor: '#7C3AED33' }]}
+                onPress={() => setScreen('seatLabels')}
+                activeOpacity={0.82}
+              >
+                <View style={qa.compactTop}>
+                  <View style={[qa.compactIconWrap, { backgroundColor: '#7C3AED' }]}>
+                    <Feather name="grid" size={17} color="#fff" />
+                  </View>
+                  <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
+                </View>
+                <Text style={[qa.compactCardTitle, { color: colors.text }]} numberOfLines={2}>
+                  Seat Labels
+                </Text>
+                <Text style={[qa.compactCardSub, { color: colors.mutedForeground }]} numberOfLines={3}>
+                  Download or print A4 desk seat label sheets.
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                testID="download-exam-attendance-sheet"
+                style={[qa.card, qa.compactCard, { backgroundColor: '#D9770614', borderColor: '#D9770638' }]}
+                onPress={() => setScreen('attendanceSheet')}
+                activeOpacity={0.82}
+              >
+                <View style={qa.compactTop}>
+                  <View style={[qa.compactIconWrap, { backgroundColor: '#D97706' }]}>
+                    <Feather name="clipboard" size={17} color="#fff" />
+                  </View>
+                  <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
+                </View>
+                <Text style={[qa.compactCardTitle, { color: colors.text }]} numberOfLines={2}>
+                  Attendance Sheet
+                </Text>
+                <Text style={[qa.compactCardSub, { color: colors.mutedForeground }]} numberOfLines={3}>
+                  Download or print A4 exam attendance sheets.
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ paddingTop: 18, paddingBottom: 4 }}>
+              <Text style={[qa.sectionLabel, { color: colors.mutedForeground }]}>ALL EXAMS</Text>
+            </View>
+          </View>
+        }
         ListEmptyComponent={<EmptyState icon="book-open" title="No Exams" subtitle="Create your first exam" onAction={openCreateExam} actionLabel="Create Exam" />}
         renderItem={({ item: exam }) => {
           const activeStudentIds = new Set(students.filter(isActiveStudent).map(student => student.id));
