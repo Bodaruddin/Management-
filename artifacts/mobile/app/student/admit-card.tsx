@@ -14,9 +14,10 @@ import { useAuth } from '@/context/AuthContext';
 import { useColors } from '@/hooks/useColors';
 import StudentScreenHeader from '@/components/StudentScreenHeader';
 import StudentBottomNav from '@/components/StudentBottomNav';
+import StudentOfflineBanner from '@/components/StudentOfflineBanner';
 import StudentAccessGate from '@/components/StudentAccessGate';
 import PDFSavedModal from '@/components/PDFSavedModal';
-import { formatRupees, studentApiFetch } from '@/utils/studentApi';
+import { formatRupees, readStudentCache, studentApiFetch } from '@/utils/studentApi';
 import { buildStudentAdmitCardHtml } from '@/utils/studentDocumentPdf';
 import { downloadHtmlAsPdf } from '@/utils/pdfExport';
 
@@ -25,6 +26,7 @@ export default function StudentAdmitCardScreen() {
   const { authenticatedFetch } = useAuth();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [offlineMeta, setOfflineMeta] = useState<{ offline: boolean; cachedAt?: string | null }>({ offline: false });
   const [admitCards, setAdmitCards] = useState<any[]>([]);
   const [blockedMsg, setBlockedMsg] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
@@ -35,11 +37,16 @@ export default function StudentAdmitCardScreen() {
 
   const load = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
-    else setLoading(true);
+    else {
+      const cached = await readStudentCache('/student/admit-cards');
+      if (cached?.data && Array.isArray(cached.data.admitCards)) { setAdmitCards(cached.data.admitCards); setLoading(false); }
+      else setLoading(true);
+    }
     setBlockedMsg(null);
     const res = await studentApiFetch(authenticatedFetch, '/student/admit-cards');
     if (res.ok && res.data) {
       setAdmitCards(Array.isArray(res.data.admitCards) ? res.data.admitCards : []);
+      setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
     } else if (res.isAccessDisabled) {
       setBlockedMsg(res.message || null);
     } else {
@@ -90,6 +97,7 @@ export default function StudentAdmitCardScreen() {
         contentContainerStyle={styles.body}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}
       >
+        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} />
         {loading ? (
           <ActivityIndicator size="large" color="#059669" style={{ marginTop: 40 }} />
         ) : blockedMsg ? (
@@ -115,7 +123,7 @@ export default function StudentAdmitCardScreen() {
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.examName, { color: colors.text }]}>{card.examName}</Text>
                     <Text style={[styles.examMeta, { color: colors.mutedForeground }]}>
-                      Class {card.className} • Exam Date: {card.examDate || 'TBA'}
+                      {/^class\s+/i.test(String(card.className || '')) ? card.className : `Class ${card.className}`} • Exam Date: {card.examDate || 'TBA'}
                     </Text>
                   </View>
                   <View

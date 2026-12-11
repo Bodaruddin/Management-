@@ -4,6 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getApiBase } from '@/constants/api';
 import { setAuthTokenGetter } from '@workspace/api-client-react';
 import { loadCachedAppState } from '@/utils/offlineSync';
+import { clearAllStudentCaches } from '@/utils/studentApi';
 
 export interface AuthUser {
   id: string;

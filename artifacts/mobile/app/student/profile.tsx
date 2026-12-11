@@ -19,7 +19,8 @@ import { useAuth } from '@/context/AuthContext';
 import { useColors } from '@/hooks/useColors';
 import StudentScreenHeader from '@/components/StudentScreenHeader';
 import StudentBottomNav from '@/components/StudentBottomNav';
-import { studentApiFetch } from '@/utils/studentApi';
+import StudentOfflineBanner from '@/components/StudentOfflineBanner';
+import { formatClassLabel, readStudentCache, studentApiFetch } from '@/utils/studentApi';
 
 export default function StudentProfileScreen() {
   const colors = useColors();
@@ -27,6 +28,7 @@ export default function StudentProfileScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [profile, setProfile] = useState<any>(null);
+  const [offlineMeta, setOfflineMeta] = useState<{ offline: boolean; cachedAt?: string | null }>({ offline: false });
   const [passModal, setPassModal] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -35,14 +37,27 @@ export default function StudentProfileScreen() {
 
   const load = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
-    else setLoading(true);
-    const res = await studentApiFetch(authenticatedFetch, '/student/profile');
-    if (res.ok && res.data?.profile) {
-      setProfile(res.data.profile);
+    else {
+      const cached = await readStudentCache('/student/profile', user?.id);
+      const cachedProfile = cached?.data?.student ?? cached?.data?.profile;
+      if (cachedProfile) {
+        setProfile(cachedProfile);
+        setLoading(false);
+      } else {
+        setLoading(true);
+      }
+    }
+    const res = await studentApiFetch(authenticatedFetch, '/student/profile', undefined, { studentId: user?.id });
+    const fetched = res.data?.student ?? res.data?.profile ?? null;
+    if (res.ok && fetched) {
+      setProfile(fetched);
+      setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
+    } else if (!res.ok) {
+      setOfflineMeta({ offline: true, cachedAt: null });
     }
     setLoading(false);
     setRefreshing(false);
-  }, [authenticatedFetch]);
+  }, [authenticatedFetch, user?.id]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -92,14 +107,17 @@ export default function StudentProfileScreen() {
     photo: user?.photo ?? null,
   };
 
+  const classLabel = formatClassLabel(p.class, p.section);
+
   const fields: Array<{ label: string; value: string; icon: keyof typeof Feather.glyphMap }> = [
     { label: 'Student Login ID', value: p.studentLoginId || '—', icon: 'key' },
-    { label: 'Class & Section', value: `${p.class || '—'}${p.section ? ` (${p.section})` : ''}`, icon: 'book' },
+    { label: 'Class & Section', value: classLabel, icon: 'book' },
     { label: 'Roll Number', value: p.rollNumber || '—', icon: 'hash' },
     { label: 'Admission Number', value: p.admissionNo || '—', icon: 'file-text' },
     { label: 'Father’s Name', value: p.fatherName || '—', icon: 'user' },
     { label: 'Mother’s Name', value: p.motherName || '—', icon: 'user' },
     { label: 'Date of Birth', value: p.dateOfBirth || '—', icon: 'calendar' },
+    { label: 'Gender', value: p.gender || '—', icon: 'info' },
     { label: 'Phone', value: p.mobileNumber || p.phone || p.parentPhone || '—', icon: 'phone' },
     { label: 'Address', value: p.address || '—', icon: 'map-pin' },
     { label: 'Academic Session', value: p.academicSession || '2026-27', icon: 'award' },
@@ -112,6 +130,8 @@ export default function StudentProfileScreen() {
         contentContainerStyle={styles.body}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}
       >
+        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} />
+
         {loading && !profile ? (
           <ActivityIndicator size="large" color="#4F46E5" style={{ marginTop: 40 }} />
         ) : (
@@ -128,7 +148,7 @@ export default function StudentProfileScreen() {
               </View>
               <Text style={[styles.name, { color: colors.text }]}>{p.name}</Text>
               <Text style={[styles.sub, { color: colors.mutedForeground }]}>
-                Class {p.class || '—'} • Roll No. {p.rollNumber || '—'} • ID: {p.studentLoginId}
+                {classLabel} • Roll No. {p.rollNumber || '—'} • ID: {p.studentLoginId}
               </Text>
             </View>
 
@@ -163,30 +183,9 @@ export default function StudentProfileScreen() {
         <View style={styles.modalBackdrop}>
           <View style={[styles.modalCard, { backgroundColor: colors.card }]}>
             <Text style={[styles.modalTitle, { color: colors.text }]}>Change Password</Text>
-            <TextInput
-              style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.muted }]}
-              value={currentPassword}
-              onChangeText={setCurrentPassword}
-              placeholder="Current Password"
-              placeholderTextColor={colors.mutedForeground}
-              secureTextEntry
-            />
-            <TextInput
-              style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.muted }]}
-              value={newPassword}
-              onChangeText={setNewPassword}
-              placeholder="New Password (min 4 characters)"
-              placeholderTextColor={colors.mutedForeground}
-              secureTextEntry
-            />
-            <TextInput
-              style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.muted }]}
-              value={confirmPassword}
-              onChangeText={setConfirmPassword}
-              placeholder="Confirm New Password"
-              placeholderTextColor={colors.mutedForeground}
-              secureTextEntry
-            />
+            <TextInput style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.muted }]} value={currentPassword} onChangeText={setCurrentPassword} placeholder="Current Password" placeholderTextColor={colors.mutedForeground} secureTextEntry />
+            <TextInput style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.muted }]} value={newPassword} onChangeText={setNewPassword} placeholder="New Password (min 4 characters)" placeholderTextColor={colors.mutedForeground} secureTextEntry />
+            <TextInput style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.muted }]} value={confirmPassword} onChangeText={setConfirmPassword} placeholder="Confirm New Password" placeholderTextColor={colors.mutedForeground} secureTextEntry />
             <View style={styles.modalActions}>
               <TouchableOpacity style={styles.cancelBtn} onPress={() => setPassModal(false)}>
                 <Text style={styles.cancelText}>Cancel</Text>
@@ -218,25 +217,9 @@ const styles = StyleSheet.create({
   iconCircle: { width: 34, height: 34, borderRadius: 10, backgroundColor: '#EEF2FF', alignItems: 'center', justifyContent: 'center' },
   lbl: { fontSize: 11.5, fontWeight: '700' },
   val: { fontSize: 14, fontWeight: '700', marginTop: 1 },
-  primaryBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: '#4F46E5',
-    borderRadius: 14,
-    paddingVertical: 14,
-  },
+  primaryBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: '#4F46E5', borderRadius: 14, paddingVertical: 14 },
   primaryBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
-  logoutBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: '#FEE2E2',
-    borderRadius: 14,
-    paddingVertical: 14,
-  },
+  logoutBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: '#FEE2E2', borderRadius: 14, paddingVertical: 14 },
   logoutBtnText: { color: '#DC2626', fontSize: 15, fontWeight: '800' },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.55)', justifyContent: 'center', padding: 20 },
   modalCard: { borderRadius: 20, padding: 20, gap: 10, maxWidth: 440, width: '100%', alignSelf: 'center' },

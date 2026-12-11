@@ -132,11 +132,16 @@ function buildStudentExamResultPayload(student: any, exam: any, result: any) {
     const obtainedMarks = Number(marksMap[subject] ?? 0) || 0;
     const passMarks = Math.ceil(fullMarks * 0.3);
     const passed = obtainedMarks >= passMarks;
+    const subjectPct = fullMarks > 0 ? Number(((obtainedMarks / fullMarks) * 100).toFixed(1)) : 0;
+    const subjectGrade = passed ? computeGrade(subjectPct) : "F";
     return {
+      name: subject,
       subject,
       fullMarks,
       obtainedMarks,
       passMarks,
+      percentage: subjectPct,
+      grade: subjectGrade,
       passed,
     };
   });
@@ -416,25 +421,28 @@ router.get("/student/profile", async (req, res) => {
   const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
   if (!ctx) return;
   const { student, credential } = ctx;
+  const profilePayload = {
+    id: String(student.id),
+    studentLoginId: credential.studentLoginId,
+    name: String(student.name ?? ""),
+    fatherName: String(student.fatherName ?? ""),
+    motherName: String(student.motherName ?? ""),
+    class: String(student.class ?? ""),
+    section: String(student.section ?? ""),
+    rollNumber: String(student.rollNumber ?? ""),
+    admissionNo: String(student.admissionNo ?? ""),
+    dateOfBirth: String(student.dateOfBirth ?? ""),
+    gender: String(student.gender ?? ""),
+    mobileNumber: String(student.mobileNumber ?? ""),
+    phone: String(student.mobileNumber ?? ""),
+    address: String(student.address ?? ""),
+    photo: student.photo ?? null,
+    status: String(student.status ?? "active"),
+    academicSession: getCurrentAcademicSession(),
+  };
   res.json({
-    student: {
-      id: String(student.id),
-      studentLoginId: credential.studentLoginId,
-      name: String(student.name ?? ""),
-      fatherName: String(student.fatherName ?? ""),
-      motherName: String(student.motherName ?? ""),
-      class: String(student.class ?? ""),
-      section: String(student.section ?? ""),
-      rollNumber: String(student.rollNumber ?? ""),
-      admissionNo: String(student.admissionNo ?? ""),
-      dateOfBirth: String(student.dateOfBirth ?? ""),
-      gender: String(student.gender ?? ""),
-      mobileNumber: String(student.mobileNumber ?? ""),
-      address: String(student.address ?? ""),
-      photo: student.photo ?? null,
-      status: String(student.status ?? "active"),
-      academicSession: getCurrentAcademicSession(),
-    },
+    student: profilePayload,
+    profile: profilePayload,
   });
 });
 
@@ -559,6 +567,22 @@ router.get("/student/results/:examId/marksheet", async (req, res) => {
   }
 
   const result = buildStudentExamResultPayload(ctx.student, exam, rec);
+  const classmates = ctx.allStudents.filter(
+    (s: any) => String(s.class ?? "").toLowerCase() === String(ctx.student.class ?? "").toLowerCase(),
+  );
+  const classScores = classmates
+    .map((st: any) => {
+      const r = resultsAll.find(
+        (row: any) => String(row.examId) === examId && String(row.studentId) === String(st.id),
+      );
+      if (!r) return null;
+      const built = buildStudentExamResultPayload(st, exam, r);
+      return { studentId: String(st.id), total: built.totalObtainedMarks, pct: built.percentage };
+    })
+    .filter(Boolean)
+    .sort((a: any, b: any) => b.total - a.total || b.pct - a.pct);
+  const rankIdx = classScores.findIndex((c: any) => c.studentId === String(ctx.student.id));
+
   res.json({
     student: {
       id: String(ctx.student.id),
@@ -570,10 +594,15 @@ router.get("/student/results/:examId/marksheet", async (req, res) => {
       rollNumber: String(ctx.student.rollNumber ?? ""),
       admissionNo: String(ctx.student.admissionNo ?? ""),
       dateOfBirth: String(ctx.student.dateOfBirth ?? ""),
+      mobileNumber: String(ctx.student.mobileNumber ?? ""),
       photo: ctx.student.photo ?? null,
     },
     academicSession: getCurrentAcademicSession(),
-    result,
+    result: {
+      ...result,
+      rank: rankIdx >= 0 ? rankIdx + 1 : null,
+      totalRankedStudents: classScores.length,
+    },
     branding,
   });
 });

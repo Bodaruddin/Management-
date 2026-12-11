@@ -5,24 +5,31 @@ import { useAuth } from '@/context/AuthContext';
 import { useColors } from '@/hooks/useColors';
 import StudentScreenHeader from '@/components/StudentScreenHeader';
 import StudentBottomNav from '@/components/StudentBottomNav';
+import StudentOfflineBanner from '@/components/StudentOfflineBanner';
 import StudentAccessGate from '@/components/StudentAccessGate';
-import { studentApiFetch } from '@/utils/studentApi';
+import { readStudentCache, studentApiFetch } from '@/utils/studentApi';
 
 export default function StudentAttendanceScreen() {
   const colors = useColors();
   const { authenticatedFetch } = useAuth();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [offlineMeta, setOfflineMeta] = useState<{ offline: boolean; cachedAt?: string | null }>({ offline: false });
   const [data, setData] = useState<any>(null);
   const [blockedMsg, setBlockedMsg] = useState<string | null>(null);
 
   const load = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
-    else setLoading(true);
+    else {
+      const cached = await readStudentCache('/student/attendance');
+      if (cached?.data) { setData(cached.data); setLoading(false); }
+      else setLoading(true);
+    }
     setBlockedMsg(null);
     const res = await studentApiFetch(authenticatedFetch, '/student/attendance');
     if (res.ok && res.data) {
       setData(res.data);
+      setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
     } else if (res.isAccessDisabled) {
       setBlockedMsg(res.message || null);
     }
@@ -51,6 +58,7 @@ export default function StudentAttendanceScreen() {
         contentContainerStyle={styles.body}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}
       >
+        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} />
         {loading ? (
           <ActivityIndicator size="large" color="#4F46E5" style={{ marginTop: 40 }} />
         ) : blockedMsg ? (
