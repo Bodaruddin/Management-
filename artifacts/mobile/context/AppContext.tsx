@@ -1288,7 +1288,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // Do not load school data until a valid session and a configured database
     // are available. Clear the old user's in-memory data on logout so a later
     // login always starts from a fresh server snapshot.
-    if (!user || isSetupComplete !== true) {
+    if (!user || user.role === 'student' || isSetupComplete !== true) {
       loadedRef.current = false;
       cacheHydratedRef.current = false;
       hasCachedDataRef.current = false;
@@ -1362,7 +1362,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // so offline viewing and offline edits survive app kills and restarts.
   // Never overwrite a valid cache with empty initial DEFAULT_STATE.
   useEffect(() => {
-    if (!user || isSetupComplete !== true || !cacheHydratedRef.current) return;
+    if (!user || user.role === 'student' || isSetupComplete !== true || !cacheHydratedRef.current) return;
     if (!hasLoadedRealDataRef.current && !hasMeaningfulAppState(state)) return;
     hasLoadedRealDataRef.current = true;
     const timer = setTimeout(() => {

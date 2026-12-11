@@ -4,7 +4,7 @@ import { getAdapter } from "./dbManager.js";
 const SESSION_STORE_KEY = "auth_sessions_v1";
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
-export type AuthSessionRole = "admin" | "teacher";
+export type AuthSessionRole = "admin" | "teacher" | "student";
 
 export interface AuthSession {
   tokenHash: string;
@@ -18,7 +18,7 @@ function isAuthSession(value: unknown): value is AuthSession {
   const session = value as Partial<AuthSession>;
   return typeof session.tokenHash === "string"
     && typeof session.userId === "string"
-    && (session.role === "admin" || session.role === "teacher")
+    && (session.role === "admin" || session.role === "teacher" || session.role === "student")
     && typeof session.expiresAt === "number";
 }
 
@@ -80,6 +80,16 @@ export async function revokeTeacherSessions(teacherId: string): Promise<number> 
   const sessions = removeExpired(await readSessions());
   const remaining = sessions.filter(
     (session) => session.role !== "teacher" || session.userId !== teacherId,
+  );
+  const revokedCount = sessions.length - remaining.length;
+  await writeSessions(remaining);
+  return revokedCount;
+}
+
+export async function revokeStudentSessions(studentId: string): Promise<number> {
+  const sessions = removeExpired(await readSessions());
+  const remaining = sessions.filter(
+    (session) => session.role !== "student" || session.userId !== studentId,
   );
   const revokedCount = sessions.length - remaining.length;
   await writeSessions(remaining);

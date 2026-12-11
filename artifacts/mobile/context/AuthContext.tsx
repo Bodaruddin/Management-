@@ -9,7 +9,12 @@ export interface AuthUser {
   id: string;
   name: string;
   username: string;
-  role: 'admin' | 'teacher';
+  role: 'admin' | 'teacher' | 'student';
+  studentLoginId?: string;
+  studentClass?: string;
+  studentSection?: string;
+  rollNumber?: string;
+  photo?: string | null;
   linkedTeacherId?: string | null;
   isAdminTeacher?: boolean;
   adminId?: string;
@@ -31,8 +36,9 @@ interface AuthContextType {
   user: AuthUser | null;
   isLoading: boolean;
   authenticatedFetch: (path: string, init?: RequestInit) => Promise<Response>;
-  login: (username: string, password: string, role: 'admin' | 'teacher') => Promise<{ success: boolean; error?: string }>;
+  login: (username: string, password: string, role: 'admin' | 'teacher' | 'student') => Promise<{ success: boolean; error?: string }>;
   logout: () => Promise<void>;
+  changeStudentPassword: (currentPassword: string, newPassword: string) => Promise<{ success: boolean; error?: string }>;
   changeAdminCredentials: (currentPassword: string, newUsername?: string, newPassword?: string) => Promise<{ success: boolean; error?: string }>;
   listAdminUsers: () => Promise<AdminUser[]>;
   createAdminUser: (data: { name: string; username: string; password: string; linkedTeacherId?: string | null }) => Promise<{ success: boolean; error?: string }>;
@@ -244,6 +250,45 @@ async function loginTeacher(
   }
 }
 
+async function loginStudent(
+  studentLoginId: string,
+  password: string,
+): Promise<{ success: boolean; user?: AuthUser; sessionToken?: string; error?: string }> {
+  try {
+    const res = await fetch(`${getApiBase()}/api/student/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ studentId: studentLoginId.trim(), password }),
+    });
+    if (res.status === 503) return { success: false, error: 'DATABASE_NOT_READY' };
+    if (!res.ok) {
+      return {
+        success: false,
+        error: (await readApiError(res)) ?? 'Invalid Student ID or password',
+      };
+    }
+    const data: any = await res.json();
+    if (typeof data.sessionToken !== 'string' || !data.sessionToken || !data.student?.id) {
+      return { success: false, error: 'The server could not start a secure session. Please try again.' };
+    }
+    const s = data.student;
+    const u: AuthUser = {
+      id: String(s.id),
+      name: String(s.name ?? 'Student'),
+      username: String(s.studentLoginId ?? studentLoginId.trim()),
+      role: 'student',
+      studentLoginId: String(s.studentLoginId ?? studentLoginId.trim()),
+      studentClass: String(s.class ?? ''),
+      studentSection: String(s.section ?? 'A'),
+      rollNumber: String(s.rollNumber ?? ''),
+      photo: typeof s.photo === 'string' ? s.photo : null,
+    };
+    return { success: true, user: u, sessionToken: data.sessionToken };
+  } catch {
+    return { success: false, error: 'Could not connect to server. Please try again.' };
+  }
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
@@ -398,7 +443,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(nextUser);
   };
 
-  const login = async (username: string, password: string, role: 'admin' | 'teacher'): Promise<{ success: boolean; error?: string }> => {
+  const login = async (username: string, password: string, role: 'admin' | 'teacher' | 'student'): Promise<{ success: boolean; error?: string }> => {
+    if (role === 'student') {
+      const studentResult = await loginStudent(username, password);
+      if (studentResult.success && studentResult.user && studentResult.sessionToken) {
+        await persistLogin(studentResult.user, studentResult.sessionToken);
+        return { success: true };
+      }
+      return { success: false, error: studentResult.error ?? 'Invalid Student ID or password' };
+    }
     if (role === 'admin') {
       try {
         const res = await fetch(`${getApiBase()}/api/settings/admin-credentials/verify`, {
@@ -492,6 +545,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return { success: true, revokedSessions: Number(data.revokedSessions) || 0 };
     } catch {
       return { success: false, error: 'Could not connect to the server. Please try again.' };
+    }
+  };
+
+  const changeStudentPassword = async (
+    currentPassword: string,
+    newPassword: string,
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (!user || user.role !== 'student' || !sessionToken) {
+      return { success: false, error: 'Please sign in as a student to change your password.' };
+    }
+    try {
+      const res = await fetch(`${getApiBase()}/api/student/auth/change-password`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return { success: false, error: data.error ?? 'Could not update password' };
+      return { success: true };
+    } catch {
+      return { success: false, error: 'Could not connect to server. Please try again.' };
     }
   };
 
@@ -674,7 +751,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <AuthContext.Provider value={{
-      user, isLoading, authenticatedFetch, login, logout, changeAdminCredentials, forceLogoutTeacher,
+      user, isLoading, authenticatedFetch, login, logout, changeStudentPassword, changeAdminCredentials, forceLogoutTeacher,
       listAdminUsers, createAdminUser, updateAdminUser, switchToTeacher, switchToAdmin,
     }}>
       {children}

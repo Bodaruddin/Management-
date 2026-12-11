@@ -1444,6 +1444,10 @@ export default function AdminDashboard() {
                 icon="layers" label="Branding" gradient={['#0369A1', '#6D28D9']}
                 onPress={async () => { await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setBrandingModal(true); }}
               />
+              <QuickActionItem
+                icon="book-open" label="Student Portal" gradient={['#4338CA', '#7C3AED']}
+                onPress={async () => { await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); router.push('/admin-student-portal' as any); }}
+              />
             </View>
           </View>
         </FadeSlide>

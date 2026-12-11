@@ -23,6 +23,9 @@ export default function Index() {
     return <Redirect href={isSetupComplete ? "/(tabs)" : "/db-setup"} />;
   }
 
+  if (user.role === "student") {
+    return <Redirect href={isSetupComplete ? ("/student" as any) : "/login"} />;
+  }
   return <Redirect href={isSetupComplete ? "/teacher" : "/login"} />;
 }
 

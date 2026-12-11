@@ -17,7 +17,7 @@ export default function LoginScreen() {
   const insets = useSafeAreaInsets();
   const { user, isLoading, login } = useAuth();
   const { isSetupComplete } = useDbSetup();
-  const [role, setRole] = useState<'admin' | 'teacher'>('admin');
+  const [role, setRole] = useState<'admin' | 'teacher' | 'student'>('admin');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
@@ -30,6 +30,8 @@ export default function LoginScreen() {
     if (isLoading || !user || isSetupComplete === null) return;
     if (user.role === 'admin') {
       router.replace(isSetupComplete ? '/(tabs)' : '/db-setup');
+    } else if (user.role === 'student') {
+      if (isSetupComplete) router.replace('/student' as any);
     } else {
       if (isSetupComplete) router.replace('/teacher');
       // If setup not done and a teacher session is somehow persisted, stay on login
@@ -38,7 +40,7 @@ export default function LoginScreen() {
 
   const handleLogin = async () => {
     if (!username.trim() || !password.trim()) {
-      Alert.alert('Error', 'Please enter username and password');
+      Alert.alert('Error', role === 'student' ? 'Please enter Student ID and password' : 'Please enter username and password');
       return;
     }
     setLoading(true);
@@ -49,6 +51,8 @@ export default function LoginScreen() {
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       if (role === 'admin') {
         router.replace(isSetupComplete ? '/(tabs)' : '/db-setup');
+      } else if (role === 'student') {
+        router.replace('/student' as any);
       } else {
         router.replace('/teacher');
       }
@@ -101,7 +105,7 @@ export default function LoginScreen() {
 
             {/* Role Toggle */}
             <View style={s.roleRow}>
-              {(['admin', 'teacher'] as const).map((r) => (
+              {(['admin', 'teacher', 'student'] as const).map((r) => (
                 <TouchableOpacity
                   key={r}
                   style={[s.roleBtn, role === r && s.roleBtnActive]}
@@ -109,27 +113,33 @@ export default function LoginScreen() {
                   activeOpacity={0.8}
                 >
                   <Feather
-                    name={r === 'admin' ? 'shield' : 'user'}
-                    size={16}
+                    name={r === 'admin' ? 'shield' : r === 'teacher' ? 'user' : 'book-open'}
+                    size={15}
                     color={role === r ? '#fff' : colors.mutedForeground}
                   />
                   <Text style={[s.roleBtnText, role === r && s.roleBtnTextActive]}>
-                    {r === 'admin' ? 'Admin' : 'Teacher'}
+                    {r === 'admin' ? 'Admin' : r === 'teacher' ? 'Teacher' : 'Student'}
                   </Text>
                 </TouchableOpacity>
               ))}
             </View>
 
-            {/* Username */}
+            {/* Username / Student ID */}
             <View style={s.inputGroup}>
-              <Text style={s.label}>Username</Text>
+              <Text style={s.label}>{role === 'student' ? 'Student ID' : 'Username'}</Text>
               <View style={s.inputWrap}>
-                <Feather name="user" size={18} color={colors.mutedForeground} style={s.inputIcon} />
+                <Feather name={role === 'student' ? 'hash' : 'user'} size={18} color={colors.mutedForeground} style={s.inputIcon} />
                 <TextInput
                   style={s.input}
                   value={username}
                   onChangeText={setUsername}
-                  placeholder={role === 'admin' ? 'admin' : 'Enter username'}
+                  placeholder={
+                    role === 'admin'
+                      ? 'admin'
+                      : role === 'student'
+                        ? 'Enter Student ID (e.g. STU-101)'
+                        : 'Enter username'
+                  }
                   placeholderTextColor={colors.mutedForeground}
                   autoCapitalize="none"
                   autoCorrect={false}
