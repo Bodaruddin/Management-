@@ -310,10 +310,6 @@ export function faceMatchScore(storedTemplate: unknown, imageBase64: string): nu
   );
 }
 
-export function faceMatches(storedTemplate: unknown, imageBase64: string): boolean {
-  return faceMatchScore(storedTemplate, imageBase64) >= MATCH_THRESHOLD;
-}
-
 export function faceMatchesAny(storedTemplate: unknown, images: string[]): { matched: boolean; score: number } {
   let bestScore = 0;
   let usableImageCount = 0;
@@ -342,4 +338,3 @@ export function faceMatchesAny(storedTemplate: unknown, images: string[]): { mat
   return { matched: bestScore >= MATCH_THRESHOLD || consistentSamples, score: bestScore };
 }
 
-export const faceMatchThreshold = MATCH_THRESHOLD;

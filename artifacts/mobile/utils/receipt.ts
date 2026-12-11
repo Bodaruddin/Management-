@@ -4,6 +4,7 @@ import { Platform, Alert, Linking, Image } from 'react-native';
 import { SCHOOL_INFO } from '@/constants/schoolInfo';
 import { DocumentBranding, FeeRecord, SalaryRecord, Student, Teacher } from '@/context/AppContext';
 import { printEscPosBase64ToBluetooth } from '@/utils/bluetoothPrinter';
+import { escapeHtml } from '@/utils/documentBranding';
 
 // ─── Multi-Size & Multi-Printer Receipt Types ─────────────────────────────────
 export type ReceiptPaperSize = '58mm' | '80mm' | 'a5' | 'a4';
@@ -74,15 +75,6 @@ export interface FeeReceiptPrintOptions {
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-function escapeHtml(value: string): string {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 function getReceiptNumber(record: FeeRecord): string {
   return (
     record.receiptNumber ??
@@ -136,7 +128,7 @@ function toWords(num: number): string {
 function schoolLogoHtml(branding?: DocumentBranding, size = 74): string {
   const source = branding?.logoDataUrl
     ? null
-    : Image.resolveAssetSource(require('../assets/images/school-logo.png'));
+    : Image.resolveAssetSource(require('../assets/images/icon.png'));
   const uri = branding?.logoDataUrl ?? source?.uri ?? '';
   return uri
     ? `<img src="${uri}" alt="${escapeHtml(SCHOOL_INFO.name)} logo" width="${size}" height="${size}" style="width:${size}px;height:${size}px;object-fit:contain;display:block" />`
@@ -1748,20 +1740,6 @@ export async function printSalaryReceiptWithOptions(
   );
 }
 
-// ─── Public: Backward-compatible default A4 Salary Receipt Share ──────────────
-export async function printSalarySlip(
-  record: SalaryRecord,
-  teacher?: Teacher,
-  branding?: DocumentBranding,
-) {
-  await printSalaryReceiptWithOptions(
-    record,
-    { paperSize: 'a4', printerType: 'wifi', action: 'share_pdf' },
-    teacher,
-    branding,
-  );
-}
-
 // ─── Public: Send a salary receipt message to the teacher's registered number ──
 export async function shareSalaryReceiptWhatsApp(
   record: SalaryRecord,
@@ -1880,6 +1858,3 @@ async function generateAndSharePdf(
   }
 }
 
-async function printOrShare(html: string, filename: string) {
-  await generateAndSharePdf(html, filename);
-}

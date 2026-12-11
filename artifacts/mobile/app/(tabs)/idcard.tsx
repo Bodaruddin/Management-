@@ -60,24 +60,6 @@ function fmtDob(d: string) {
 }
 
 // ─── HTML Builders ─────────────────────────────────────────────────────────────
-function photoEl(student: Student, size: number, border: string): string {
-  if (student.photo) {
-    return `<img src="${student.photo}" style="width:${size}px;height:${size}px;border-radius:50%;object-fit:cover;border:3px solid ${border};display:block;" />`;
-  }
-  const ini = getInitials(student.name);
-  const fs = Math.round(size * 0.34);
-  return `<div style="width:${size}px;height:${size}px;border-radius:50%;background:${border};display:flex;align-items:center;justify-content:center;border:3px solid rgba(255,255,255,0.5);flex-shrink:0;">
-    <span style="color:#fff;font-size:${fs}px;font-weight:900;font-family:Arial,sans-serif;">${ini}</span>
-  </div>`;
-}
-
-function qrEl(student: Student, size: number, color: string, bg: string): string {
-  const data = encodeURIComponent(`${student.name}|Class:${student.class}|Roll:${student.rollNumber}|Adm:${student.admissionNo ?? 'N/A'}`);
-  const col = color.replace('#', '');
-  const bgCol = bg.replace('#', '');
-  return `<img src="https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&color=${col}&bgcolor=${bgCol}&data=${data}" width="${size}" height="${size}" style="border-radius:4px;display:block;" onerror="this.style.display='none'" alt="QR"/>`;
-}
-
 function buildVerticalCard(student: Student, tpl: typeof TPL[Template]): string {
   const acYear = getAcademicYear();
   const classSection = [student.class, student.section].filter(Boolean).join(' • ');

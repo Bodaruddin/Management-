@@ -132,25 +132,6 @@ function AnimatedCard({ children, style, onPress }: {
   );
 }
 
-// ── Age from date of birth ────────────────────────────────────────────────────
-function calcAge(dob: string): number {
-  if (!dob) return 0;
-  let b: Date;
-  // Handle DD-MM-YYYY or DD/MM/YYYY (user-facing format)
-  const ddmmyyyy = dob.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})$/);
-  if (ddmmyyyy) {
-    b = new Date(Number(ddmmyyyy[3]), Number(ddmmyyyy[2]) - 1, Number(ddmmyyyy[1]));
-  } else {
-    b = new Date(dob); // fallback: YYYY-MM-DD (legacy stored data)
-  }
-  if (isNaN(b.getTime())) return 0;
-  const today = new Date();
-  let age = today.getFullYear() - b.getFullYear();
-  const m = today.getMonth() - b.getMonth();
-  if (m < 0 || (m === 0 && today.getDate() < b.getDate())) age--;
-  return Math.max(0, age);
-}
-
 // ── Birthday confetti (SVG scatter) ──────────────────────────────────────────
 function BdayConfetti() {
   const pieces = [
@@ -177,21 +158,6 @@ function BdayConfetti() {
 
 // ── Avatar initials bubble ────────────────────────────────────────────────────
 const BUBBLE_COLORS = ['#8B5CF6','#3B82F6','#10B981','#F59E0B','#F43F5E','#06B6D4','#F97316'];
-function AvatarBubble({
-  name, size = 44, fontSize = 16,
-}: { name: string; size?: number; fontSize?: number }) {
-  const initials = name.split(' ').map((w: string) => w[0] ?? '').slice(0, 2).join('').toUpperCase();
-  const color    = BUBBLE_COLORS[name.charCodeAt(0) % BUBBLE_COLORS.length];
-  return (
-    <View style={{
-      width: size, height: size, borderRadius: size / 2,
-      backgroundColor: color, alignItems: 'center', justifyContent: 'center',
-    }}>
-      <Text style={{ fontSize, fontWeight: '700', color: '#fff' }}>{initials}</Text>
-    </View>
-  );
-}
-
 // ── Quick-action definitions ──────────────────────────────────────────────────
 // permKey = undefined  → always accessible
 // permKey = string     → always shown; locked (grayed + lock icon) unless teacher has that permission
@@ -480,7 +446,7 @@ export default function TeacherDashboard() {
         <View style={s.topBar}>
           <View style={s.schoolBadge}>
             <Image
-              source={require('../../assets/images/school-logo.png')}
+              source={require('../../assets/images/icon.png')}
               style={s.schoolLogo}
               resizeMode="contain"
             />
