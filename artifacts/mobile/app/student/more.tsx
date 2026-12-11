@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { router } from 'expo-router';
@@ -7,6 +7,7 @@ import { useColors } from '@/hooks/useColors';
 import { SCHOOL_INFO } from '@/constants/schoolInfo';
 import StudentScreenHeader from '@/components/StudentScreenHeader';
 import StudentBottomNav from '@/components/StudentBottomNav';
+import { StudentAccountSwitcherModal } from '@/components/StudentAccountSwitcherModal';
 
 const LINKS: Array<{ title: string; subtitle: string; icon: keyof typeof Feather.glyphMap; tint: string; route: string }> = [
   { title: 'Fee Details & Receipts', subtitle: 'View paid fees, pending dues & download receipts', icon: 'credit-card', tint: '#E11D48', route: '/student/fees' },
@@ -20,16 +21,47 @@ const LINKS: Array<{ title: string; subtitle: string; icon: keyof typeof Feather
 
 export default function StudentMoreScreen() {
   const colors = useColors();
-  const { logout } = useAuth();
+  const { user, savedStudentAccounts, removeStudentAccount, logoutAllStudentAccounts } = useAuth();
+  const [switcherOpen, setSwitcherOpen] = useState(false);
 
   const onLogout = () => {
+    if (savedStudentAccounts.length > 1 && user?.id) {
+      Alert.alert(
+        'Sign Out',
+        `You have ${savedStudentAccounts.length} student accounts saved on this device.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Sign Out This Account',
+            onPress: async () => {
+              const res = await removeStudentAccount(user.id);
+              if (res.loggedOutAll) {
+                router.replace('/login');
+              } else {
+                router.replace('/student' as any);
+              }
+            },
+          },
+          {
+            text: 'Sign Out All Accounts',
+            style: 'destructive',
+            onPress: async () => {
+              await logoutAllStudentAccounts();
+              router.replace('/login');
+            },
+          },
+        ],
+      );
+      return;
+    }
+
     Alert.alert('Sign Out', 'Log out of Student Panel?', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Log Out',
         style: 'destructive',
         onPress: async () => {
-          await logout();
+          await logoutAllStudentAccounts();
           router.replace('/login');
         },
       },
@@ -40,6 +72,25 @@ export default function StudentMoreScreen() {
     <View style={[styles.root, { backgroundColor: colors.background }]}>
       <StudentScreenHeader title="More" subtitle="All student utilities & school info" showBack={false} />
       <ScrollView contentContainerStyle={styles.body}>
+        <TouchableOpacity
+          style={[styles.switchCard, { backgroundColor: colors.card, borderColor: '#C7D2FE' }]}
+          onPress={() => setSwitcherOpen(true)}
+          activeOpacity={0.82}
+        >
+          <View style={[styles.iconBox, { backgroundColor: '#EEF2FF' }]}>
+            <Feather name="users" size={18} color="#4F46E5" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.title, { color: colors.text }]}>Switch or Add Student Account</Text>
+            <Text style={[styles.sub, { color: colors.mutedForeground }]}>
+              {savedStudentAccounts.length > 1
+                ? `${savedStudentAccounts.length} student accounts linked on this device`
+                : 'Add another student ID to switch easily'}
+            </Text>
+          </View>
+          <Feather name="chevron-right" size={18} color="#4F46E5" />
+        </TouchableOpacity>
+
         <View style={[styles.listCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
           {LINKS.map((item, idx) => (
             <TouchableOpacity
@@ -68,9 +119,19 @@ export default function StudentMoreScreen() {
 
         <TouchableOpacity style={styles.logoutBtn} onPress={onLogout} activeOpacity={0.85}>
           <Feather name="log-out" size={16} color="#DC2626" />
-          <Text style={styles.logoutText}>Sign Out</Text>
+          <Text style={styles.logoutText}>
+            {savedStudentAccounts.length > 1 ? 'Sign Out Options' : 'Sign Out'}
+          </Text>
         </TouchableOpacity>
       </ScrollView>
+
+      <StudentAccountSwitcherModal
+        visible={switcherOpen}
+        onClose={() => setSwitcherOpen(false)}
+        onSwitched={() => router.replace('/student' as any)}
+        onLoggedOutAll={() => router.replace('/login')}
+      />
+
       <StudentBottomNav active="more" />
     </View>
   );
@@ -79,22 +140,22 @@ export default function StudentMoreScreen() {
 const styles = StyleSheet.create({
   root: { flex: 1 },
   body: { padding: 16, gap: 14, width: '100%', maxWidth: 780, alignSelf: 'center', paddingBottom: 24 },
-  listCard: { borderRadius: 18, borderWidth: 1, overflow: 'hidden' },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14 },
-  iconBox: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  title: { fontSize: 14.5, fontWeight: '800' },
-  sub: { fontSize: 12, marginTop: 2 },
-  schoolCard: { borderRadius: 16, borderWidth: 1, padding: 16, gap: 4 },
-  schoolName: { fontSize: 14, fontWeight: '900' },
-  schoolLine: { fontSize: 12.5, lineHeight: 18 },
-  logoutBtn: {
+  switchCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: '#FEE2E2',
-    borderRadius: 14,
-    paddingVertical: 14,
+    gap: 12,
+    borderRadius: 18,
+    borderWidth: 1.5,
+    padding: 14,
   },
+  listCard: { borderRadius: 18, borderWidth: 1, overflow: 'hidden' },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 13 },
+  iconBox: { width: 38, height: 38, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
+  title: { fontSize: 14.5, fontWeight: '800' },
+  sub: { fontSize: 11.5, marginTop: 1, fontWeight: '600' },
+  schoolCard: { borderRadius: 18, borderWidth: 1, padding: 16, gap: 4 },
+  schoolName: { fontSize: 14.5, fontWeight: '900' },
+  schoolLine: { fontSize: 12, fontWeight: '600', lineHeight: 17 },
+  logoutBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: '#FEE2E2', borderRadius: 14, paddingVertical: 14 },
   logoutText: { color: '#DC2626', fontSize: 15, fontWeight: '800' },
 });

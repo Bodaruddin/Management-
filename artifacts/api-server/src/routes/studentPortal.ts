@@ -31,7 +31,9 @@ import {
   getPortalAuditLog,
   getSchoolHolidays,
   getSchoolNotices,
+  getStudentAvatarId,
   getStudentCredentials,
+  isValidStudentAvatarId,
   getStudentPermissions,
   getStudyMaterials,
   hashStudentPassword,
@@ -47,6 +49,7 @@ import {
   saveStudentCredentials,
   saveStudentPermissions,
   saveStudyMaterials,
+  setStudentAvatarId,
   verifyStudentPassword,
   type AdmitCardSetting,
   type RequiredFeeScope,
@@ -216,7 +219,10 @@ router.post("/student/auth/login", async (req, res) => {
       return;
     }
 
-    const { sessionToken, expiresAt } = await createAuthSession(String(student.id), "student");
+    const [{ sessionToken, expiresAt }, avatarId] = await Promise.all([
+      createAuthSession(String(student.id), "student"),
+      getStudentAvatarId(String(student.id)),
+    ]);
     res.json({
       valid: true,
       sessionToken,
@@ -230,6 +236,7 @@ router.post("/student/auth/login", async (req, res) => {
         rollNumber: String(student.rollNumber ?? ""),
         admissionNo: String(student.admissionNo ?? ""),
         photo: student.photo ?? null,
+        avatarId,
       },
     });
   } catch (err: any) {
@@ -301,6 +308,7 @@ router.get("/student/dashboard", async (req, res) => {
     materials,
     holidays,
     branding,
+    avatarId,
   ] = await Promise.all([
     getStudentPermissions(),
     getAdapter().attendance.list(),
@@ -314,6 +322,7 @@ router.get("/student/dashboard", async (req, res) => {
     getStudyMaterials(),
     getSchoolHolidays(),
     getDocumentBranding(),
+    getStudentAvatarId(String(student.id)),
   ]);
 
   // Attendance summary (only if allowed)
@@ -392,6 +401,7 @@ router.get("/student/dashboard", async (req, res) => {
       rollNumber: String(student.rollNumber ?? ""),
       admissionNo: String(student.admissionNo ?? ""),
       photo: student.photo ?? null,
+      avatarId,
     },
     academicSession: getCurrentAcademicSession(),
     schoolLogoDataUrl: branding?.logoDataUrl ?? null,
@@ -421,6 +431,7 @@ router.get("/student/profile", async (req, res) => {
   const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
   if (!ctx) return;
   const { student, credential } = ctx;
+  const avatarId = await getStudentAvatarId(String(student.id));
   const profilePayload = {
     id: String(student.id),
     studentLoginId: credential.studentLoginId,
@@ -437,6 +448,7 @@ router.get("/student/profile", async (req, res) => {
     phone: String(student.mobileNumber ?? ""),
     address: String(student.address ?? ""),
     photo: student.photo ?? null,
+    avatarId,
     status: String(student.status ?? "active"),
     academicSession: getCurrentAcademicSession(),
   };
@@ -444,6 +456,24 @@ router.get("/student/profile", async (req, res) => {
     student: profilePayload,
     profile: profilePayload,
   });
+});
+
+router.put("/student/profile/avatar", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const raw = req.body?.avatarId;
+  if (raw === null || raw === undefined || raw === "") {
+    const saved = await setStudentAvatarId(String(ctx.student.id), null);
+    res.json({ success: true, avatarId: saved });
+    return;
+  }
+  if (!isValidStudentAvatarId(raw)) {
+    res.status(400).json({ error: "Invalid avatar selection." });
+    return;
+  }
+  const saved = await setStudentAvatarId(String(ctx.student.id), raw);
+  res.json({ success: true, avatarId: saved });
 });
 
 router.get("/student/attendance", async (req, res) => {
