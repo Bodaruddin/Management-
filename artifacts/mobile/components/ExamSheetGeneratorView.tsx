@@ -15,6 +15,8 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as ImageManipulator from 'expo-image-manipulator';
 import { useColors } from '@/hooks/useColors';
 import { SCHOOL_INFO } from '@/constants/schoolInfo';
 import {
@@ -23,7 +25,7 @@ import {
   DocumentBranding,
   SubjectSchedule,
   getExamSubjectsForClass,
-  isActiveStudent,
+  isGraduatedStudent,
   compareStudentRollNumbers,
 } from '@/context/AppContext';
 import {
@@ -53,6 +55,7 @@ interface Props {
 }
 
 const BLANK_LABEL_COUNTS = [15, 30, 45, 60];
+const ATTENDANCE_ROWS_PER_PAGE = 22;
 
 function sanitizeFilename(raw: string): string {
   return raw
@@ -128,8 +131,9 @@ export default function ExamSheetGeneratorView({
     return list;
   }, [sortedExams]);
 
+  // Include both active and inactive enrolled students (exclude only graduated/alumni)
   const activeStudents = useMemo(
-    () => students.filter(isActiveStudent),
+    () => students.filter(st => !isGraduatedStudent(st)),
     [students],
   );
 
@@ -259,7 +263,7 @@ export default function ExamSheetGeneratorView({
       .sort(compareStudentRollNumbers);
   }, [activeStudents, attSelectedClass]);
 
-  const attPageCount = Math.max(1, Math.ceil(Math.max(attStudents.length, 1) / 30));
+  const attPageCount = Math.max(1, Math.ceil(Math.max(attStudents.length, 1) / ATTENDANCE_ROWS_PER_PAGE));
 
   const handleSelectAttExam = (exam: Exam) => {
     setAttExamId(exam.id);
@@ -320,17 +324,68 @@ export default function ExamSheetGeneratorView({
     }
   };
 
-  const buildPagesAndFilename = (): { pages: string[]; filename: string } | null => {
+  const compactLogoCacheRef = useRef<{ source: string; compact: string } | null>(null);
+
+  // Downscale large multi-MB base64 school logos once before passing HTML to Android WebView
+  // so Seat Labels and Attendance Sheets stay tiny (~30 KB) and never hit OutOfMemoryError.
+  const preparePdfBranding = async (): Promise<DocumentBranding> => {
+    const rawLogo = documentBranding.logoDataUrl;
+    if (Platform.OS === 'web' || !rawLogo || rawLogo.length <= 45000) {
+      return documentBranding;
+    }
+    if (compactLogoCacheRef.current?.source === rawLogo) {
+      return { ...documentBranding, logoDataUrl: compactLogoCacheRef.current.compact };
+    }
+    const match = /^data:image\/(png|jpe?g|webp);base64,(.+)$/i.exec(rawLogo.trim());
+    if (!match || !FileSystem.cacheDirectory) {
+      return documentBranding;
+    }
+    const ext = match[1].toLowerCase() === 'png' ? 'png' : 'jpg';
+    const tmpIn = `${FileSystem.cacheDirectory}exam_sheet_logo_in_${Date.now()}.${ext}`;
+    let tmpOut: string | null = null;
+    try {
+      await FileSystem.writeAsStringAsync(tmpIn, match[2], {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      const resized = await ImageManipulator.manipulateAsync(
+        tmpIn,
+        [{ resize: { width: 160 } }],
+        {
+          compress: 0.85,
+          format: ImageManipulator.SaveFormat.PNG,
+        },
+      );
+      tmpOut = resized.uri;
+      const compactB64 = await FileSystem.readAsStringAsync(resized.uri, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      if (compactB64 && compactB64.length > 0) {
+        const compactUrl = `data:image/png;base64,${compactB64}`;
+        compactLogoCacheRef.current = { source: rawLogo, compact: compactUrl };
+        return { ...documentBranding, logoDataUrl: compactUrl };
+      }
+    } catch {
+      // Fallback to original branding (CSS deduplication still prevents 15x duplication)
+    } finally {
+      FileSystem.deleteAsync(tmpIn, { idempotent: true }).catch(() => {});
+      if (tmpOut && tmpOut !== tmpIn) {
+        FileSystem.deleteAsync(tmpOut, { idempotent: true }).catch(() => {});
+      }
+    }
+    return documentBranding;
+  };
+
+  const buildPagesAndFilename = (branding: DocumentBranding): { pages: string[]; filename: string } | null => {
     if (mode === 'seatLabels') {
       if (seatFillMode === 'students' && seatEntries.length === 0) {
-        Alert.alert('No Students Found', 'Select a class with active students or switch to Blank Roll No. mode.');
+        Alert.alert('No Students Found', 'Select a class with students or switch to Blank Roll No. mode.');
         return null;
       }
       const pages = buildSeatLabelPagesHtml({
         examTitle: seatExamTitle.trim() || 'EXAM',
         entries: seatEntries,
         tagline: seatTagline.trim() || 'Knowledge Builds a Better Tomorrow',
-        branding: documentBranding,
+        branding,
       });
       const classSlug = seatFillMode === 'blank'
         ? (seatClassLabel.trim() || 'Sheet')
@@ -347,8 +402,8 @@ export default function ExamSheetGeneratorView({
       time: attTime.trim(),
       roomNo: attRoomNo.trim(),
       students: attStudents.map(st => ({ rollNumber: st.rollNumber, name: st.name })),
-      branding: documentBranding,
-      rowsPerPage: 30,
+      branding,
+      rowsPerPage: ATTENDANCE_ROWS_PER_PAGE,
     });
     const classPart = attClassInput.trim() || 'Blank';
     const subjectPart = attSubject.trim() || 'Sheet';
@@ -358,12 +413,15 @@ export default function ExamSheetGeneratorView({
 
   const handleDownloadPdf = async () => {
     if (inFlightRef.current) return;
-    const built = buildPagesAndFilename();
-    if (!built) return;
     inFlightRef.current = true;
     setBusyAction('download');
-    setProgressText(built.pages.length > 1 ? `Preparing ${built.pages.length} A4 pages…` : 'Generating A4 PDF…');
+    setProgressText('Preparing A4 PDF…');
     try {
+      const pdfBranding = await preparePdfBranding();
+      const built = buildPagesAndFilename(pdfBranding);
+      if (!built) return;
+      setProgressText(built.pages.length > 1 ? `Preparing ${built.pages.length} A4 pages…` : 'Generating A4 PDF…');
+
       const onSaved = Platform.OS !== 'web'
         ? (savedName: string, savedUri: string) => {
             setSavedModal({ visible: true, filename: savedName, fileUri: savedUri });
@@ -406,12 +464,15 @@ export default function ExamSheetGeneratorView({
 
   const handlePrint = async () => {
     if (inFlightRef.current) return;
-    const built = buildPagesAndFilename();
-    if (!built) return;
     inFlightRef.current = true;
     setBusyAction('print');
-    setProgressText(built.pages.length > 1 ? `Preparing ${built.pages.length} pages to print…` : 'Opening print dialog…');
+    setProgressText('Preparing print preview…');
     try {
+      const pdfBranding = await preparePdfBranding();
+      const built = buildPagesAndFilename(pdfBranding);
+      if (!built) return;
+      setProgressText(built.pages.length > 1 ? `Preparing ${built.pages.length} pages to print…` : 'Opening print dialog…');
+
       if (built.pages.length === 1) {
         await printHtml(built.pages[0], built.filename, 0);
       } else {
@@ -444,7 +505,7 @@ export default function ExamSheetGeneratorView({
   const headerTitle = isSeatMode ? 'Seat Labels' : 'Exam Attendance Sheet';
   const headerSubtitle = isSeatMode
     ? `${seatEntries.length} label${seatEntries.length !== 1 ? 's' : ''} • ${seatPageCount} A4 page${seatPageCount !== 1 ? 's' : ''} (3×5 grid)`
-    : `${attStudents.length > 0 ? `${attStudents.length} students` : 'Blank 30-row sheet'} • ${attPageCount} A4 page${attPageCount !== 1 ? 's' : ''}`;
+    : `${attStudents.length > 0 ? `${attStudents.length} students (Active & Inactive)` : `Blank ${ATTENDANCE_ROWS_PER_PAGE}-row sheet`} • ${attPageCount} A4 page${attPageCount !== 1 ? 's' : ''}`;
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
@@ -1069,8 +1130,8 @@ export default function ExamSheetGeneratorView({
 
                 <Text style={styles.attPreviewFootnote}>
                   {attStudents.length > 0
-                    ? `Includes all ${attStudents.length} student${attStudents.length !== 1 ? 's' : ''} + blank rows up to ${attPageCount * 30} rows (${attPageCount} A4 page${attPageCount !== 1 ? 's' : ''}).`
-                    : 'Generates a clean 30-row blank A4 exam attendance sheet with totals & invigilator signature box.'}
+                    ? `Includes all ${attStudents.length} active & inactive student${attStudents.length !== 1 ? 's' : ''} with roomy rows and no extra blank rows (${attPageCount} A4 page${attPageCount !== 1 ? 's' : ''}).`
+                    : `Generates a clean ${ATTENDANCE_ROWS_PER_PAGE}-row blank A4 exam attendance sheet with totals & invigilator signature box.`}
                 </Text>
               </View>
             </View>
