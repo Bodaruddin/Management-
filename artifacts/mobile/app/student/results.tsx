@@ -15,18 +15,20 @@ import { useColors } from '@/hooks/useColors';
 import StudentScreenHeader from '@/components/StudentScreenHeader';
 import StudentBottomNav from '@/components/StudentBottomNav';
 import StudentAccessGate from '@/components/StudentAccessGate';
+import StudentOfflineBanner from '@/components/StudentOfflineBanner';
 import PDFSavedModal from '@/components/PDFSavedModal';
-import { studentApiFetch } from '@/utils/studentApi';
+import { computeSubjectGrade, readStudentCache, studentApiFetch } from '@/utils/studentApi';
 import { buildStudentMarksheetHtml } from '@/utils/studentDocumentPdf';
 import { downloadHtmlAsPdf } from '@/utils/pdfExport';
 
 export default function StudentResultsScreen() {
   const colors = useColors();
-  const { authenticatedFetch } = useAuth();
+  const { user, authenticatedFetch } = useAuth();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [results, setResults] = useState<any[]>([]);
   const [blockedMsg, setBlockedMsg] = useState<string | null>(null);
+  const [offlineMeta, setOfflineMeta] = useState<{ offline: boolean; cachedAt?: string | null }>({ offline: false });
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [savedPdf, setSavedPdf] = useState<{ visible: boolean; filename: string; fileUri?: string | null }>({
     visible: false,
@@ -35,26 +37,41 @@ export default function StudentResultsScreen() {
 
   const load = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
-    else setLoading(true);
+    else {
+      const cached = await readStudentCache('/student/results', user?.id);
+      if (cached?.data && Array.isArray(cached.data.results)) {
+        setResults(cached.data.results);
+        setLoading(false);
+      } else {
+        setLoading(true);
+      }
+    }
     setBlockedMsg(null);
-    const res = await studentApiFetch(authenticatedFetch, '/student/results');
+    const res = await studentApiFetch(authenticatedFetch, '/student/results', undefined, { studentId: user?.id });
     if (res.ok && res.data) {
       setResults(Array.isArray(res.data.results) ? res.data.results : []);
+      setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
     } else if (res.isAccessDisabled) {
       setBlockedMsg(res.message || null);
+      setOfflineMeta({ offline: false });
     } else {
-      Alert.alert('Error', res.message || 'Could not load results.');
+      setOfflineMeta({ offline: true, cachedAt: null });
     }
     setLoading(false);
     setRefreshing(false);
-  }, [authenticatedFetch]);
+  }, [authenticatedFetch, user?.id]);
 
   useEffect(() => { void load(); }, [load]);
 
   const handleDownloadMarksheet = async (examId: string, examName: string) => {
     setDownloadingId(examId);
     try {
-      const res = await studentApiFetch(authenticatedFetch, `/student/results/${encodeURIComponent(examId)}/marksheet`);
+      const res = await studentApiFetch(
+        authenticatedFetch,
+        `/student/results/${encodeURIComponent(examId)}/marksheet`,
+        undefined,
+        { studentId: user?.id },
+      );
       if (!res.ok || !res.data) {
         Alert.alert('Download Unavailable', res.message || 'Marksheet download is currently disabled.');
         return;
@@ -80,7 +97,9 @@ export default function StudentResultsScreen() {
         contentContainerStyle={styles.body}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}
       >
-        {loading ? (
+        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} />
+
+        {loading && results.length === 0 ? (
           <ActivityIndicator size="large" color="#4F46E5" style={{ marginTop: 40 }} />
         ) : blockedMsg ? (
           <StudentAccessGate title="Results Currently Unavailable" message={blockedMsg} onRetry={() => void load(true)} />
@@ -103,9 +122,7 @@ export default function StudentResultsScreen() {
                   </Text>
                 </View>
                 <View style={[styles.statusBadge, { backgroundColor: item.status === 'PASS' ? '#DCFCE7' : '#FEE2E2' }]}>
-                  <Text style={[styles.statusText, { color: item.status === 'PASS' ? '#166534' : '#991B1B' }]}>
-                    {item.status}
-                  </Text>
+                  <Text style={[styles.statusText, { color: item.status === 'PASS' ? '#166534' : '#991B1B' }]}>{item.status}</Text>
                 </View>
               </View>
 
@@ -124,29 +141,30 @@ export default function StudentResultsScreen() {
                 </View>
               </View>
 
-              {/* Subject-wise Marks Table */}
               <View style={[styles.table, { borderColor: colors.border }]}>
                 <View style={styles.tableHeader}>
                   <Text style={[styles.th, { flex: 2.2 }]}>Subject</Text>
                   <Text style={[styles.th, { flex: 1, textAlign: 'center' }]}>Marks</Text>
-                  <Text style={[styles.th, { flex: 0.7, textAlign: 'center' }]}>Grd</Text>
+                  <Text style={[styles.th, { flex: 0.7, textAlign: 'center' }]}>Grade</Text>
                 </View>
-                {(item.subjects || []).map((sub: any, idx: number) => (
-                  <View key={`${item.examId}_${sub.name}_${idx}`} style={[styles.tableRow, { borderTopColor: colors.border }]}>
-                    <Text style={[styles.td, { flex: 2.2, color: colors.text, fontWeight: '600' }]}>{sub.name}</Text>
-                    <Text style={[styles.td, { flex: 1, textAlign: 'center', color: '#1E3A8A', fontWeight: '800' }]}>
-                      {sub.obtainedMarks}/{sub.fullMarks}
-                    </Text>
-                    <Text style={[styles.td, { flex: 0.7, textAlign: 'center', color: sub.passed ? '#047857' : '#DC2626', fontWeight: '800' }]}>
-                      {sub.grade}
-                    </Text>
-                  </View>
-                ))}
+                {(item.subjects || []).map((sub: any, idx: number) => {
+                  const subName = sub.name || sub.subject || `Subject ${idx + 1}`;
+                  const subGrade = sub.grade || computeSubjectGrade(Number(sub.obtainedMarks || 0), Number(sub.fullMarks || 100), sub.passed);
+                  return (
+                    <View key={`${item.examId}_${subName}_${idx}`} style={[styles.tableRow, { borderTopColor: colors.border }]}>
+                      <Text style={[styles.td, { flex: 2.2, color: colors.text, fontWeight: '600' }]}>{subName}</Text>
+                      <Text style={[styles.td, { flex: 1, textAlign: 'center', color: '#1E3A8A', fontWeight: '800' }]}>
+                        {sub.obtainedMarks}/{sub.fullMarks}
+                      </Text>
+                      <Text style={[styles.td, { flex: 0.7, textAlign: 'center', color: sub.passed ? '#047857' : '#DC2626', fontWeight: '800' }]}>
+                        {subGrade}
+                      </Text>
+                    </View>
+                  );
+                })}
               </View>
 
-              {item.remarks ? (
-                <Text style={[styles.remarks, { color: colors.mutedForeground }]}>Remarks: {item.remarks}</Text>
-              ) : null}
+              {item.remarks ? <Text style={[styles.remarks, { color: colors.mutedForeground }]}>Remarks: {item.remarks}</Text> : null}
 
               {item.canDownloadMarksheet ? (
                 <TouchableOpacity
@@ -208,23 +226,8 @@ const styles = StyleSheet.create({
   tableRow: { flexDirection: 'row', paddingHorizontal: 10, paddingVertical: 9, borderTopWidth: StyleSheet.hairlineWidth },
   td: { fontSize: 13 },
   remarks: { fontSize: 12.5, fontStyle: 'italic' },
-  downloadBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: '#4F46E5',
-    borderRadius: 14,
-    paddingVertical: 13,
-  },
+  downloadBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: '#4F46E5', borderRadius: 14, paddingVertical: 13 },
   downloadBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
-  disabledDlBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: '#F1F5F9',
-    borderRadius: 12,
-    padding: 11,
-  },
+  disabledDlBox: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#F1F5F9', borderRadius: 12, padding: 11 },
   disabledDlText: { flex: 1, fontSize: 12, color: '#475569', fontWeight: '600' },
 });

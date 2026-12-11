@@ -5,21 +5,28 @@ import { useAuth } from '@/context/AuthContext';
 import { useColors } from '@/hooks/useColors';
 import StudentScreenHeader from '@/components/StudentScreenHeader';
 import StudentBottomNav from '@/components/StudentBottomNav';
-import { studentApiFetch } from '@/utils/studentApi';
+import StudentOfflineBanner from '@/components/StudentOfflineBanner';
+import { readStudentCache, studentApiFetch } from '@/utils/studentApi';
 
 export default function StudentHolidaysScreen() {
   const colors = useColors();
   const { authenticatedFetch } = useAuth();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [offlineMeta, setOfflineMeta] = useState<{ offline: boolean; cachedAt?: string | null }>({ offline: false });
   const [holidays, setHolidays] = useState<any[]>([]);
 
   const load = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
-    else setLoading(true);
+    else {
+      const cached = await readStudentCache('/student/holidays');
+      if (cached?.data && Array.isArray(cached.data.holidays)) { setHolidays(cached.data.holidays); setLoading(false); }
+      else setLoading(true);
+    }
     const res = await studentApiFetch(authenticatedFetch, '/student/holidays');
     if (res.ok && res.data) {
       setHolidays(Array.isArray(res.data.holidays) ? res.data.holidays : []);
+      setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
     }
     setLoading(false);
     setRefreshing(false);
@@ -34,6 +41,7 @@ export default function StudentHolidaysScreen() {
         contentContainerStyle={styles.body}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}
       >
+        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} />
         {loading ? (
           <ActivityIndicator size="large" color="#D97706" style={{ marginTop: 40 }} />
         ) : holidays.length === 0 ? (

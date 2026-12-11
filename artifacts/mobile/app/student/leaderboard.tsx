@@ -5,24 +5,31 @@ import { useAuth } from '@/context/AuthContext';
 import { useColors } from '@/hooks/useColors';
 import StudentScreenHeader from '@/components/StudentScreenHeader';
 import StudentBottomNav from '@/components/StudentBottomNav';
+import StudentOfflineBanner from '@/components/StudentOfflineBanner';
 import StudentAccessGate from '@/components/StudentAccessGate';
-import { studentApiFetch } from '@/utils/studentApi';
+import { readStudentCache, studentApiFetch } from '@/utils/studentApi';
 
 export default function StudentLeaderboardScreen() {
   const colors = useColors();
   const { authenticatedFetch } = useAuth();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [offlineMeta, setOfflineMeta] = useState<{ offline: boolean; cachedAt?: string | null }>({ offline: false });
   const [data, setData] = useState<any>(null);
   const [blockedMsg, setBlockedMsg] = useState<string | null>(null);
 
   const load = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
-    else setLoading(true);
+    else {
+      const cached = await readStudentCache('/student/leaderboard');
+      if (cached?.data) { setData(cached.data); setLoading(false); }
+      else setLoading(true);
+    }
     setBlockedMsg(null);
     const res = await studentApiFetch(authenticatedFetch, '/student/leaderboard');
     if (res.ok && res.data) {
       setData(res.data);
+      setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
     } else if (res.isAccessDisabled) {
       setBlockedMsg(res.message || null);
     }
@@ -38,13 +45,14 @@ export default function StudentLeaderboardScreen() {
     <View style={[styles.root, { backgroundColor: colors.background }]}>
       <StudentScreenHeader
         title="Class Leaderboard"
-        subtitle={data?.className ? `Class ${data.className} • Published Exam Rankings` : 'Class rankings'}
+        subtitle={data?.className ? `${/^class\s+/i.test(String(data.className || '')) ? data.className : `Class ${data.className}`} • Published Exam Rankings` : 'Class rankings'}
         colors={['#581C87', '#7C3AED', '#9333EA']}
       />
       <ScrollView
         contentContainerStyle={styles.body}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}
       >
+        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} />
         {loading ? (
           <ActivityIndicator size="large" color="#7C3AED" style={{ marginTop: 40 }} />
         ) : blockedMsg ? (

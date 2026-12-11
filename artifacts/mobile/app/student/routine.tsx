@@ -5,7 +5,8 @@ import { useAuth } from '@/context/AuthContext';
 import { useColors } from '@/hooks/useColors';
 import StudentScreenHeader from '@/components/StudentScreenHeader';
 import StudentBottomNav from '@/components/StudentBottomNav';
-import { studentApiFetch } from '@/utils/studentApi';
+import StudentOfflineBanner from '@/components/StudentOfflineBanner';
+import { readStudentCache, studentApiFetch } from '@/utils/studentApi';
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
@@ -14,6 +15,7 @@ export default function StudentRoutineScreen() {
   const { authenticatedFetch } = useAuth();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [offlineMeta, setOfflineMeta] = useState<{ offline: boolean; cachedAt?: string | null }>({ offline: false });
   const [routine, setRoutine] = useState<any[]>([]);
   const [day, setDay] = useState<string>(() => {
     const idx = new Date().getDay();
@@ -22,10 +24,15 @@ export default function StudentRoutineScreen() {
 
   const load = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
-    else setLoading(true);
+    else {
+      const cached = await readStudentCache('/student/routine');
+      if (cached?.data && Array.isArray(cached.data.routine)) { setRoutine(cached.data.routine); setLoading(false); }
+      else setLoading(true);
+    }
     const res = await studentApiFetch(authenticatedFetch, '/student/routine');
     if (res.ok && res.data) {
       setRoutine(Array.isArray(res.data.routine) ? res.data.routine : []);
+      setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
     }
     setLoading(false);
     setRefreshing(false);
@@ -45,6 +52,7 @@ export default function StudentRoutineScreen() {
         contentContainerStyle={styles.body}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}
       >
+        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} />
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
           {DAYS.map((d) => (
             <TouchableOpacity key={d} style={[styles.chip, day === d && styles.chipActive]} onPress={() => setDay(d)}>
