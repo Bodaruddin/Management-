@@ -99,8 +99,26 @@ export function buildSeatLabelPagesHtml(options: SeatLabelsOptions): string[] {
 
   const [schoolLine1, schoolLine2] = splitSchoolNameLines(SCHOOL_INFO.name);
   const shortAddrUpper = formatShortAddress(SCHOOL_INFO.address).toUpperCase();
-  const logoMarkup = branding.logoDataUrl
-    ? documentLogoHtml(branding, 44, 44, 'School Logo')
+  // Define the school logo ONCE in CSS instead of repeating a large base64 <img> 15 times,
+  // preventing Android WebView / ExpoPrint OutOfMemoryError on multi-megabyte logos.
+  const safeLogoUrl = branding.logoDataUrl
+    ? branding.logoDataUrl.replace(/["\\\r\n]/g, '')
+    : '';
+  const logoCssRule = safeLogoUrl
+    ? `.label-logo-img {
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background-image: url("${safeLogoUrl}");
+    background-size: contain;
+    background-repeat: no-repeat;
+    background-position: center;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }`
+    : '';
+  const logoMarkup = safeLogoUrl
+    ? '<div class="label-logo-img" role="img" aria-label="School Logo"></div>'
     : fallbackCrestSvg(44);
   const cleanExamTitle = escapeHtml((examTitle || '2nd TERM EXAM').trim());
   const cleanTagline = escapeHtml((tagline || 'Knowledge Builds a Better Tomorrow').trim());
@@ -209,6 +227,7 @@ export function buildSeatLabelPagesHtml(options: SeatLabelsOptions): string[] {
     align-items: center;
     justify-content: center;
   }
+  ${logoCssRule}
   .label-school {
     flex: 1;
     text-align: center;
@@ -362,7 +381,7 @@ export function buildExamAttendanceSheetPagesHtml(
     roomNo,
     students,
     branding,
-    rowsPerPage = 30,
+    rowsPerPage = 22,
   } = options;
 
   const [schoolLine1, schoolLine2] = splitSchoolNameLines(SCHOOL_INFO.name);
@@ -371,12 +390,16 @@ export function buildExamAttendanceSheetPagesHtml(
     ? documentLogoHtml(branding, 82, 82, 'School Logo')
     : fallbackCrestSvg(82);
 
-  const totalPages = Math.max(1, Math.ceil(students.length / rowsPerPage));
+  const hasStudents = students.length > 0;
+  const totalPages = hasStudents ? Math.max(1, Math.ceil(students.length / rowsPerPage)) : 1;
   const pages: string[] = [];
 
   for (let pageIdx = 0; pageIdx < totalPages; pageIdx += 1) {
     const startIdx = pageIdx * rowsPerPage;
-    const rowsHtml = Array.from({ length: rowsPerPage }, (_, rowOffset) => {
+    const pageRowCount = hasStudents
+      ? Math.min(rowsPerPage, students.length - startIdx)
+      : rowsPerPage;
+    const rowsHtml = Array.from({ length: pageRowCount }, (_, rowOffset) => {
       const globalIdx = startIdx + rowOffset;
       const slNo = globalIdx + 1;
       const st = students[globalIdx];
@@ -588,7 +611,6 @@ export function buildExamAttendanceSheetPagesHtml(
   }
   table.att-table {
     width: 100%;
-    height: 100%;
     border-collapse: collapse;
     border: 1.4px solid #3B5F8A;
     table-layout: fixed;
@@ -596,20 +618,20 @@ export function buildExamAttendanceSheetPagesHtml(
   table.att-table th {
     background: #CBE9FD;
     color: #0A2558;
-    font-size: 11px;
+    font-size: 11.5px;
     font-weight: 800;
     text-align: center;
-    padding: 5px 4px;
+    padding: 6px 4px;
     border: 1px solid #4F78A8;
     line-height: 1.2;
   }
   table.att-table td {
-    font-size: 10.5px;
+    font-size: 11.5px;
     font-weight: 600;
     color: #0F2347;
     border: 1px solid #6F91B8;
-    padding: 1.5px 6px;
-    height: 6.45mm;
+    padding: 2px 7px;
+    height: 8.5mm;
     vertical-align: middle;
   }
   .c-sl { width: 8%; text-align: center; font-weight: 700; }
