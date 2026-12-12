@@ -35,8 +35,14 @@ import {
   getStudentCredentials,
   isValidStudentAvatarId,
   getStudentPermissions,
+  deleteStudyMaterialPdf,
+  getStudyMaterialPdf,
   getStudyMaterials,
   hashStudentPassword,
+  isSafeMaterialId,
+  sanitizePdfFileName,
+  saveStudyMaterialPdf,
+  validateAndDecodePdfBase64,
   normalizeClassKey,
   safeCredential,
   saveAdmitCardExceptions,
@@ -99,6 +105,59 @@ async function resolveStaffActorName(session: AuthSession): Promise<string> {
     // fallback
   }
   return "Teacher";
+}
+
+function isSafeHttpUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+async function resolveTeacherStudyMaterialAccess(
+  session: AuthSession,
+): Promise<{ allowed: boolean; teacher: any | null }> {
+  if (session.role === "admin") return { allowed: true, teacher: null };
+  if (session.role !== "teacher") return { allowed: false, teacher: null };
+  try {
+    const teachers = await getAdapter().teachers.list();
+    const teacher = teachers.find((t: any) => String(t?.id) === String(session.userId)) ?? null;
+    return {
+      allowed: teacher?.permissions?.uploadStudyMaterial === true,
+      teacher,
+    };
+  } catch {
+    return { allowed: false, teacher: null };
+  }
+}
+
+function sendPdfResponse(
+  req: any,
+  res: Response,
+  pdf: { fileName: string; mimeType: "application/pdf"; sizeBytes: number; base64: string; buffer: Buffer },
+): void {
+  const safeName = sanitizePdfFileName(pdf.fileName);
+  res.setHeader("Cache-Control", "private, no-store");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  if (String(req.query?.format ?? "").toLowerCase() === "base64") {
+    res.json({
+      fileName: safeName,
+      mimeType: pdf.mimeType,
+      sizeBytes: pdf.sizeBytes,
+      base64: pdf.base64,
+    });
+    return;
+  }
+  const asciiFallback = safeName.replace(/[^ -~]/g, "_").replace(/["\]/g, "_");
+  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader(
+    "Content-Disposition",
+    `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(safeName)}`,
+  );
+  res.setHeader("Content-Length", String(pdf.buffer.length));
+  res.send(pdf.buffer);
 }
 
 async function getAuthenticatedStudent(authorization: string | undefined, res: Response) {
@@ -389,7 +448,9 @@ router.get("/student/dashboard", async (req, res) => {
     (h) => h.className === "ALL" || h.className.toLowerCase() === String(student.class).toLowerCase(),
   );
   const classMaterials = materials.filter(
-    (m) => m.className === "ALL" || m.className.toLowerCase() === String(student.class).toLowerCase(),
+    (m) =>
+      normalizeClassKey(m.className) === "all" ||
+      normalizeClassKey(m.className) === normalizeClassKey(student.class),
   );
 
   res.json({
@@ -881,11 +942,48 @@ router.get("/student/study-materials", async (req, res) => {
   const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
   if (!ctx) return;
 
+  const studentClassKey = normalizeClassKey(ctx.student.class);
   const all = await getStudyMaterials();
   const mine = all.filter(
-    (m) => m.className === "ALL" || m.className.toLowerCase() === String(ctx.student.class).toLowerCase(),
+    (m) => normalizeClassKey(m.className) === "all" || normalizeClassKey(m.className) === studentClassKey,
   );
   res.json({ materials: mine });
+});
+
+router.get("/student/study-materials/:id/pdf", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const materialId = String(req.params.id ?? "").trim();
+  if (!isSafeMaterialId(materialId)) {
+    res.status(400).json({ error: "INVALID_MATERIAL_ID", message: "Invalid study material ID." });
+    return;
+  }
+
+  const all = await getStudyMaterials();
+  const item = all.find((m) => m.id === materialId);
+  if (!item) {
+    res.status(404).json({ error: "NOT_FOUND", message: "Study material not found." });
+    return;
+  }
+  const studentClassKey = normalizeClassKey(ctx.student.class);
+  const allowedClass =
+    normalizeClassKey(item.className) === "all" ||
+    normalizeClassKey(item.className) === studentClassKey;
+  if (!allowedClass) {
+    res.status(403).json({ error: "FORBIDDEN", message: "This study material is not assigned to your class." });
+    return;
+  }
+  if (!item.hasPdf) {
+    res.status(404).json({ error: "PDF_NOT_ATTACHED", message: "No PDF document is attached to this study material." });
+    return;
+  }
+  const pdf = await getStudyMaterialPdf(materialId);
+  if (!pdf) {
+    res.status(404).json({ error: "PDF_NOT_FOUND", message: "The attached PDF file could not be found." });
+    return;
+  }
+  sendPdfResponse(req, res, pdf);
 });
 
 router.get("/student/homework", async (req, res) => {
@@ -1146,6 +1244,7 @@ router.get("/admin/student-portal/overview", async (req, res) => {
     exams,
     feeTypes,
     classes,
+    teachers,
   ] = await Promise.all([
     getStudentPermissions(),
     getStudentCredentials(),
@@ -1161,6 +1260,7 @@ router.get("/admin/student-portal/overview", async (req, res) => {
     getAdapter().exams.list(),
     getAdapter().feeTypes.list(),
     getAdapter().classes.list(),
+    getAdapter().teachers.list(),
   ]);
 
   res.json({
@@ -1178,6 +1278,13 @@ router.get("/admin/student-portal/overview", async (req, res) => {
     exams,
     feeTypes,
     classes,
+    teachers: teachers.map((t: any) => ({
+      id: String(t.id),
+      name: String(t.name ?? ""),
+      subject: String(t.subject ?? ""),
+      username: String(t.username ?? ""),
+      uploadStudyMaterial: t.permissions?.uploadStudyMaterial === true,
+    })),
   });
 });
 
@@ -1633,54 +1740,208 @@ router.delete("/admin/student-portal/admit-cards/exceptions/:id", async (req, re
 // 4. STAFF (ADMIN & TEACHER) CONTENT MANAGEMENT: MATERIALS, HOMEWORK, NOTICES, ROUTINE, HOLIDAYS
 // ═════════════════════════════════════════════════════════════════════════════
 
+router.get("/staff/student-portal/materials", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin", "teacher"], res);
+  if (!session) return;
+
+  const access = await resolveTeacherStudyMaterialAccess(session);
+  const [list, classes, subjects] = await Promise.all([
+    access.allowed ? getStudyMaterials() : Promise.resolve([]),
+    getAdapter().classes.list().catch(() => []),
+    getAdapter().subjects.list().catch(() => []),
+  ]);
+
+  res.json({
+    canUpload: access.allowed,
+    role: session.role,
+    teacherSubject: access.teacher?.subject ? String(access.teacher.subject) : "",
+    materials: list,
+    classes,
+    subjects,
+  });
+});
+
 router.post("/staff/student-portal/materials", async (req, res) => {
   const session = await requireSession(req.get("authorization"), ["admin", "teacher"], res);
   if (!session) return;
 
-  const title = String(req.body?.title ?? "").trim();
-  const subject = String(req.body?.subject ?? "").trim();
-  const className = String(req.body?.className ?? "ALL").trim() || "ALL";
-  const description = String(req.body?.description ?? "").trim();
-  const fileUrl = String(req.body?.fileUrl ?? "").trim();
-  const fileName = String(req.body?.fileName ?? title).trim();
+  const access = await resolveTeacherStudyMaterialAccess(session);
+  if (!access.allowed) {
+    res.status(403).json({
+      error: "PERMISSION_DENIED",
+      message: "Admin permission is required before you can upload study materials.",
+    });
+    return;
+  }
+
+  const title = String(req.body?.title ?? "").trim().slice(0, 160);
+  const subject = String(req.body?.subject ?? "").trim().slice(0, 100);
+  const className = String(req.body?.className ?? "ALL").trim().slice(0, 60) || "ALL";
+  const description = String(req.body?.description ?? "").trim().slice(0, 1500);
+  const fileUrl = String(req.body?.fileUrl ?? "").trim().slice(0, 1000);
+  const rawFileName = String(req.body?.fileName ?? title).trim();
+  const pdfBase64 = typeof req.body?.pdfBase64 === "string" ? req.body.pdfBase64.trim() : "";
 
   if (!title || !subject) {
     res.status(400).json({ error: "Title and subject are required." });
     return;
   }
 
+  if (fileUrl && !isSafeHttpUrl(fileUrl)) {
+    res.status(400).json({ error: "Resource URL must start with http:// or https://." });
+    return;
+  }
+
+  if (session.role === "teacher" && !pdfBase64 && !fileUrl) {
+    res.status(400).json({ error: "Please attach a PDF document (or provide a valid resource link)." });
+    return;
+  }
+
+  let decodedPdf: { cleanBase64: string; buffer: Buffer; sizeBytes: number } | null = null;
+  let finalFileName = rawFileName || title;
+  if (pdfBase64) {
+    try {
+      decodedPdf = validateAndDecodePdfBase64(pdfBase64);
+      finalFileName = sanitizePdfFileName(rawFileName, `${title}.pdf`);
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || "Invalid PDF document." });
+      return;
+    }
+  }
+
+  const materialId = createEntityId("mat");
+  if (decodedPdf) {
+    await saveStudyMaterialPdf(materialId, {
+      cleanBase64: decodedPdf.cleanBase64,
+      fileName: finalFileName,
+      sizeBytes: decodedPdf.sizeBytes,
+    });
+  }
+
   const actorName = await resolveStaffActorName(session);
   const list = await getStudyMaterials();
   const item = {
-    id: createEntityId("mat"),
+    id: materialId,
     title,
     subject,
     className,
     description,
     fileUrl,
-    fileName,
+    fileName: finalFileName,
+    mimeType: decodedPdf ? "application/pdf" : undefined,
+    fileSize: decodedPdf ? decodedPdf.sizeBytes : undefined,
+    hasPdf: Boolean(decodedPdf),
     uploadedBy: actorName,
+    uploadedById: session.userId,
+    uploadedByRole: session.role as "admin" | "teacher",
     uploadedAt: new Date().toISOString(),
   };
   list.unshift(item);
   await saveStudyMaterials(list);
 
+  await appendPortalAuditLog({
+    action: "STUDY_MATERIAL_UPLOADED",
+    actorId: session.userId,
+    actorName,
+    actorRole: session.role,
+    target: `${title} (${subject} • ${className})`,
+    details: decodedPdf
+      ? `PDF uploaded (${finalFileName}, ${Math.max(1, Math.round(decodedPdf.sizeBytes / 1024))} KB)`
+      : fileUrl
+        ? "External resource link added"
+        : "Study note added",
+  });
+
   await addSystemNotice({
     title: `New Study Material: ${title}`,
-    body: `${subject} study material uploaded by ${actorName}.`,
+    body: `${subject} study material${decodedPdf ? " (PDF)" : ""} uploaded by ${actorName}.`,
     category: "material",
     targetClass: className,
     createdBy: actorName,
   });
 
-  res.json({ material: item });
+  res.status(201).json({ material: item });
+});
+
+router.get("/staff/student-portal/materials/:id/pdf", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin", "teacher"], res);
+  if (!session) return;
+
+  const access = await resolveTeacherStudyMaterialAccess(session);
+  if (!access.allowed) {
+    res.status(403).json({
+      error: "PERMISSION_DENIED",
+      message: "Admin permission is required to access study material PDFs.",
+    });
+    return;
+  }
+
+  const materialId = String(req.params.id ?? "").trim();
+  if (!isSafeMaterialId(materialId)) {
+    res.status(400).json({ error: "Invalid study material ID." });
+    return;
+  }
+
+  const list = await getStudyMaterials();
+  const item = list.find((m) => m.id === materialId);
+  if (!item || !item.hasPdf) {
+    res.status(404).json({ error: "Attached PDF not found for this study material." });
+    return;
+  }
+
+  const pdf = await getStudyMaterialPdf(materialId);
+  if (!pdf) {
+    res.status(404).json({ error: "PDF file could not be loaded." });
+    return;
+  }
+
+  sendPdfResponse(req, res, pdf);
 });
 
 router.delete("/staff/student-portal/materials/:id", async (req, res) => {
   const session = await requireSession(req.get("authorization"), ["admin", "teacher"], res);
   if (!session) return;
+
+  const access = await resolveTeacherStudyMaterialAccess(session);
+  if (!access.allowed) {
+    res.status(403).json({
+      error: "PERMISSION_DENIED",
+      message: "Admin permission is required to manage study materials.",
+    });
+    return;
+  }
+
+  const materialId = String(req.params.id ?? "").trim();
   const list = await getStudyMaterials();
-  await saveStudyMaterials(list.filter((m) => m.id !== String(req.params.id)));
+  const target = list.find((m) => m.id === materialId);
+  if (!target) {
+    res.status(404).json({ error: "Study material not found." });
+    return;
+  }
+
+  if (session.role === "teacher" && target.uploadedById !== session.userId) {
+    res.status(403).json({
+      error: "FORBIDDEN",
+      message: "Teachers can only delete study materials that they uploaded.",
+    });
+    return;
+  }
+
+  await saveStudyMaterials(list.filter((m) => m.id !== materialId));
+  if (target.hasPdf) {
+    await deleteStudyMaterialPdf(materialId);
+  }
+
+  const actorName = await resolveStaffActorName(session);
+  await appendPortalAuditLog({
+    action: "STUDY_MATERIAL_DELETED",
+    actorId: session.userId,
+    actorName,
+    actorRole: session.role,
+    target: `${target.title} (${target.subject})`,
+    details: "Study material removed",
+  });
+
   res.json({ deleted: true });
 });
 

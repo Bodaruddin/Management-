@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity, Alert, Platform,
   Modal, TextInput, Animated, Linking, useWindowDimensions, Image,
@@ -9,7 +9,7 @@ import Svg, { Rect, Ellipse, Circle, Path, Polygon, Line, G } from 'react-native
 import { SCHOOL_INFO } from '@/constants/schoolInfo';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { useAuth } from '@/context/AuthContext';
 import {
@@ -180,6 +180,7 @@ const ACTIONS: {
   { label: 'Exams',        sub: 'Create & Manage', grad: ['#0EA5E9','#38BDF8'], icon: 'book-open',       route: '/teacher/exams',   permKey: 'manageExams' },
   { label: 'Promote',      sub: 'Promote Class',   grad: ['#06B6D4','#22D3EE'], icon: 'arrow-up-circle', route: '/teacher/promote', permKey: 'promoteStudents', actionKey: 'promoteStudents' },
   { label: 'Fee Reminder', sub: 'Send Reminder',   grad: ['#F97316','#FB923C'], icon: 'send',            route: '/teacher/fees?tab=reminder', permKey: 'sendFeeReminder' },
+  { label: 'Study Materials', sub: 'Upload PDFs',    grad: ['#0D9488','#14B8A6'], icon: 'file-text',       route: '/teacher/study-materials', permKey: 'uploadStudyMaterial' },
 ];
 
 const EMPTY_STUDENT = {
@@ -202,7 +203,7 @@ export default function TeacherDashboard() {
     },
   });
   const unreadCount = inboxQuery.data?.notifications?.filter((item) => !item.read).length ?? 0;
-  const { students, exams, classes, sections, attendanceRecords, alumni, addStudent, addSection, updateSection, deleteSection } = useApp();
+  const { students, exams, classes, sections, attendanceRecords, alumni, teachers, refreshTeachers, addStudent, addSection, updateSection, deleteSection } = useApp();
   const signingOutRef = useRef(false);
 
   const [showProfile,     setShowProfile]     = useState(false);
@@ -286,6 +287,12 @@ export default function TeacherDashboard() {
     }
     if (user.role === 'admin') router.replace('/(tabs)');
   }, [isLoading, user]);
+
+  useFocusEffect(useCallback(() => {
+    if (user?.role === 'teacher') {
+      refreshTeachers().catch(() => undefined);
+    }
+  }, [refreshTeachers, user?.role]));
 
   if (isLoading || !user || user.role !== 'teacher') return null;
 
@@ -405,11 +412,14 @@ export default function TeacherDashboard() {
   const ITEM_W = Math.floor((screenW - H_PAD * 2 - GRID_GAP * (COLS - 1)) / COLS);
   const STAT_W = (screenW - H_PAD * 2 - GRID_GAP) / 2;
 
+  const currentTeacher = teachers.find((t) => String(t.id) === String(user.id));
+  const livePermissions = currentTeacher?.permissions ?? user.permissions;
+
   // ── Action items: all actions render; permission ones show lock when disabled ──
   const actionItems = ACTIONS.map(a => ({
     ...a,
     disabled: a.permKey
-      ? !(user.permissions?.[a.permKey as keyof typeof user.permissions] ?? false)
+      ? !(livePermissions?.[a.permKey as keyof typeof livePermissions] ?? false)
       : false,
   }));
 

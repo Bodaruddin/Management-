@@ -21,6 +21,12 @@ import * as Haptics from 'expo-haptics';
 import { useAuth } from '@/context/AuthContext';
 import { useApp } from '@/context/AppContext';
 import { useColors } from '@/hooks/useColors';
+import {
+  downloadAndOpenStudyMaterialPdf,
+  formatFileSize,
+  pickStudyMaterialPdf,
+  type PickedPdfFile,
+} from '@/utils/studyMaterialPdf';
 
 type TabKey = 'permissions' | 'accounts' | 'results' | 'admit' | 'content';
 type ContentSubTab = 'materials' | 'homework' | 'notices' | 'routine' | 'holidays' | 'audit';
@@ -95,6 +101,7 @@ interface OverviewData {
   exams: any[];
   feeTypes: any[];
   classes: any[];
+  teachers: Array<{ id: string; name: string; subject: string; username: string; uploadStudyMaterial: boolean }>;
 }
 
 const DEFAULT_PERMS: PermissionsState = {
@@ -221,6 +228,7 @@ export default function AdminStudentPortalScreen() {
     exams: [],
     feeTypes: [],
     classes: [],
+    teachers: [],
   });
 
   // Accounts tab state
@@ -266,6 +274,9 @@ export default function AdminStudentPortalScreen() {
   const [cStart, setCStart] = useState('09:00 AM');
   const [cEnd, setCEnd] = useState('09:45 AM');
   const [cTeacher, setCTeacher] = useState('');
+  const [cPickedPdf, setCPickedPdf] = useState<PickedPdfFile | null>(null);
+  const [cPickingPdf, setCPickingPdf] = useState(false);
+  const [downloadingMaterialId, setDownloadingMaterialId] = useState<string | null>(null);
 
   const exams = useMemo(() => {
     const byId = new Map<string, any>();
@@ -325,6 +336,7 @@ export default function AdminStudentPortalScreen() {
         exams: Array.isArray(data.exams) ? data.exams : [],
         feeTypes: Array.isArray(data.feeTypes) ? data.feeTypes : [],
         classes: Array.isArray(data.classes) ? data.classes : [],
+        teachers: Array.isArray(data.teachers) ? data.teachers : [],
       });
     } catch (err: any) {
       Alert.alert('Load Error', err?.message || 'Unable to load Student Portal controls.');
@@ -404,6 +416,56 @@ export default function AdminStudentPortalScreen() {
       );
     });
   }, [students, studentSearch, classFilter, credMap]);
+
+  const toggleTeacherMaterialPermission = async (teacherId: string, enabled: boolean) => {
+    const prev = overview.teachers;
+    setOverview((o) => ({
+      ...o,
+      teachers: o.teachers.map((t) => (t.id === teacherId ? { ...t, uploadStudyMaterial: enabled } : t)),
+    }));
+    try {
+      const res = await authenticatedFetch(`/teachers/${encodeURIComponent(teacherId)}/study-material-permission`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        throw new Error(err?.error || 'Could not update teacher permission');
+      }
+    } catch (err: any) {
+      setOverview((o) => ({ ...o, teachers: prev }));
+      Alert.alert('Update Failed', err?.message || 'Could not update teacher study material permission.');
+    }
+  };
+
+  const handlePickAdminMaterialPdf = async () => {
+    if (cPickingPdf) return;
+    setCPickingPdf(true);
+    try {
+      const file = await pickStudyMaterialPdf();
+      if (file) setCPickedPdf(file);
+    } catch (err: any) {
+      Alert.alert('PDF Error', err?.message || 'Could not select PDF file.');
+    } finally {
+      setCPickingPdf(false);
+    }
+  };
+
+  const handleOpenAdminMaterialPdf = async (item: any) => {
+    setDownloadingMaterialId(String(item.id));
+    try {
+      await downloadAndOpenStudyMaterialPdf(
+        authenticatedFetch,
+        `/staff/student-portal/materials/${encodeURIComponent(String(item.id))}/pdf`,
+        item.fileName || `${item.title || 'study-material'}.pdf`,
+      );
+    } catch (err: any) {
+      Alert.alert('Open PDF Failed', err?.message || 'Could not open PDF.');
+    } finally {
+      setDownloadingMaterialId(null);
+    }
+  };
 
   const togglePermission = async (key: keyof PermissionsState, nextVal: boolean) => {
     const prev = overview.permissions;
@@ -633,7 +695,15 @@ export default function AdminStudentPortalScreen() {
       if (contentTab === 'materials') {
         if (!cTitle.trim() || !cSubject.trim()) throw new Error('Title and Subject are required.');
         path = '/staff/student-portal/materials';
-        payload = { title: cTitle.trim(), subject: cSubject.trim(), className: cClass, description: cDesc.trim(), fileUrl: cUrl.trim(), fileName: cTitle.trim() };
+        payload = {
+          title: cTitle.trim(),
+          subject: cSubject.trim(),
+          className: cClass,
+          description: cDesc.trim(),
+          fileUrl: cUrl.trim(),
+          fileName: cPickedPdf ? cPickedPdf.fileName : cTitle.trim(),
+          ...(cPickedPdf ? { pdfBase64: cPickedPdf.base64 } : {}),
+        };
       } else if (contentTab === 'homework') {
         if (!cTitle.trim() || !cSubject.trim() || !cDate.trim()) throw new Error('Title, Subject, and Due Date (YYYY-MM-DD) are required.');
         path = '/staff/student-portal/homework';
@@ -662,6 +732,7 @@ export default function AdminStudentPortalScreen() {
       setCSubject('');
       setCDesc('');
       setCUrl('');
+      setCPickedPdf(null);
       setCDate('');
       setCTeacher('');
       await loadOverview(true);
@@ -781,6 +852,44 @@ export default function AdminStudentPortalScreen() {
                   </View>
                 );
               })}
+
+              {/* Teacher Study Material PDF Upload Permissions */}
+              <Text style={[styles.sectionTitle, { color: colors.text, marginTop: 10 }]}>
+                Teacher Study Material PDF Permissions
+              </Text>
+              <View style={[styles.infoBanner, { backgroundColor: '#F0FDFA', borderColor: '#99F6E4' }]}>
+                <Feather name="upload-cloud" size={18} color="#0F766E" />
+                <Text style={[styles.infoBannerText, { color: '#115E59' }]}>
+                  Enable a teacher below to let them upload PDF study materials from the Teacher Panel directly to students.
+                </Text>
+              </View>
+              {overview.teachers.length === 0 ? (
+                <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                  <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>No teachers added yet.</Text>
+                </View>
+              ) : (
+                overview.teachers.map((t) => (
+                  <View key={t.id} style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                    <View style={styles.permRow}>
+                      <View style={[styles.permIconBox, { backgroundColor: '#0D948818' }]}>
+                        <Feather name="file-text" size={18} color="#0D9488" />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.cardTitle, { color: colors.text }]}>{t.name}</Text>
+                        <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>
+                          {t.subject || 'Teacher'} • {t.uploadStudyMaterial ? 'Can upload PDF materials' : 'Upload disabled'}
+                        </Text>
+                      </View>
+                      <Switch
+                        value={t.uploadStudyMaterial}
+                        onValueChange={(v) => void toggleTeacherMaterialPermission(t.id, v)}
+                        trackColor={{ false: '#CBD5E1', true: '#0D9488' }}
+                        thumbColor="#FFFFFF"
+                      />
+                    </View>
+                  </View>
+                ))
+              )}
             </View>
           )}
 
@@ -1353,12 +1462,40 @@ export default function AdminStudentPortalScreen() {
                       />
                     )}
 
+                    {contentTab === 'materials' && (
+                      <View style={{ marginTop: 8 }}>
+                        {cPickedPdf ? (
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, padding: 10, borderRadius: 12, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA' }}>
+                            <Feather name="file-text" size={18} color="#DC2626" />
+                            <View style={{ flex: 1 }}>
+                              <Text style={{ fontSize: 13, fontWeight: '700', color: '#991B1B' }} numberOfLines={1}>{cPickedPdf.fileName}</Text>
+                              <Text style={{ fontSize: 11.5, color: '#B91C1C' }}>PDF Attached • {formatFileSize(cPickedPdf.sizeBytes)}</Text>
+                            </View>
+                            <TouchableOpacity onPress={() => setCPickedPdf(null)} style={{ padding: 6 }}>
+                              <Feather name="x" size={16} color="#B91C1C" />
+                            </TouchableOpacity>
+                          </View>
+                        ) : (
+                          <TouchableOpacity
+                            style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 11, borderRadius: 12, borderWidth: 1.5, borderStyle: 'dashed', borderColor: '#0D9488', backgroundColor: '#F0FDFA' }}
+                            onPress={() => void handlePickAdminMaterialPdf()}
+                            disabled={cPickingPdf}
+                          >
+                            {cPickingPdf ? <ActivityIndicator size="small" color="#0D9488" /> : <Feather name="upload" size={15} color="#0F766E" />}
+                            <Text style={{ fontSize: 13, fontWeight: '700', color: '#0F766E' }}>
+                              {cPickingPdf ? 'Opening PDF Picker…' : 'Attach PDF File (Max 5 MB)'}
+                            </Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    )}
+
                     {(contentTab === 'materials' || contentTab === 'homework') && (
                       <TextInput
                         style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.muted, marginTop: 8 }]}
                         value={cUrl}
                         onChangeText={setCUrl}
-                        placeholder="Resource / PDF Link (https://...)"
+                        placeholder="Optional Resource / PDF Link (https://...)"
                         placeholderTextColor={colors.mutedForeground}
                         autoCapitalize="none"
                       />
@@ -1407,6 +1544,22 @@ export default function AdminStudentPortalScreen() {
                             <Text style={[styles.metaText, { color: colors.mutedForeground }]} numberOfLines={2}>
                               {item.body || item.description || item.instructions}
                             </Text>
+                          )}
+                          {contentTab === 'materials' && Boolean(item.hasPdf) && (
+                            <TouchableOpacity
+                              style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6, alignSelf: 'flex-start', backgroundColor: '#F0FDFA', borderWidth: 1, borderColor: '#99F6E4', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 }}
+                              onPress={() => void handleOpenAdminMaterialPdf(item)}
+                              disabled={downloadingMaterialId === String(item.id)}
+                            >
+                              {downloadingMaterialId === String(item.id) ? (
+                                <ActivityIndicator size="small" color="#0F766E" />
+                              ) : (
+                                <Feather name="file-text" size={13} color="#0F766E" />
+                              )}
+                              <Text style={{ fontSize: 12, fontWeight: '700', color: '#0F766E' }}>
+                                Open PDF{item.fileSize ? ` (${formatFileSize(item.fileSize)})` : ''}
+                              </Text>
+                            </TouchableOpacity>
                           )}
                         </View>
                         <TouchableOpacity

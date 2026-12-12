@@ -118,6 +118,7 @@ export interface Teacher {
     allowMarkEdit: boolean;
     reEnrollFace: boolean;
     facelessAttendance: boolean;
+    uploadStudyMaterial: boolean;
   };
 }
 
@@ -559,6 +560,7 @@ interface AppContextType extends AppState {
   enrollTeacherFace: (teacherId: string, faceSamplesBase64: string[], replaceExisting?: boolean) => Promise<void>;
   getFacelessAttendancePermission: () => Promise<boolean>;
   setTeacherFacelessAttendancePermission: (teacherId: string, enabled: boolean) => Promise<void>;
+  setTeacherStudyMaterialPermission: (teacherId: string, enabled: boolean) => Promise<void>;
   checkInTeacher: (data: {
     teacherId: string; teacherName: string; latitude: number; longitude: number;
     accuracy?: number;
@@ -601,8 +603,8 @@ const monthNames = ['January','February','March','April','May','June','July','Au
 const SEED_CLASSES = ['Class 1','Class 2','Class 3','Class 4','Class 5','Class 6','Class 7','Class 8','Class 9','Class 10'];
 const SEED_SUBJECTS = ['Mathematics','Science','English','Hindi','Social Science','Sanskrit','Computer','Drawing','Physical Education','General Knowledge'];
 const SEED_TEACHERS: Teacher[] = [
-  { id: 't1', name: 'Rajesh Kumar', subject: 'Mathematics', mobileNumber: '9876543210', salary: 25000, username: 'teacher1', password: 'teacher123', joinDate: '2023-04-01', permissions: { addStudent: true, feeCollection: false, manageClasses: false, manageExams: false, manageResults: false, promoteStudents: false, sendFeeReminder: false, allowMarkEdit: false, reEnrollFace: false, facelessAttendance: false } },
-  { id: 't2', name: 'Priya Sharma', subject: 'Science', mobileNumber: '9876543211', salary: 22000, username: 'teacher2', password: 'teacher123', joinDate: '2023-06-01', permissions: { addStudent: false, feeCollection: true, manageClasses: false, manageExams: true, manageResults: true, promoteStudents: false, sendFeeReminder: false, allowMarkEdit: false, reEnrollFace: false, facelessAttendance: false } },
+  { id: 't1', name: 'Rajesh Kumar', subject: 'Mathematics', mobileNumber: '9876543210', salary: 25000, username: 'teacher1', password: 'teacher123', joinDate: '2023-04-01', permissions: { addStudent: true, feeCollection: false, manageClasses: false, manageExams: false, manageResults: false, promoteStudents: false, sendFeeReminder: false, allowMarkEdit: false, reEnrollFace: false, facelessAttendance: false, uploadStudyMaterial: false } },
+  { id: 't2', name: 'Priya Sharma', subject: 'Science', mobileNumber: '9876543211', salary: 22000, username: 'teacher2', password: 'teacher123', joinDate: '2023-06-01', permissions: { addStudent: false, feeCollection: true, manageClasses: false, manageExams: true, manageResults: true, promoteStudents: false, sendFeeReminder: false, allowMarkEdit: false, reEnrollFace: false, facelessAttendance: false, uploadStudyMaterial: false } },
 ];
 const SEED_STUDENTS: Student[] = [
   { id: 's1', name: 'Arjun Singh', fatherName: 'Vikram Singh', motherName: 'Sunita Singh', mobileNumber: '9812345670', class: 'Class 5', rollNumber: '01', dateOfBirth: todayStr },
@@ -856,6 +858,7 @@ function mapTeacher(r: any): Teacher {
       allowMarkEdit: false,
       reEnrollFace: false,
       facelessAttendance: false,
+      uploadStudyMaterial: false,
       ...(r.permissions ?? {}),
     },
   };
@@ -1466,8 +1469,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const addTeacher = useCallback(async (t: Omit<Teacher, 'id'>): Promise<Teacher> => {
     const nt: Teacher = { ...t, id: genId() };
     setState(prev => ({ ...prev, teachers: [...prev.teachers, nt] }));
+    const postPayload: Teacher = {
+      ...nt,
+      permissions: {
+        ...nt.permissions,
+        facelessAttendance: false,
+        uploadStudyMaterial: false,
+      },
+    };
     try {
-      const result = await queuedPost<any>('/teachers', nt);
+      const result = await queuedPost<any>('/teachers', postPayload);
       if (result.queued) return nt;
       const saved = mapTeacher(result.data);
       setState(prev => ({ ...prev, teachers: prev.teachers.map(x => x.id === nt.id ? saved : x) }));
@@ -1483,6 +1494,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (t.permissions) {
       const permissions = { ...t.permissions };
       delete (permissions as Partial<Teacher['permissions']>).facelessAttendance;
+      delete (permissions as Partial<Teacher['permissions']>).uploadStudyMaterial;
       changes.permissions = permissions;
     }
     const result = await queuedPut<any>(`/teachers/${id}`, changes);
@@ -1518,6 +1530,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ...prev,
       teachers: prev.teachers.map(teacher => teacher.id === teacherId
         ? { ...teacher, permissions: { ...teacher.permissions, facelessAttendance: enabled } }
+        : teacher),
+    }));
+  }, [authenticatedFetch]);
+
+  const setTeacherStudyMaterialPermission = useCallback(async (teacherId: string, enabled: boolean) => {
+    await authenticatedApiJson<{ teacherId: string; enabled: boolean }>(
+      authenticatedFetch,
+      `/teachers/${encodeURIComponent(teacherId)}/study-material-permission`,
+      'PUT',
+      { enabled },
+    );
+    setState(prev => ({
+      ...prev,
+      teachers: prev.teachers.map(teacher => teacher.id === teacherId
+        ? { ...teacher, permissions: { ...teacher.permissions, uploadStudyMaterial: enabled } }
         : teacher),
     }));
   }, [authenticatedFetch]);
@@ -2611,7 +2638,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       reportConnectivity,
       addStudent, updateStudent, deleteStudent,
        addTeacher, updateTeacher, refreshTeachers, deleteTeacher,
-       setTeacherFacelessAttendancePermission,
+       setTeacherFacelessAttendancePermission, setTeacherStudyMaterialPermission,
       addClass, updateClass, deleteClass,
       addSection, updateSection, deleteSection,
       addSubject, deleteSubject,

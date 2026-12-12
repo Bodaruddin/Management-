@@ -184,7 +184,7 @@ export function createPgAdapter(db: DB): DataAdapter {
           permissions: data.permissions ?? {
             addStudent: false, feeCollection: false, manageClasses: false,
             manageExams: false, manageResults: false, promoteStudents: false, sendFeeReminder: false,
-            allowMarkEdit: false,
+            allowMarkEdit: false, uploadStudyMaterial: false,
           },
         };
         if (data.id) values.id = data.id;

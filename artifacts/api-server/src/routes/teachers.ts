@@ -75,14 +75,14 @@ router.post("/teachers", async (req, res) => {
     res.status(400).json({ error: "name and username are required; monthly salary must be a non-negative integer when provided" });
     return;
   }
-  if (body.permissions?.facelessAttendance === true) {
+  if (body.permissions?.facelessAttendance === true || body.permissions?.uploadStudyMaterial === true) {
     const session = await findAuthSession(bearerToken(req.get("authorization")));
     if (!session) {
-      res.status(401).json({ error: "A valid administrator session is required to grant face-free attendance" });
+      res.status(401).json({ error: "A valid administrator session is required to grant restricted teacher permissions" });
       return;
     }
     if (session.role !== "admin") {
-      res.status(403).json({ error: "Only administrators can grant face-free attendance" });
+      res.status(403).json({ error: "Only administrators can grant restricted teacher permissions" });
       return;
     }
   }
@@ -96,22 +96,31 @@ router.put("/teachers/:id", async (req, res) => {
     res.status(400).json({ error: "monthly salary must be a non-negative integer" });
     return;
   }
-  if (body.permissions && Object.prototype.hasOwnProperty.call(body.permissions, "facelessAttendance")) {
+  const touchesRestrictedPerm = Boolean(
+    body.permissions && (
+      Object.prototype.hasOwnProperty.call(body.permissions, "facelessAttendance") ||
+      Object.prototype.hasOwnProperty.call(body.permissions, "uploadStudyMaterial")
+    ),
+  );
+  if (touchesRestrictedPerm) {
     const session = await findAuthSession(bearerToken(req.get("authorization")));
     if (!session) {
-      res.status(401).json({ error: "A valid administrator session is required to change face-free attendance permission" });
+      res.status(401).json({ error: "A valid administrator session is required to change restricted teacher permissions" });
       return;
     }
     if (session.role !== "admin") {
-      res.status(403).json({ error: "Only administrators can change face-free attendance permission" });
+      res.status(403).json({ error: "Only administrators can change restricted teacher permissions" });
       return;
     }
   }
 
-  // Keep the new, separately-administered permission when older profile-edit
+  // Keep separately-administered permissions when older profile-edit
   // screens send an object containing only the established permission fields.
   let changes = body;
-  if (body.permissions && body.permissions.facelessAttendance === undefined) {
+  if (
+    body.permissions &&
+    (body.permissions.facelessAttendance === undefined || body.permissions.uploadStudyMaterial === undefined)
+  ) {
     const currentTeacher = (await getAdapter().teachers.list()).find(
       (teacher: any) => String(teacher.id) === req.params.id,
     );
@@ -154,6 +163,35 @@ router.put("/teachers/:id/faceless-attendance-permission", async (req, res) => {
   }
   await adapter.teachers.update(req.params.id, {
     permissions: { ...(teacher.permissions ?? {}), facelessAttendance: enabled },
+  });
+  res.json({ teacherId: req.params.id, enabled });
+});
+
+router.put("/teachers/:id/study-material-permission", async (req, res) => {
+  const session = await findAuthSession(bearerToken(req.get("authorization")));
+  if (!session) {
+    res.status(401).json({ error: "A valid administrator session is required" });
+    return;
+  }
+  if (session.role !== "admin") {
+    res.status(403).json({ error: "Only administrators can change study material upload permission" });
+    return;
+  }
+  const enabled = req.body?.enabled;
+  if (typeof enabled !== "boolean") {
+    res.status(400).json({ error: "enabled must be a boolean" });
+    return;
+  }
+  const adapter = getAdapter();
+  const teacher = (await adapter.teachers.list()).find(
+    (row: any) => String(row.id) === req.params.id,
+  );
+  if (!teacher) {
+    res.status(404).json({ error: "Teacher not found" });
+    return;
+  }
+  await adapter.teachers.update(req.params.id, {
+    permissions: { ...(teacher.permissions ?? {}), uploadStudyMaterial: enabled },
   });
   res.json({ teacherId: req.params.id, enabled });
 });
