@@ -758,14 +758,25 @@ router.get("/student/admit-cards", async (req, res) => {
     return;
   }
 
+  const studentClassKey = normalizeClassKey(ctx.student.class);
   const myExams = examsAll
-    .filter((e: any) => examAppliesToClass(e, ctx.student.class))
+    .filter((e: any) => {
+      if (examAppliesToClass(e, ctx.student.class)) return true;
+      // Also include any exam where Admin explicitly published an admit card for this student's class
+      const explicitClassSetting = admitSettings.find(
+        (s) =>
+          String(s.examId) === String(e.id) &&
+          normalizeClassKey(s.className) !== "all" &&
+          normalizeClassKey(s.className) === studentClassKey,
+      );
+      return Boolean(explicitClassSetting?.published);
+    })
     .sort((a: any, b: any) => String(b.date ?? "").localeCompare(String(a.date ?? "")));
 
   const cards = myExams
     .map((exam: any) => {
       const setting = findAdmitCardSetting(admitSettings, String(exam.id), String(ctx.student.class));
-      if (!setting || !setting.generated || !setting.published) {
+      if (!setting || !setting.published) {
         return null;
       }
 
@@ -781,7 +792,7 @@ router.get("/student/admit-cards", async (req, res) => {
         permissions.allowViewAdmitCard && permissions.allowDownloadAdmitCard,
       );
       const condition2Published = Boolean(
-        setting.generated && setting.published && setting.allowStudentDownload,
+        setting.published && setting.allowStudentDownload,
       );
       const condition3FeeCleared = Boolean(
         !setting.requireFeeClearance || feeSummary.isCleared || activeException,
@@ -790,8 +801,12 @@ router.get("/student/admit-cards", async (req, res) => {
       const canDownload = condition1AdminPermission && condition2Published && condition3FeeCleared;
 
       let statusMessage = ADMIT_CARD_READY_MESSAGE;
-      if (!condition1AdminPermission || !setting.allowStudentDownload) {
-        statusMessage = ACCESS_DISABLED_MESSAGE;
+      if (!condition1AdminPermission) {
+        statusMessage =
+          "Admit card PDF download is currently disabled by school administration. Please contact your school office.";
+      } else if (!setting.allowStudentDownload) {
+        statusMessage =
+          "Student PDF download is currently disabled for this examination. Please contact your school administration.";
       } else if (!condition3FeeCleared) {
         statusMessage = ADMIT_CARD_FEE_PENDING_MESSAGE;
       } else if (activeException && !feeSummary.isCleared) {
@@ -854,15 +869,21 @@ router.get("/student/admit-cards/:examId/download", async (req, res) => {
     return;
   }
 
+  const setting = findAdmitCardSetting(admitSettings, examId, String(ctx.student.class));
   const exam = examsAll.find((e: any) => String(e.id) === examId);
-  if (!exam || !examAppliesToClass(exam, ctx.student.class)) {
+  const classExplicitlyPublished = Boolean(
+    setting &&
+      setting.published &&
+      normalizeClassKey(setting.className) !== "all" &&
+      normalizeClassKey(setting.className) === normalizeClassKey(ctx.student.class),
+  );
+  if (!exam || (!examAppliesToClass(exam, ctx.student.class) && !classExplicitlyPublished)) {
     res.status(404).json({ error: "EXAM_NOT_FOUND", message: "Examination not found." });
     return;
   }
 
-  // Condition 2: Generated & Published Admit Card
-  const setting = findAdmitCardSetting(admitSettings, examId, String(ctx.student.class));
-  if (!setting || !setting.generated || !setting.published || !setting.allowStudentDownload) {
+  // Condition 2: Published Admit Card with Student Download enabled
+  if (!setting || !setting.published || !setting.allowStudentDownload) {
     res.status(403).json({
       error: "ADMIT_CARD_NOT_PUBLISHED",
       message: ACCESS_DISABLED_MESSAGE,
@@ -935,7 +956,15 @@ function buildStudentPayableItems(student: any, feeRecordsAll: any[], feeTypesAl
   }> = [];
 
   const annualFee = Math.max(0, Number(student.annualFee ?? 0) || 0);
-  const discount = Math.max(0, Number(student.discountAmount ?? student.approvedDiscount ?? 0) || 0);
+  const discountType = student?.discountType === "percent" ? "percent" : "fixed";
+  const discountValue = Math.max(0, Number(student?.discountValue ?? 0) || 0);
+  const explicitDiscount = Math.max(0, Number(student.discountAmount ?? student.approvedDiscount ?? 0) || 0);
+  const discount =
+    discountValue > 0
+      ? discountType === "percent"
+        ? Math.round((annualFee * Math.min(100, discountValue)) / 100)
+        : Math.min(annualFee, discountValue)
+      : Math.min(annualFee, explicitDiscount);
   const netAnnual = Math.max(0, annualFee - discount);
   const annualPaid = myRecords
     .filter(
@@ -1002,49 +1031,53 @@ router.get("/student/fees", async (req, res) => {
   const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
   if (!ctx) return;
 
-  const permissions = await getStudentPermissions();
-  if (!permissions.allowViewFees) {
-    res.status(403).json({ error: "ACCESS_DISABLED", message: ACCESS_DISABLED_MESSAGE });
-    return;
+  try {
+    const permissions = await getStudentPermissions();
+    if (!permissions.allowViewFees) {
+      res.status(403).json({ error: "ACCESS_DISABLED", message: ACCESS_DISABLED_MESSAGE });
+      return;
+    }
+
+    const [feeRecordsAll, feeTypesAll, branding, paymentSettings, qrImageDataUrl, allManualPayments] =
+      await Promise.all([
+        getAdapter().feeRecords.list(),
+        getAdapter().feeTypes.list(),
+        getDocumentBranding(),
+        getPaymentSettings(),
+        getManualQrImageDataUrl(),
+        getManualPaymentSubmissions(),
+      ]);
+
+    const summary = calculateStudentFeeClearance(ctx.student, feeRecordsAll, feeTypesAll, {
+      requiredFeeScope: "annual",
+      requiredFeeTypeIds: [],
+      previousDuesRequired: 0,
+    });
+
+    const payableItems = buildStudentPayableItems(ctx.student, feeRecordsAll, feeTypesAll);
+    const paymentConfig = buildPublicPaymentConfig(paymentSettings, qrImageDataUrl);
+    const manualPayments = allManualPayments
+      .filter((m) => String(m.studentId) === String(ctx.student.id))
+      .slice(0, 40);
+
+    res.json({
+      student: {
+        id: String(ctx.student.id),
+        name: String(ctx.student.name ?? ""),
+        class: String(ctx.student.class ?? ""),
+        rollNumber: String(ctx.student.rollNumber ?? ""),
+        fatherName: String(ctx.student.fatherName ?? ""),
+        mobileNumber: String(ctx.student.mobileNumber ?? ""),
+      },
+      summary,
+      payableItems,
+      paymentConfig,
+      manualPayments,
+      branding,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "Could not load student fee details." });
   }
-
-  const [feeRecordsAll, feeTypesAll, branding, paymentSettings, qrImageDataUrl, allManualPayments] =
-    await Promise.all([
-      getAdapter().feeRecords.list(),
-      getAdapter().feeTypes.list(),
-      getDocumentBranding(),
-      getPaymentSettings(),
-      getManualQrImageDataUrl(),
-      getManualPaymentSubmissions(),
-    ]);
-
-  const summary = calculateStudentFeeClearance(ctx.student, feeRecordsAll, feeTypesAll, {
-    requiredFeeScope: "annual",
-    requiredFeeTypeIds: [],
-    previousDuesRequired: 0,
-  });
-
-  const payableItems = buildStudentPayableItems(ctx.student, feeRecordsAll, feeTypesAll);
-  const paymentConfig = buildPublicPaymentConfig(paymentSettings, qrImageDataUrl);
-  const manualPayments = allManualPayments
-    .filter((m) => String(m.studentId) === String(ctx.student.id))
-    .slice(0, 40);
-
-  res.json({
-    student: {
-      id: String(ctx.student.id),
-      name: String(ctx.student.name ?? ""),
-      class: String(ctx.student.class ?? ""),
-      rollNumber: String(ctx.student.rollNumber ?? ""),
-      fatherName: String(ctx.student.fatherName ?? ""),
-      mobileNumber: String(ctx.student.mobileNumber ?? ""),
-    },
-    summary,
-    payableItems,
-    paymentConfig,
-    manualPayments,
-    branding,
-  });
 });
 
 // ─── Student Payment: Create Razorpay Order ───────────────────────────────────
@@ -1903,93 +1936,107 @@ router.get("/admin/student-portal/payment-settings", async (req, res) => {
   const session = await requireSession(req.get("authorization"), ["admin"], res);
   if (!session) return;
 
-  const [settings, qrImageDataUrl] = await Promise.all([
-    getPaymentSettings(),
-    getManualQrImageDataUrl(),
-  ]);
-  res.json({ paymentConfig: buildAdminPaymentConfig(settings, qrImageDataUrl) });
+  try {
+    const [settings, qrImageDataUrl] = await Promise.all([
+      getPaymentSettings(),
+      getManualQrImageDataUrl(),
+    ]);
+    res.json({ paymentConfig: buildAdminPaymentConfig(settings, qrImageDataUrl) });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || "Could not load payment gateway settings." });
+  }
 });
 
 router.put("/admin/student-portal/payment-settings", async (req, res) => {
   const session = await requireSession(req.get("authorization"), ["admin"], res);
   if (!session) return;
 
-  const actorName = await resolveAdminActorName(session.userId);
-  const current = await getPaymentSettings();
-  const body = req.body ?? {};
+  try {
+    const actorName = await resolveAdminActorName(session.userId);
+    const current = await getPaymentSettings();
+    const body = req.body ?? {};
 
-  let qrMimeType = current.manualQrMimeType ?? null;
-  let qrUpdatedAt = current.manualQrUpdatedAt ?? null;
-  let hasManualQrImage = current.hasManualQrImage;
+    let qrMimeType = current.manualQrMimeType ?? null;
+    let qrUpdatedAt = current.manualQrUpdatedAt ?? null;
+    let hasManualQrImage = current.hasManualQrImage;
 
-  if (body.removeManualQrImage === true) {
-    await deleteManualQrImage();
-    qrMimeType = null;
-    qrUpdatedAt = null;
-    hasManualQrImage = false;
-  } else if (typeof body.manualQrImageBase64 === "string" && body.manualQrImageBase64.trim()) {
-    try {
-      const savedQr = await saveManualQrImage(body.manualQrImageBase64);
-      qrMimeType = savedQr.mimeType;
-      qrUpdatedAt = savedQr.updatedAt;
-      hasManualQrImage = true;
-    } catch (err: any) {
-      res.status(400).json({ error: err?.message || "Invalid QR code image." });
-      return;
+    if (body.removeManualQrImage === true) {
+      await deleteManualQrImage();
+      qrMimeType = null;
+      qrUpdatedAt = null;
+      hasManualQrImage = false;
+    } else if (typeof body.manualQrImageBase64 === "string" && body.manualQrImageBase64.trim()) {
+      try {
+        const savedQr = await saveManualQrImage(body.manualQrImageBase64);
+        qrMimeType = savedQr.mimeType;
+        qrUpdatedAt = savedQr.updatedAt;
+        hasManualQrImage = true;
+      } catch (err: any) {
+        res.status(400).json({ error: err?.message || "Invalid QR code image." });
+        return;
+      }
     }
+
+    let nextSecretEnc = current.razorpayKeySecretEnc;
+    if (body.clearRazorpayKeySecret === true) {
+      nextSecretEnc = "";
+    } else if (typeof body.razorpayKeySecret === "string" && body.razorpayKeySecret.trim()) {
+      nextSecretEnc = encryptPaymentSecret(body.razorpayKeySecret.trim());
+    }
+
+    const nextKeyId =
+      typeof body.razorpayKeyId === "string" ? body.razorpayKeyId.trim().slice(0, 100) : current.razorpayKeyId;
+    const nextMode: "test" | "live" =
+      body.razorpayMode === "live" ? "live" : body.razorpayMode === "test" ? "test" : current.razorpayMode;
+
+    const nextSettings = {
+      ...current,
+      razorpayEnabled:
+        typeof body.razorpayEnabled === "boolean" ? body.razorpayEnabled : current.razorpayEnabled,
+      razorpayMode: nextMode,
+      razorpayKeyId: nextKeyId,
+      razorpayKeySecretEnc: nextSecretEnc,
+      manualEnabled:
+        typeof body.manualEnabled === "boolean" ? body.manualEnabled : current.manualEnabled,
+      manualUpiId:
+        typeof body.manualUpiId === "string" ? body.manualUpiId.trim().slice(0, 120) : current.manualUpiId,
+      manualPayeeName:
+        typeof body.manualPayeeName === "string"
+          ? body.manualPayeeName.trim().slice(0, 120) || current.manualPayeeName
+          : current.manualPayeeName,
+      manualInstructions:
+        typeof body.manualInstructions === "string"
+          ? body.manualInstructions.trim().slice(0, 600)
+          : current.manualInstructions,
+      manualQrMimeType: qrMimeType,
+      manualQrUpdatedAt: qrUpdatedAt,
+      hasManualQrImage,
+      updatedAt: new Date().toISOString(),
+      updatedBy: actorName,
+    };
+
+    await savePaymentSettings(nextSettings);
+    const qrImageDataUrl = await getManualQrImageDataUrl();
+
+    try {
+      await appendPortalAuditLog({
+        action: "UPDATE_PAYMENT_GATEWAY_SETTINGS",
+        actorId: session.userId,
+        actorName,
+        actorRole: "admin",
+        target: "Student Fee Payment Settings",
+        details: `razorpay=${nextSettings.razorpayEnabled ? nextSettings.razorpayMode : "off"}, manualQR=${nextSettings.manualEnabled ? "on" : "off"}, qrUploaded=${Boolean(qrImageDataUrl)}`,
+      });
+    } catch {
+      // Best-effort audit log; never block saving verified settings.
+    }
+
+    res.json({ paymentConfig: buildAdminPaymentConfig(nextSettings, qrImageDataUrl) });
+  } catch (err: any) {
+    res.status(500).json({
+      error: err?.message || "Could not save payment gateway settings on the server.",
+    });
   }
-
-  let nextSecretEnc = current.razorpayKeySecretEnc;
-  if (body.clearRazorpayKeySecret === true) {
-    nextSecretEnc = "";
-  } else if (typeof body.razorpayKeySecret === "string" && body.razorpayKeySecret.trim()) {
-    nextSecretEnc = encryptPaymentSecret(body.razorpayKeySecret.trim());
-  }
-
-  const nextKeyId =
-    typeof body.razorpayKeyId === "string" ? body.razorpayKeyId.trim().slice(0, 100) : current.razorpayKeyId;
-  const nextMode: "test" | "live" =
-    body.razorpayMode === "live" ? "live" : body.razorpayMode === "test" ? "test" : current.razorpayMode;
-
-  const nextSettings = {
-    ...current,
-    razorpayEnabled:
-      typeof body.razorpayEnabled === "boolean" ? body.razorpayEnabled : current.razorpayEnabled,
-    razorpayMode: nextMode,
-    razorpayKeyId: nextKeyId,
-    razorpayKeySecretEnc: nextSecretEnc,
-    manualEnabled:
-      typeof body.manualEnabled === "boolean" ? body.manualEnabled : current.manualEnabled,
-    manualUpiId:
-      typeof body.manualUpiId === "string" ? body.manualUpiId.trim().slice(0, 120) : current.manualUpiId,
-    manualPayeeName:
-      typeof body.manualPayeeName === "string"
-        ? body.manualPayeeName.trim().slice(0, 120) || current.manualPayeeName
-        : current.manualPayeeName,
-    manualInstructions:
-      typeof body.manualInstructions === "string"
-        ? body.manualInstructions.trim().slice(0, 600)
-        : current.manualInstructions,
-    manualQrMimeType: qrMimeType,
-    manualQrUpdatedAt: qrUpdatedAt,
-    hasManualQrImage,
-    updatedAt: new Date().toISOString(),
-    updatedBy: actorName,
-  };
-
-  await savePaymentSettings(nextSettings);
-  const qrImageDataUrl = await getManualQrImageDataUrl();
-
-  await appendPortalAuditLog({
-    action: "UPDATE_PAYMENT_GATEWAY_SETTINGS",
-    actorId: session.userId,
-    actorName,
-    actorRole: "admin",
-    target: "Student Fee Payment Settings",
-    details: `razorpay=${nextSettings.razorpayEnabled ? nextSettings.razorpayMode : "off"}, manualQR=${nextSettings.manualEnabled ? "on" : "off"}, qrUploaded=${Boolean(qrImageDataUrl)}`,
-  });
-
-  res.json({ paymentConfig: buildAdminPaymentConfig(nextSettings, qrImageDataUrl) });
 });
 
 router.get("/admin/student-portal/manual-payments", async (req, res) => {
@@ -2431,11 +2478,19 @@ router.put("/admin/student-portal/admit-cards", async (req, res) => {
     return;
   }
 
+  const nextPublished =
+    typeof req.body?.published === "boolean" ? req.body.published : (prev?.published ?? false);
+  const nextGenerated = nextPublished
+    ? true
+    : typeof req.body?.generated === "boolean"
+      ? req.body.generated
+      : (prev?.generated ?? true);
+
   const nextSetting: AdmitCardSetting = {
     examId,
     className: targetClassKey === "all" ? "ALL" : className,
-    generated: typeof req.body?.generated === "boolean" ? req.body.generated : (prev?.generated ?? true),
-    published: typeof req.body?.published === "boolean" ? req.body.published : (prev?.published ?? false),
+    generated: nextGenerated,
+    published: nextPublished,
     allowStudentDownload:
       typeof req.body?.allowStudentDownload === "boolean"
         ? req.body.allowStudentDownload

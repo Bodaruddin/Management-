@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
+import * as ImageManipulator from 'expo-image-manipulator';
 import * as Haptics from 'expo-haptics';
 import { useColors } from '@/hooks/useColors';
 import { formatRupees } from '@/utils/studentApi';
@@ -131,19 +132,53 @@ export default function AdminPaymentManagerTab({
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
         allowsEditing: false,
-        quality: 0.85,
+        quality: 0.8,
         base64: true,
       });
       if (result.canceled || !result.assets?.[0]) return;
       const asset = result.assets[0];
-      if (!asset.base64) {
+
+      let finalBase64 = asset.base64 ?? '';
+      let finalMime =
+        asset.mimeType && /^image\/(png|jpeg|jpg|webp)$/i.test(asset.mimeType)
+          ? asset.mimeType.replace(/jpg$/i, 'jpeg').toLowerCase()
+          : 'image/jpeg';
+
+      // Resize & compress large phone screenshots (e.g. GPay/PhonePe screenshots)
+      // so the payload stays compact (~60-150 KB) and uploads reliably over mobile networks.
+      if (asset.uri) {
+        try {
+          const actions: ImageManipulator.Action[] =
+            asset.width && asset.width > 900 ? [{ resize: { width: 900 } }] : [];
+          const manipulated = await ImageManipulator.manipulateAsync(asset.uri, actions, {
+            compress: 0.78,
+            format: ImageManipulator.SaveFormat.JPEG,
+            base64: true,
+          });
+          if (manipulated.base64) {
+            finalBase64 = manipulated.base64;
+            finalMime = 'image/jpeg';
+          }
+        } catch {
+          // Fall back to original ImagePicker base64 if manipulator is unavailable
+        }
+      }
+
+      if (!finalBase64) {
         Alert.alert('Upload Failed', 'Could not read image data. Please pick a PNG or JPEG QR code image.');
         return;
       }
-      const mime = asset.mimeType && /^image\/(png|jpeg|jpg|webp)$/i.test(asset.mimeType)
-        ? asset.mimeType.replace('jpg', 'jpeg')
-        : 'image/png';
-      const dataUrl = `data:${mime};base64,${asset.base64}`;
+
+      // Guard against oversized payloads (> 4.5 MB base64 ≈ 3.3 MB binary)
+      if (finalBase64.length > 4_500_000) {
+        Alert.alert(
+          'Image Too Large',
+          'Please crop or choose a smaller QR code image (under 3 MB).',
+        );
+        return;
+      }
+
+      const dataUrl = `data:${finalMime};base64,${finalBase64}`;
       setPendingQrUploadBase64(dataUrl);
       setQrPreview(dataUrl);
       setRemoveQrFlag(false);
@@ -193,14 +228,33 @@ export default function AdminPaymentManagerTab({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = await res.json().catch(() => null);
+      const rawText = await res.text().catch(() => '');
+      let data: any = null;
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          data = null;
+        }
+      }
       if (!res.ok) {
-        throw new Error(data?.error || 'Could not save payment gateway settings.');
+        const serverMsg =
+          (typeof data?.error === 'string' && data.error) ||
+          (typeof data?.message === 'string' && data.message) ||
+          (res.status === 413
+            ? 'QR code image is too large for the server. Please crop the QR code and try again.'
+            : res.status === 401 || res.status === 403
+              ? 'Your admin session expired. Please sign in again and retry.'
+              : `Could not save payment gateway settings (HTTP ${res.status}).`);
+        throw new Error(serverMsg);
       }
       if (Platform.OS !== 'web') void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setRazorpayKeySecret('');
       setPendingQrUploadBase64(null);
       setRemoveQrFlag(false);
+      if (data?.paymentConfig) {
+        setQrPreview(data.paymentConfig.manualQrImageDataUrl || null);
+      }
       await onUpdated();
       Alert.alert('Saved', 'Payment gateway & QR code settings updated successfully.');
     } catch (err: any) {

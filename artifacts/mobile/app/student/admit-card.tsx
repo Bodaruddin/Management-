@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
+import { router, useFocusEffect } from 'expo-router';
 import { useAuth } from '@/context/AuthContext';
 import { useColors } from '@/hooks/useColors';
 import StudentScreenHeader from '@/components/StudentScreenHeader';
@@ -26,6 +27,7 @@ export default function StudentAdmitCardScreen() {
   const { user, authenticatedFetch } = useAuth();
   const activeIdRef = useRef<string | undefined>(user?.id);
   activeIdRef.current = user?.id;
+  const initialLoadDoneRef = useRef(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [offlineMeta, setOfflineMeta] = useState<{ offline: boolean; cachedAt?: string | null }>({ offline: false });
@@ -39,7 +41,11 @@ export default function StudentAdmitCardScreen() {
 
   const load = useCallback(async (isRefresh = false) => {
     const requestStudentId = user?.id;
-    if (!requestStudentId) return;
+    if (!requestStudentId) {
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
     if (isRefresh) {
       setRefreshing(true);
     } else {
@@ -54,26 +60,45 @@ export default function StudentAdmitCardScreen() {
       }
     }
     setBlockedMsg(null);
-    const res = await studentApiFetch(authenticatedFetch, '/student/admit-cards', undefined, {
-      studentId: requestStudentId,
-    });
-    if (activeIdRef.current !== requestStudentId) return;
-    if (res.ok && res.data) {
-      setAdmitCards(Array.isArray(res.data.admitCards) ? res.data.admitCards : []);
-      setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
-    } else if (res.isAccessDisabled) {
-      setBlockedMsg(res.message || null);
-    } else {
-      Alert.alert('Error', res.message || 'Could not check admit card status.');
+    try {
+      const res = await studentApiFetch(authenticatedFetch, '/student/admit-cards', undefined, {
+        studentId: requestStudentId,
+      });
+      if (activeIdRef.current !== requestStudentId) return;
+      if (res.ok && res.data) {
+        setAdmitCards(Array.isArray(res.data.admitCards) ? res.data.admitCards : []);
+        setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
+      } else if (res.isAccessDisabled) {
+        setBlockedMsg(res.message || null);
+      } else {
+        Alert.alert('Error', res.message || 'Could not check admit card status.');
+      }
+    } catch (err: any) {
+      if (activeIdRef.current === requestStudentId) {
+        Alert.alert('Error', err?.message || 'Could not check admit card status.');
+      }
+    } finally {
+      if (activeIdRef.current === requestStudentId) {
+        setLoading(false);
+        setRefreshing(false);
+        initialLoadDoneRef.current = true;
+      }
     }
-    setLoading(false);
-    setRefreshing(false);
   }, [authenticatedFetch, user?.id]);
 
   useEffect(() => {
+    initialLoadDoneRef.current = false;
     setAdmitCards([]);
-    void load();
+    void load(false);
   }, [user?.id, load]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (initialLoadDoneRef.current) {
+        void load(true);
+      }
+    }, [load]),
+  );
 
   const handleDownload = async (examId: string, examName: string) => {
     setDownloadingId(examId);
@@ -126,6 +151,10 @@ export default function StudentAdmitCardScreen() {
             <Text style={[styles.emptySub, { color: colors.mutedForeground }]}>
               Admit cards will appear here once generated and published by the school administration for your class.
             </Text>
+            <TouchableOpacity style={styles.refreshEmptyBtn} onPress={() => void load(true)} activeOpacity={0.85}>
+              <Feather name="refresh-cw" size={14} color="#059669" />
+              <Text style={styles.refreshEmptyBtnText}>Check Again</Text>
+            </TouchableOpacity>
           </View>
         ) : (
           admitCards.map((card) => {
@@ -299,6 +328,15 @@ export default function StudentAdmitCardScreen() {
                     <Text style={styles.guidanceText}>
                       Please clear your outstanding fees and contact the school administration.
                     </Text>
+
+                    <TouchableOpacity
+                      style={styles.payFeeCtaBtn}
+                      onPress={() => router.push('/student/fees' as any)}
+                      activeOpacity={0.85}
+                    >
+                      <Feather name="credit-card" size={15} color="#FFFFFF" />
+                      <Text style={styles.payFeeCtaText}>Pay Pending Fee Now</Text>
+                    </TouchableOpacity>
                   </View>
                 ) : (
                   <View style={styles.lockedBanner}>
@@ -398,6 +436,29 @@ const styles = StyleSheet.create({
   histSub: { fontSize: 11, color: '#64748B', marginTop: 1 },
   histAmt: { fontSize: 13, fontWeight: '900', color: '#047857' },
   guidanceText: { fontSize: 12.5, fontWeight: '700', color: '#78350F', lineHeight: 18 },
+  payFeeCtaBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#E11D48',
+    borderRadius: 12,
+    paddingVertical: 11,
+  },
+  payFeeCtaText: { color: '#FFFFFF', fontSize: 13.5, fontWeight: '800' },
+  refreshEmptyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: 999,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+  },
+  refreshEmptyBtnText: { fontSize: 13, fontWeight: '800', color: '#059669' },
   lockedBanner: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#F1F5F9', borderRadius: 12, padding: 12 },
   lockedText: { flex: 1, fontSize: 12.5, color: '#475569', fontWeight: '600' },
 });

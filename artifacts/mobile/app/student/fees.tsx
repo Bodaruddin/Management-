@@ -10,7 +10,7 @@ import {
   View,
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect } from 'expo-router';
 import { useAuth } from '@/context/AuthContext';
 import { useColors } from '@/hooks/useColors';
 import StudentScreenHeader from '@/components/StudentScreenHeader';
@@ -39,12 +39,25 @@ interface ManualPaymentRow {
   receiptNumber?: string;
 }
 
+function formatSubmissionDate(iso?: string): string {
+  if (!iso) return '—';
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    return d.toLocaleString();
+  } catch {
+    return String(iso);
+  }
+}
+
 export default function StudentFeesScreen() {
   const colors = useColors();
   const { user, authenticatedFetch } = useAuth();
   const studentId = user?.id ? String(user.id) : undefined;
   const activeIdRef = useRef<string | undefined>(studentId);
   activeIdRef.current = studentId;
+  const hasDataRef = useRef(false);
+  const initialLoadDoneRef = useRef(false);
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -61,6 +74,11 @@ export default function StudentFeesScreen() {
   const load = useCallback(
     async (isRefresh = false) => {
       const reqId = studentId;
+      if (!reqId) {
+        setLoading(false);
+        setRefreshing(false);
+        return;
+      }
       if (isRefresh) {
         setRefreshing(true);
       } else {
@@ -68,38 +86,54 @@ export default function StudentFeesScreen() {
         if (activeIdRef.current !== reqId) return;
         if (cached?.data) {
           setData(cached.data);
+          hasDataRef.current = true;
           setLoading(false);
         } else {
           setData(null);
+          hasDataRef.current = false;
           setLoading(true);
         }
       }
       setBlockedMsg(null);
-      const res = await studentApiFetch(authenticatedFetch, '/student/fees', undefined, {
-        studentId: reqId,
-      });
-      if (activeIdRef.current !== reqId) return;
-      if (res.ok && res.data) {
-        setData(res.data);
-        setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
-      } else if (res.isAccessDisabled) {
-        setBlockedMsg(res.message || null);
-      } else if (!data) {
-        Alert.alert('Error', res.message || 'Could not load fee details.');
+      try {
+        const res = await studentApiFetch(authenticatedFetch, '/student/fees', undefined, {
+          studentId: reqId,
+        });
+        if (activeIdRef.current !== reqId) return;
+        if (res.ok && res.data) {
+          setData(res.data);
+          hasDataRef.current = true;
+          setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
+        } else if (res.isAccessDisabled) {
+          setBlockedMsg(res.message || null);
+        } else if (!hasDataRef.current) {
+          Alert.alert('Error', res.message || 'Could not load fee details.');
+        }
+      } catch (err: any) {
+        if (activeIdRef.current === reqId && !hasDataRef.current) {
+          Alert.alert('Error', err?.message || 'Could not load fee details.');
+        }
+      } finally {
+        if (activeIdRef.current === reqId) {
+          setLoading(false);
+          setRefreshing(false);
+          initialLoadDoneRef.current = true;
+        }
       }
-      setLoading(false);
-      setRefreshing(false);
     },
     [authenticatedFetch, studentId],
   );
 
   useEffect(() => {
-    void load();
+    initialLoadDoneRef.current = false;
+    void load(false);
   }, [load]);
 
   useFocusEffect(
     useCallback(() => {
-      void load(true);
+      if (initialLoadDoneRef.current) {
+        void load(true);
+      }
     }, [load]),
   );
 
@@ -246,7 +280,7 @@ export default function StudentFeesScreen() {
                         <Text style={styles.payAmt}>{formatRupees(mp.amount)}</Text>
                       </View>
                       <Text style={[styles.payMeta, { color: colors.mutedForeground }]}>
-                        Submitted: {new Date(mp.submittedAt).toLocaleString()}
+                        Submitted: {formatSubmissionDate(mp.submittedAt)}
                       </Text>
                       {mp.receiptNumber ? (
                         <Text style={styles.manualReceipt}>Official Receipt: {mp.receiptNumber}</Text>
@@ -309,14 +343,16 @@ export default function StudentFeesScreen() {
         )}
       </ScrollView>
 
-      <StudentPayFeeModal
-        visible={payModalOpen}
-        onClose={() => setPayModalOpen(false)}
-        payableItems={payableItems}
-        paymentConfig={paymentConfig}
-        authenticatedFetch={authenticatedFetch}
-        onPaymentUpdated={() => load(true)}
-      />
+      {payModalOpen ? (
+        <StudentPayFeeModal
+          visible={payModalOpen}
+          onClose={() => setPayModalOpen(false)}
+          payableItems={payableItems}
+          paymentConfig={paymentConfig}
+          authenticatedFetch={authenticatedFetch}
+          onPaymentUpdated={() => load(true)}
+        />
+      ) : null}
 
       <PDFSavedModal
         visible={savedPdf.visible}

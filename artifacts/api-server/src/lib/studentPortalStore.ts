@@ -376,11 +376,26 @@ export async function saveAdmitCardSettings(list: AdmitCardSetting[]): Promise<v
   await writeSetting(KEYS.ADMIT_CARD_SETTINGS, list);
 }
 
+const ROMAN_TO_ARABIC: Record<string, string> = {
+  i: "1", ii: "2", iii: "3", iv: "4", v: "5", vi: "6",
+  vii: "7", viii: "8", ix: "9", x: "10", xi: "11", xii: "12",
+};
+
 export function normalizeClassKey(className: unknown): string {
   const raw = String(className ?? "").trim().toLowerCase();
   if (!raw) return "";
   if (raw === "all" || raw === "all classes") return "all";
-  return raw.replace(/^class\s+/i, "").trim();
+  let cleaned = raw
+    .replace(/^(?:class|std|standard|grade)\s*[-:.]?\s*/i, "")
+    .replace(/\s*\([^)]*\)\s*$/g, "")
+    .replace(/\s*(?:-|–|—)\s*(?:sec(?:tion)?\s*)?[a-z]$/i, "")
+    .replace(/\s+sec(?:tion)?\s+[a-z]$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (ROMAN_TO_ARABIC[cleaned]) {
+    cleaned = ROMAN_TO_ARABIC[cleaned];
+  }
+  return cleaned;
 }
 
 export function findAdmitCardSetting(
@@ -664,10 +679,14 @@ export function calculateStudentFeeClearance(
   const annualFee = Math.max(0, Number(student?.annualFee ?? 0) || 0);
   const discountType = student?.discountType === "percent" ? "percent" : "fixed";
   const discountValue = Math.max(0, Number(student?.discountValue ?? 0) || 0);
-  const discountAmount =
-    discountType === "percent"
-      ? Math.round((annualFee * Math.min(100, discountValue)) / 100)
-      : Math.min(annualFee, discountValue);
+  const explicitDiscount = Math.max(0, Number(student?.discountAmount ?? student?.approvedDiscount ?? 0) || 0);
+  const computedDiscount =
+    discountValue > 0
+      ? discountType === "percent"
+        ? Math.round((annualFee * Math.min(100, discountValue)) / 100)
+        : Math.min(annualFee, discountValue)
+      : Math.min(annualFee, explicitDiscount);
+  const discountAmount = Math.min(annualFee, computedDiscount);
   const netAnnualPayable = Math.max(0, annualFee - discountAmount);
 
   const studentRecords = allFeeRecords
@@ -739,8 +758,10 @@ export function calculateStudentFeeClearance(
       .filter((rec) => {
         const recTypeId = String(rec.feeTypeId ?? "").trim();
         const recTypeName = String(rec.feeTypeName ?? "").toLowerCase().trim();
+        const recDesc = String(rec.description ?? "").toLowerCase().trim();
         if (recTypeId && recTypeId === String(ft.id)) return true;
-        if (ftNameNorm && recTypeName && recTypeName === ftNameNorm) return true;
+        if (ftNameNorm && recTypeName && (recTypeName === ftNameNorm || recTypeName.includes(ftNameNorm))) return true;
+        if (!recTypeId && ftNameNorm && recDesc && recDesc.includes(ftNameNorm)) return true;
         return false;
       })
       .reduce((sum, rec) => sum + Number(rec.amount || 0), 0);
@@ -850,8 +871,11 @@ export function examAppliesToClass(exam: any, className: string): boolean {
       return k === "all" || k === target;
     });
   }
-  const examCls = normalizeClassKey(exam?.class);
-  return examCls === "all" || examCls === target;
+  const rawExamClass = String(exam?.class ?? "").trim();
+  if (!rawExamClass) return true;
+  const parts = rawExamClass.split(/[,;|]/).map((p) => normalizeClassKey(p)).filter(Boolean);
+  if (parts.length === 0) return true;
+  return parts.some((k) => k === "all" || k === target);
 }
 
 export function computeGrade(percentage: number): string {
