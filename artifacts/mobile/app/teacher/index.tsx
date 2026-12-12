@@ -181,6 +181,7 @@ const ACTIONS: {
   { label: 'Promote',      sub: 'Promote Class',   grad: ['#06B6D4','#22D3EE'], icon: 'arrow-up-circle', route: '/teacher/promote', permKey: 'promoteStudents', actionKey: 'promoteStudents' },
   { label: 'Fee Reminder', sub: 'Send Reminder',   grad: ['#F97316','#FB923C'], icon: 'send',            route: '/teacher/fees?tab=reminder', permKey: 'sendFeeReminder' },
   { label: 'Study Materials', sub: 'Upload PDFs',    grad: ['#0D9488','#14B8A6'], icon: 'file-text',       route: '/teacher/study-materials', permKey: 'uploadStudyMaterial' },
+  { label: 'Assignments',     sub: 'Give Tasks',     grad: ['#4F46E5','#6366F1'], icon: 'clipboard',       route: '/teacher/assignments',     permKey: 'giveAssignment' },
 ];
 
 const EMPTY_STUDENT = {

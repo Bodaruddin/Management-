@@ -147,7 +147,10 @@ export interface HomeworkAssignment {
   dueDate: string;
   attachmentUrl?: string;
   allowSubmission: boolean;
+  taskType?: "assignment" | "task" | "homework";
   createdBy: string;
+  createdById?: string;
+  createdByRole?: "admin" | "teacher";
   createdAt: string;
 }
 

@@ -156,6 +156,23 @@ async function resolveTeacherStudyMaterialAccess(
   }
 }
 
+async function resolveTeacherAssignmentAccess(
+  session: AuthSession,
+): Promise<{ allowed: boolean; teacher: any | null }> {
+  if (session.role === "admin") return { allowed: true, teacher: null };
+  if (session.role !== "teacher") return { allowed: false, teacher: null };
+  try {
+    const teachers = await getAdapter().teachers.list();
+    const teacher = teachers.find((t: any) => String(t?.id) === String(session.userId)) ?? null;
+    return {
+      allowed: teacher?.permissions?.giveAssignment === true,
+      teacher,
+    };
+  } catch {
+    return { allowed: false, teacher: null };
+  }
+}
+
 function sendPdfResponse(
   req: any,
   res: Response,
@@ -1565,9 +1582,12 @@ router.get("/student/homework", async (req, res) => {
     getHomeworkSubmissions(),
   ]);
 
+  const studentClassKey = normalizeClassKey(ctx.student.class);
   const mine = allHomework
     .filter(
-      (h) => h.className === "ALL" || h.className.toLowerCase() === String(ctx.student.class).toLowerCase(),
+      (h) =>
+        normalizeClassKey(h.className) === "all" ||
+        normalizeClassKey(h.className) === studentClassKey,
     )
     .map((hw) => {
       const sub = allSubmissions.find(
@@ -1590,12 +1610,16 @@ router.post("/student/homework/:id/submit", async (req, res) => {
   const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
   if (!ctx) return;
 
-  const homeworkId = String(req.params.id ?? "");
-  const answerText = String(req.body?.answerText ?? "").trim();
-  const attachmentUrl = String(req.body?.attachmentUrl ?? "").trim();
+  const homeworkId = String(req.params.id ?? "").trim();
+  const answerText = String(req.body?.answerText ?? "").trim().slice(0, 4000);
+  const attachmentUrl = String(req.body?.attachmentUrl ?? "").trim().slice(0, 1000);
 
   if (!answerText && !attachmentUrl) {
     res.status(400).json({ error: "Please write your answer or attach a link before submitting." });
+    return;
+  }
+  if (attachmentUrl && !isSafeHttpUrl(attachmentUrl)) {
+    res.status(400).json({ error: "Attachment link must be a valid http:// or https:// URL." });
     return;
   }
 
@@ -1608,6 +1632,14 @@ router.post("/student/homework/:id/submit", async (req, res) => {
   const hw = allHomework.find((h) => h.id === homeworkId);
   if (!hw) {
     res.status(404).json({ error: "Homework assignment not found." });
+    return;
+  }
+  const studentClassKey = normalizeClassKey(ctx.student.class);
+  if (
+    normalizeClassKey(hw.className) !== "all" &&
+    normalizeClassKey(hw.className) !== studentClassKey
+  ) {
+    res.status(403).json({ error: "ACCESS_DENIED", message: "This assignment is not assigned to your class." });
     return;
   }
   if (!permissions.allowHomeworkSubmission || !hw.allowSubmission) {
@@ -1859,6 +1891,7 @@ router.get("/admin/student-portal/overview", async (req, res) => {
       subject: String(t.subject ?? ""),
       username: String(t.username ?? ""),
       uploadStudyMaterial: t.permissions?.uploadStudyMaterial === true,
+      giveAssignment: t.permissions?.giveAssignment === true,
     })),
     paymentConfig: buildAdminPaymentConfig(paymentSettings, qrImageDataUrl),
     manualPayments,
@@ -2740,20 +2773,70 @@ router.delete("/staff/student-portal/materials/:id", async (req, res) => {
   res.json({ deleted: true });
 });
 
+router.get("/staff/student-portal/homework", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin", "teacher"], res);
+  if (!session) return;
+
+  const access = await resolveTeacherAssignmentAccess(session);
+  const [list, submissions, classes, subjects] = await Promise.all([
+    access.allowed ? getHomeworkAssignments() : Promise.resolve([]),
+    access.allowed ? getHomeworkSubmissions() : Promise.resolve([]),
+    getAdapter().classes.list().catch(() => []),
+    getAdapter().subjects.list().catch(() => []),
+  ]);
+
+  const countMap = new Map<string, number>();
+  for (const sub of submissions) {
+    countMap.set(sub.homeworkId, (countMap.get(sub.homeworkId) ?? 0) + 1);
+  }
+
+  res.json({
+    canAssign: access.allowed,
+    role: session.role,
+    teacherSubject: access.teacher?.subject ? String(access.teacher.subject) : "",
+    homework: list.map((item) => ({
+      ...item,
+      submissionCount: countMap.get(item.id) ?? 0,
+    })),
+    classes,
+    subjects,
+  });
+});
+
 router.post("/staff/student-portal/homework", async (req, res) => {
   const session = await requireSession(req.get("authorization"), ["admin", "teacher"], res);
   if (!session) return;
 
-  const title = String(req.body?.title ?? "").trim();
-  const subject = String(req.body?.subject ?? "").trim();
-  const className = String(req.body?.className ?? "ALL").trim() || "ALL";
-  const instructions = String(req.body?.instructions ?? "").trim();
-  const dueDate = String(req.body?.dueDate ?? "").trim();
-  const attachmentUrl = String(req.body?.attachmentUrl ?? "").trim();
+  const access = await resolveTeacherAssignmentAccess(session);
+  if (!access.allowed) {
+    res.status(403).json({
+      error: "PERMISSION_DENIED",
+      message: "Admin permission is required before you can give assignments or tasks.",
+    });
+    return;
+  }
+
+  const title = String(req.body?.title ?? "").trim().slice(0, 180);
+  const subject = String(req.body?.subject ?? "").trim().slice(0, 100);
+  const className = String(req.body?.className ?? "ALL").trim().slice(0, 60) || "ALL";
+  const instructions = String(req.body?.instructions ?? "").trim().slice(0, 4000);
+  const dueDate = String(req.body?.dueDate ?? "").trim().slice(0, 20);
+  const attachmentUrl = String(req.body?.attachmentUrl ?? "").trim().slice(0, 1000);
   const allowSubmission = req.body?.allowSubmission !== false;
+  const rawTaskType = String(req.body?.taskType ?? "assignment").trim().toLowerCase();
+  const taskType: "assignment" | "task" | "homework" =
+    rawTaskType === "task" || rawTaskType === "homework" ? rawTaskType : "assignment";
 
   if (!title || !subject || !dueDate) {
     res.status(400).json({ error: "Title, subject, and due date are required." });
+    return;
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
+    res.status(400).json({ error: "Due date must be in YYYY-MM-DD format." });
+    return;
+  }
+  if (attachmentUrl && !isSafeHttpUrl(attachmentUrl)) {
+    res.status(400).json({ error: "Attachment link must be a valid http:// or https:// URL." });
     return;
   }
 
@@ -2768,34 +2851,96 @@ router.post("/staff/student-portal/homework", async (req, res) => {
     dueDate,
     attachmentUrl: attachmentUrl || undefined,
     allowSubmission,
+    taskType,
     createdBy: actorName,
+    createdById: session.userId,
+    createdByRole: session.role as "admin" | "teacher",
     createdAt: new Date().toISOString(),
   };
   list.unshift(item);
   await saveHomeworkAssignments(list);
 
+  await appendPortalAuditLog({
+    action: "ASSIGNMENT_CREATED",
+    actorId: session.userId,
+    actorName,
+    actorRole: session.role,
+    target: `${title} (${subject} • ${className})`,
+    details: `${taskType} due ${dueDate}`,
+  });
+
+  const label = taskType === "task" ? "Task" : taskType === "homework" ? "Homework" : "Assignment";
   await addSystemNotice({
-    title: `New Homework: ${title}`,
-    body: `${subject} assignment due on ${dueDate}. ${instructions.slice(0, 120)}`,
+    title: `New ${label}: ${title}`,
+    body: `${subject} ${label.toLowerCase()} due on ${dueDate}. ${instructions.slice(0, 120)}`,
     category: "homework",
     targetClass: className,
     createdBy: actorName,
   });
 
-  res.json({ homework: item });
+  res.status(201).json({ homework: item });
 });
 
 router.delete("/staff/student-portal/homework/:id", async (req, res) => {
   const session = await requireSession(req.get("authorization"), ["admin", "teacher"], res);
   if (!session) return;
+
+  const access = await resolveTeacherAssignmentAccess(session);
+  if (!access.allowed) {
+    res.status(403).json({
+      error: "PERMISSION_DENIED",
+      message: "Admin permission is required before you can manage assignments.",
+    });
+    return;
+  }
+
+  const homeworkId = String(req.params.id ?? "").trim();
   const list = await getHomeworkAssignments();
-  await saveHomeworkAssignments(list.filter((h) => h.id !== String(req.params.id)));
+  const target = list.find((h) => h.id === homeworkId);
+  if (!target) {
+    res.status(404).json({ error: "Assignment not found." });
+    return;
+  }
+
+  if (
+    session.role === "teacher" &&
+    (!target.createdById || String(target.createdById) !== String(session.userId))
+  ) {
+    res.status(403).json({
+      error: "PERMISSION_DENIED",
+      message: "Teachers can only delete assignments or tasks that they created.",
+    });
+    return;
+  }
+
+  await saveHomeworkAssignments(list.filter((h) => h.id !== homeworkId));
+
+  const actorName = await resolveStaffActorName(session);
+  await appendPortalAuditLog({
+    action: "ASSIGNMENT_DELETED",
+    actorId: session.userId,
+    actorName,
+    actorRole: session.role,
+    target: `${target.title} (${target.subject})`,
+    details: "Assignment removed",
+  });
+
   res.json({ deleted: true });
 });
 
 router.get("/staff/student-portal/homework/:id/submissions", async (req, res) => {
   const session = await requireSession(req.get("authorization"), ["admin", "teacher"], res);
   if (!session) return;
+
+  const access = await resolveTeacherAssignmentAccess(session);
+  if (!access.allowed) {
+    res.status(403).json({
+      error: "PERMISSION_DENIED",
+      message: "Admin permission is required before you can view assignment submissions.",
+    });
+    return;
+  }
+
   const all = await getHomeworkSubmissions();
   res.json({ submissions: all.filter((s) => s.homeworkId === String(req.params.id)) });
 });

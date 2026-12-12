@@ -52,14 +52,14 @@ function formatStoredDateForInput(value: string): string {
 
 const BLANK = {
   name: '', subject: '', mobileNumber: '', salary: '', username: '', password: '', joinDate: '',
-  permissions: { addStudent: false, feeCollection: false, manageClasses: false, manageExams: false, manageResults: false, promoteStudents: false, sendFeeReminder: false, allowMarkEdit: false, reEnrollFace: false, facelessAttendance: false, uploadStudyMaterial: false }, photo: undefined as string | undefined
+  permissions: { addStudent: false, feeCollection: false, manageClasses: false, manageExams: false, manageResults: false, promoteStudents: false, sendFeeReminder: false, allowMarkEdit: false, reEnrollFace: false, facelessAttendance: false, uploadStudyMaterial: false, giveAssignment: false }, photo: undefined as string | undefined
 };
 
 export default function TeachersScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { user, forceLogoutTeacher } = useAuth();
-  const { teachers, addTeacher, updateTeacher, setTeacherFacelessAttendancePermission, setTeacherStudyMaterialPermission, deleteTeacher, salaryRecords, addSalaryRecord, deleteSalaryRecord, documentBranding } = useApp();
+  const { teachers, addTeacher, updateTeacher, setTeacherFacelessAttendancePermission, setTeacherStudyMaterialPermission, setTeacherAssignmentPermission, deleteTeacher, salaryRecords, addSalaryRecord, deleteSalaryRecord, documentBranding } = useApp();
 
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState<Teacher | null>(null);
@@ -123,10 +123,16 @@ export default function TeachersScreen() {
         if (Boolean(editing.permissions.uploadStudyMaterial) !== Boolean(form.permissions.uploadStudyMaterial)) {
           await setTeacherStudyMaterialPermission(saved.id, Boolean(form.permissions.uploadStudyMaterial));
         }
+        if (Boolean(editing.permissions.giveAssignment) !== Boolean(form.permissions.giveAssignment)) {
+          await setTeacherAssignmentPermission(saved.id, Boolean(form.permissions.giveAssignment));
+        }
       } else {
         const created = await addTeacher(data);
         if (form.permissions.uploadStudyMaterial) {
           await setTeacherStudyMaterialPermission(created.id, true);
+        }
+        if (form.permissions.giveAssignment) {
+          await setTeacherAssignmentPermission(created.id, true);
         }
         await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         setShowTeacherSuccess(true);
@@ -277,6 +283,7 @@ export default function TeachersScreen() {
                 {t.permissions.promoteStudents && <View style={[card.permBadge, { backgroundColor: '#059669' + '15' }]}><Text style={[card.permText, { color: '#059669' }]}>Promote</Text></View>}
                 {t.permissions.sendFeeReminder && <View style={[card.permBadge, { backgroundColor: '#F59E0B' + '15' }]}><Text style={[card.permText, { color: '#F59E0B' }]}>Fee Reminder</Text></View>}
                 {t.permissions.uploadStudyMaterial && <View style={[card.permBadge, { backgroundColor: '#0D9488' + '15' }]}><Text style={[card.permText, { color: '#0D9488' }]}>Study Materials</Text></View>}
+                {t.permissions.giveAssignment && <View style={[card.permBadge, { backgroundColor: '#4F46E5' + '15' }]}><Text style={[card.permText, { color: '#4F46E5' }]}>Assignments</Text></View>}
               </View>
             </TouchableOpacity>
           );
@@ -352,9 +359,9 @@ export default function TeachersScreen() {
                       { key: 'allowMarkEdit' as const, label: 'Allow Mark Edit', desc: 'Can edit marks after submitting them' },
                       { key: 'promoteStudents' as const, label: 'Promote Students', desc: 'Can promote students to next class' },
                       { key: 'reEnrollFace' as const, label: 'Re-enroll Face Permission', desc: 'Allow one face profile replacement; revokes automatically after success' },
-                { key: 'uploadStudyMaterial' as const, label: 'Can Upload Study Materials', desc: 'Allow uploading PDF study materials for students' },
                       { key: 'facelessAttendance' as const, label: 'Face-free Attendance', desc: 'Allow check-in and check-out without face matching; configured attendance hours and school location still apply' },
                       { key: 'uploadStudyMaterial' as const, label: 'Upload Study Materials', desc: 'Can upload PDF notes and study materials for students' },
+                      { key: 'giveAssignment' as const, label: 'Give Assignments & Tasks', desc: 'Can create assignments, tasks, and homework for students' },
                     ]).map(perm => (
                       <View key={perm.key} style={[detail.permRow, { borderBottomColor: colors.border }]}>
                         <View style={{ flex: 1 }}>
@@ -378,6 +385,13 @@ export default function TeachersScreen() {
                                 await setTeacherStudyMaterialPermission(detailTeacher.id, val);
                                 setDetailTeacher(current => current
                                   ? { ...current, permissions: { ...current.permissions, uploadStudyMaterial: val } }
+                                  : current);
+                                return;
+                              }
+                              if (perm.key === 'giveAssignment') {
+                                await setTeacherAssignmentPermission(detailTeacher.id, val);
+                                setDetailTeacher(current => current
+                                  ? { ...current, permissions: { ...current.permissions, giveAssignment: val } }
                                   : current);
                                 return;
                               }
@@ -600,6 +614,8 @@ export default function TeachersScreen() {
                 { key: 'allowMarkEdit' as const, label: 'Allow Mark Edit', desc: 'Allow editing submitted marks' },
                 { key: 'promoteStudents' as const, label: 'Can Promote Students', desc: 'Allow promoting students to next class' },
                 { key: 'reEnrollFace' as const, label: 'Re-enroll Face Permission', desc: 'Allow one face profile replacement; revokes automatically after success' },
+                { key: 'uploadStudyMaterial' as const, label: 'Can Upload Study Materials', desc: 'Allow uploading PDF study materials for students' },
+                { key: 'giveAssignment' as const, label: 'Can Give Assignments & Tasks', desc: 'Allow giving assignments, tasks, and homework to students' },
               ]).map(p => (
                 <View key={p.key} style={{ marginBottom: 16, paddingVertical: 10, paddingHorizontal: 14, borderRadius: 12, backgroundColor: colors.muted }}>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>

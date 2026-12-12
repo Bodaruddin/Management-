@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Linking,
   Modal,
   RefreshControl,
   ScrollView,
@@ -102,10 +103,31 @@ export default function StudentHomeworkScreen() {
         ) : (
           homework.map((hw) => {
             const submitted = Boolean(hw.mySubmission);
+            const taskType = hw.taskType === 'task' ? 'Task' : hw.taskType === 'assignment' ? 'Assignment' : 'Homework';
+            const typeColors =
+              hw.taskType === 'task'
+                ? { bg: '#FEF3C7', fg: '#B45309' }
+                : hw.taskType === 'assignment'
+                ? { bg: '#EDE9FE', fg: '#6D28D9' }
+                : { bg: '#E0F2FE', fg: '#0369A1' };
+            const safeAttachment =
+              typeof hw.attachmentUrl === 'string' && /^https?:\/\//i.test(hw.attachmentUrl.trim())
+                ? hw.attachmentUrl.trim()
+                : '';
             return (
               <View key={hw.id} style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
                 <View style={styles.rowBetween}>
                   <View style={{ flex: 1 }}>
+                    <View style={styles.typeRow}>
+                      <View style={[styles.typeBadge, { backgroundColor: typeColors.bg }]}>
+                        <Text style={[styles.typeBadgeText, { color: typeColors.fg }]}>{taskType}</Text>
+                      </View>
+                      {hw.createdBy ? (
+                        <Text style={[styles.byText, { color: colors.mutedForeground }]} numberOfLines={1}>
+                          By {hw.createdBy}
+                        </Text>
+                      ) : null}
+                    </View>
                     <Text style={[styles.title, { color: colors.text }]}>{hw.title}</Text>
                     <Text style={[styles.meta, { color: colors.mutedForeground }]}>
                       {hw.subject} • Due: {hw.dueDate || '—'}
@@ -119,6 +141,20 @@ export default function StudentHomeworkScreen() {
                 </View>
 
                 {hw.instructions ? <Text style={[styles.desc, { color: colors.mutedForeground }]}>{hw.instructions}</Text> : null}
+
+                {safeAttachment ? (
+                  <TouchableOpacity
+                    style={styles.linkBtn}
+                    onPress={async () => {
+                      const canOpen = await Linking.canOpenURL(safeAttachment);
+                      if (canOpen) await Linking.openURL(safeAttachment);
+                      else Alert.alert('Cannot Open Link', safeAttachment);
+                    }}
+                  >
+                    <Feather name="external-link" size={14} color="#4338CA" />
+                    <Text style={styles.linkBtnText}>Open Reference Attachment</Text>
+                  </TouchableOpacity>
+                ) : null}
 
                 {submitted && (
                   <View style={styles.subBox}>
@@ -201,4 +237,10 @@ const styles = StyleSheet.create({
   modalActions: { flexDirection: 'row', gap: 10, marginTop: 4 },
   cancelBtn: { paddingHorizontal: 16, paddingVertical: 12, borderRadius: 12, backgroundColor: '#E2E8F0', justifyContent: 'center' },
   cancelText: { fontWeight: '700', color: '#334155' },
+  typeRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 },
+  typeBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 },
+  typeBadgeText: { fontSize: 10.5, fontWeight: '800' },
+  byText: { fontSize: 11.5, fontWeight: '600', flexShrink: 1 },
+  linkBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, backgroundColor: '#EEF2FF', borderRadius: 10, paddingVertical: 9, borderWidth: 1, borderColor: '#C7D2FE' },
+  linkBtnText: { color: '#4338CA', fontSize: 12.5, fontWeight: '800' },
 });
