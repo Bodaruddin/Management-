@@ -459,8 +459,7 @@ export function isSafeMaterialId(id: string): boolean {
 export function sanitizePdfFileName(raw: string | undefined, fallback = "study-material.pdf"): string {
   const cleaned = String(raw ?? "")
     .replace(/[\\/]/g, "_")
-    .replace(/[
-	 -"<>|:*?]/g, "")
+    .replace(/[\r\n\t\x00-\x1f"<>|:*?]/g, "")
     .replace(/\s+/g, " ")
     .trim();
   const base = cleaned || fallback;

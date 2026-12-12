@@ -190,7 +190,7 @@ function sendPdfResponse(
     });
     return;
   }
-  const asciiFallback = safeName.replace(/[^ -~]/g, "_").replace(/["\]/g, "_");
+  const asciiFallback = safeName.replace(/[^ -~]/g, "_").replace(/["\\]/g, "_");
   res.setHeader("Content-Type", "application/pdf");
   res.setHeader(
     "Content-Disposition",
