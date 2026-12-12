@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const STUDENT_CACHE_PREFIX = '@student_portal_cache:';
 const AUTH_USER_KEY = '@school_auth_user';
-const REQUEST_TIMEOUT_MS = 10_000;
+const REQUEST_TIMEOUT_MS = 25_000;
 
 let activeStudentCacheId: string | null = null;
 

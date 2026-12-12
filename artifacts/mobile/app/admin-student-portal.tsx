@@ -180,11 +180,27 @@ const PERMISSION_ITEMS: Array<{
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
+const ROMAN_CLASS_MAP: Record<string, string> = {
+  i: '1', ii: '2', iii: '3', iv: '4', v: '5', vi: '6',
+  vii: '7', viii: '8', ix: '9', x: '10', xi: '11', xii: '12',
+};
+
 function normalizeClassKeyClient(cls: unknown): string {
   const raw = String(cls ?? '').trim().toLowerCase();
   if (!raw) return '';
   if (raw === 'all' || raw === 'all classes') return 'all';
-  return raw.replace(/^class\s+/i, '').trim();
+  let cleaned = raw
+    .replace(/^(?:class|std|standard|grade)\s*[-:.]?\s*/i, '')
+    .replace(/\s*\([^)]*\)\s*$/g, '')
+    .replace(/\s*(?:-|–|—)\s*(?:sec(?:tion)?\s*)?[a-z]$/i, '')
+    .replace(/\s+sec(?:tion)?\s+[a-z]$/i, '')
+    .replace(/^(\d+)(?:st|nd|rd|th)$/i, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (ROMAN_CLASS_MAP[cleaned]) {
+    cleaned = ROMAN_CLASS_MAP[cleaned];
+  }
+  return cleaned;
 }
 
 function getExamClassLabel(exam: any): string {
@@ -725,6 +741,42 @@ export default function AdminStudentPortalScreen() {
       }
     } catch (err: any) {
       Alert.alert('Error', err?.message || 'Could not save admit card policy');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const quickToggleAdmitPublish = async (pol: AdmitCardSetting) => {
+    const nextPublished = !pol.published;
+    if (Platform.OS !== 'web') void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setSaving(true);
+    try {
+      const res = await authenticatedFetch('/admin/student-portal/admit-cards', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          examId: String(pol.examId),
+          className: pol.className || 'ALL',
+          generated: nextPublished ? true : pol.generated,
+          published: nextPublished,
+          allowStudentDownload: pol.allowStudentDownload !== false,
+          requireFeeClearance: pol.requireFeeClearance,
+          requiredFeeScope: pol.requiredFeeScope || 'annual',
+          requiredFeeTypeIds: pol.requiredFeeTypeIds || [],
+          previousDuesRequired: Number(pol.previousDuesRequired) || 0,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || 'Could not update admit card publish status');
+      await loadOverview(true);
+      if (nextPublished && (!overview.permissions.allowViewAdmitCard || !overview.permissions.allowDownloadAdmitCard)) {
+        Alert.alert(
+          'Published — Enable Global Permission',
+          'This exam admit card is now published, but your global Admit Card View/Download permission is OFF. Tap "Enable Admit Card Access & Download" above so students can download it.',
+        );
+      }
+    } catch (err: any) {
+      Alert.alert('Error', err?.message || 'Could not update admit card publish status.');
     } finally {
       setSaving(false);
     }
@@ -1391,8 +1443,30 @@ export default function AdminStudentPortalScreen() {
                   </>
                 )}
 
-                <TouchableOpacity style={[styles.primaryBtn, { marginTop: 14 }]} onPress={saveAdmitPolicy} disabled={saving || !selectedExamId}>
-                  {saving ? <ActivityIndicator color="#FFF" /> : <Text style={styles.primaryBtnText}>Save Admit Card Policy</Text>}
+                {!admitPublished && (
+                  <View style={[styles.warnBox, { marginTop: 12 }]}>
+                    <Feather name="eye-off" size={15} color="#B45309" />
+                    <Text style={styles.warnText}>
+                      "Publish Admit Card to Students" is OFF. Students will not see this exam until you switch it ON and save.
+                    </Text>
+                  </View>
+                )}
+
+                <TouchableOpacity
+                  style={[
+                    styles.primaryBtn,
+                    { marginTop: 14, backgroundColor: admitPublished ? '#059669' : '#4338CA' },
+                  ]}
+                  onPress={saveAdmitPolicy}
+                  disabled={saving || !selectedExamId}
+                >
+                  {saving ? (
+                    <ActivityIndicator color="#FFF" />
+                  ) : (
+                    <Text style={styles.primaryBtnText}>
+                      {admitPublished ? 'Save & Publish Admit Card to Students' : 'Save as Draft (Hidden from Students)'}
+                    </Text>
+                  )}
                 </TouchableOpacity>
               </View>
 
@@ -1401,7 +1475,7 @@ export default function AdminStudentPortalScreen() {
                 <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, gap: 8 }]}>
                   <Text style={[styles.sectionTitle, { color: colors.text }]}>Configured Exam Admit Card Policies</Text>
                   <Text style={[styles.cardSub, { color: colors.mutedForeground, marginBottom: 4 }]}>
-                    Tap any exam rule below to edit its publishing or payment clearance settings.
+                    Tap any exam rule to edit, or use Publish / Hide to make it immediately visible to students.
                   </Text>
                   {overview.admitCardSettings.map((pol) => {
                     const exObj = exams.find((e: any) => String(e.id) === String(pol.examId));
@@ -1431,11 +1505,19 @@ export default function AdminStudentPortalScreen() {
                           </Text>
                         </View>
                         <View style={styles.policyBadges}>
-                          <View style={[styles.badge, { backgroundColor: pol.published ? '#DCFCE7' : '#F1F5F9' }]}>
-                            <Text style={[styles.badgeText, { color: pol.published ? '#166534' : '#475569' }]}>
-                              {pol.published ? 'Published' : 'Draft'}
+                          <TouchableOpacity
+                            style={[
+                              styles.badge,
+                              { backgroundColor: pol.published ? '#DCFCE7' : '#059669' },
+                            ]}
+                            onPress={() => void quickToggleAdmitPublish(pol)}
+                            disabled={saving}
+                            activeOpacity={0.8}
+                          >
+                            <Text style={[styles.badgeText, { color: pol.published ? '#166534' : '#FFFFFF' }]}>
+                              {pol.published ? 'Published ✓' : 'Publish Now'}
                             </Text>
-                          </View>
+                          </TouchableOpacity>
                         </View>
                       </TouchableOpacity>
                     );

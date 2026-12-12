@@ -390,6 +390,7 @@ export function normalizeClassKey(className: unknown): string {
     .replace(/\s*\([^)]*\)\s*$/g, "")
     .replace(/\s*(?:-|–|—)\s*(?:sec(?:tion)?\s*)?[a-z]$/i, "")
     .replace(/\s+sec(?:tion)?\s+[a-z]$/i, "")
+    .replace(/^(\d+)(?:st|nd|rd|th)$/i, "$1")
     .replace(/\s+/g, " ")
     .trim();
   if (ROMAN_TO_ARABIC[cleaned]) {
@@ -403,16 +404,37 @@ export function findAdmitCardSetting(
   examId: string,
   className: string,
 ): AdmitCardSetting | null {
-  const targetExamId = String(examId);
+  const targetExamId = String(examId).trim();
   const targetClass = normalizeClassKey(className);
-  const exact = settings.find(
-    (s) =>
-      String(s.examId) === targetExamId &&
-      normalizeClassKey(s.className) !== "all" &&
-      normalizeClassKey(s.className) === targetClass,
-  );
-  if (exact) return exact;
-  return settings.find((s) => String(s.examId) === targetExamId && normalizeClassKey(s.className) === "all") ?? null;
+  const exact =
+    settings.find(
+      (s) =>
+        String(s.examId).trim() === targetExamId &&
+        normalizeClassKey(s.className) !== "all" &&
+        normalizeClassKey(s.className) === targetClass,
+    ) ?? null;
+  const allRule =
+    settings.find(
+      (s) =>
+        String(s.examId).trim() === targetExamId &&
+        normalizeClassKey(s.className) === "all",
+    ) ?? null;
+
+  if (exact && allRule) {
+    if (exact.published) return exact;
+    if (allRule.published) {
+      // Only let an unpublished exact-class override suppress a published ALL rule
+      // if the exact-class override was explicitly updated AFTER the ALL rule was published.
+      const exactTs = String(exact.updatedAt ?? "");
+      const allTs = String(allRule.updatedAt ?? "");
+      if (exactTs && allTs && exactTs > allTs) {
+        return exact;
+      }
+      return allRule;
+    }
+    return exact;
+  }
+  return exact ?? allRule;
 }
 
 export async function getAdmitCardExceptions(): Promise<AdmitCardException[]> {

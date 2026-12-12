@@ -17,7 +17,7 @@ import {
 import PDFSavedModal from "@/components/PDFSavedModal";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Feather } from "@expo/vector-icons";
-import { router } from "expo-router";
+import { router, useFocusEffect } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import * as Haptics from "expo-haptics";
 import {
@@ -27,6 +27,7 @@ import {
   getExamScheduleForClass,
   getExamSubjectsForClass,
 } from "@/context/AppContext";
+import { useAuth } from "@/context/AuthContext";
 import { SCHOOL_INFO } from "@/constants/schoolInfo";
 import {
   downloadHtmlAsPdf,
@@ -366,10 +367,14 @@ const TEMPLATES: {
 export default function AdmitCardScreen() {
   const insets = useSafeAreaInsets();
   const { students, exams, classes, documentBranding } = useApp();
+  const { user, authenticatedFetch } = useAuth();
+  const isAdmin = user?.role === "admin";
 
   const [mode, setMode] = useState<Mode>("individual");
   const [selectedExam, setSelectedExam] = useState<Exam | null>(null);
   const [selectedClass, setSelectedClass] = useState("");
+  const [portalAdmitSettings, setPortalAdmitSettings] = useState<any[]>([]);
+  const [publishingPortal, setPublishingPortal] = useState(false);
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
   const [template, setTemplate] = useState<Template>("premium");
   const [search, setSearch] = useState("");
@@ -407,6 +412,95 @@ export default function AdmitCardScreen() {
       if (savedSession?.trim()) setAcademicSession(savedSession);
     });
   }, []);
+
+  const loadPortalAdmitSettings = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const res = await authenticatedFetch("/admin/student-portal/overview");
+      const data = await res.json().catch(() => null);
+      if (res.ok && Array.isArray(data?.admitCardSettings)) {
+        setPortalAdmitSettings(data.admitCardSettings);
+      }
+    } catch {
+      // Best-effort status sync
+    }
+  }, [authenticatedFetch, isAdmin]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadPortalAdmitSettings();
+    }, [loadPortalAdmitSettings]),
+  );
+
+  const selectedExamPortalSetting = useMemo(() => {
+    if (!selectedExam) return null;
+    const examId = String(selectedExam.id).trim();
+    const targetCls = String(selectedClass || "ALL").trim().toLowerCase().replace(/^class\s+/i, "");
+    const exact = portalAdmitSettings.find(
+      (s: any) =>
+        String(s?.examId ?? "").trim() === examId &&
+        String(s?.className ?? "").trim().toLowerCase().replace(/^class\s+/i, "") === targetCls,
+    );
+    if (exact) return exact;
+    return (
+      portalAdmitSettings.find(
+        (s: any) =>
+          String(s?.examId ?? "").trim() === examId &&
+          String(s?.className ?? "").trim().toLowerCase() === "all",
+      ) ?? null
+    );
+  }, [portalAdmitSettings, selectedExam, selectedClass]);
+
+  const isSelectedExamPublishedToPortal = Boolean(selectedExamPortalSetting?.published);
+
+  const togglePublishSelectedExamToPortal = useCallback(async () => {
+    if (!selectedExam || !isAdmin) return;
+    const nextPublished = !isSelectedExamPublishedToPortal;
+    const scopeClass = selectedClass ? selectedClass : "ALL";
+    setPublishingPortal(true);
+    try {
+      const res = await authenticatedFetch("/admin/student-portal/admit-cards", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          examId: String(selectedExam.id),
+          className: scopeClass,
+          generated: true,
+          published: nextPublished,
+          allowStudentDownload: selectedExamPortalSetting?.allowStudentDownload !== false,
+          requireFeeClearance: selectedExamPortalSetting?.requireFeeClearance ?? true,
+          requiredFeeScope: selectedExamPortalSetting?.requiredFeeScope || "annual",
+          requiredFeeTypeIds: Array.isArray(selectedExamPortalSetting?.requiredFeeTypeIds)
+            ? selectedExamPortalSetting.requiredFeeTypeIds
+            : [],
+          previousDuesRequired: Number(selectedExamPortalSetting?.previousDuesRequired) || 0,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.error || `Could not update publish status (HTTP ${res.status})`);
+      }
+      await loadPortalAdmitSettings();
+      Alert.alert(
+        nextPublished ? "Published to Students" : "Hidden from Students",
+        nextPublished
+          ? `Admit card for "${selectedExam.name}" (${scopeClass === "ALL" ? "All Classes" : scopeClass}) is now published in the Student Panel. Students with cleared fees can download it immediately.`
+          : `Admit card for "${selectedExam.name}" (${scopeClass === "ALL" ? "All Classes" : scopeClass}) has been hidden from the Student Panel.`,
+      );
+    } catch (err: any) {
+      Alert.alert("Update Failed", err?.message || "Could not update Student Portal admit card status.");
+    } finally {
+      setPublishingPortal(false);
+    }
+  }, [
+    authenticatedFetch,
+    isAdmin,
+    isSelectedExamPublishedToPortal,
+    loadPortalAdmitSettings,
+    selectedClass,
+    selectedExam,
+    selectedExamPortalSetting,
+  ]);
 
   const academicSessionOptions = useMemo(() => {
     const currentStartYear = Number(getAcademicYear().slice(0, 4));
@@ -1138,6 +1232,40 @@ export default function AdmitCardScreen() {
               </View>
             )}
 
+            {/* 1-Tap Direct Publish to Student Portal for Selected Exam */}
+            {isAdmin && selectedExam && (
+              <TouchableOpacity
+                style={[
+                  st.portalPublishBtn,
+                  isSelectedExamPublishedToPortal && st.portalPublishBtnActive,
+                ]}
+                onPress={() => void togglePublishSelectedExamToPortal()}
+                disabled={publishingPortal}
+                activeOpacity={0.85}
+              >
+                {publishingPortal ? (
+                  <ActivityIndicator size="small" color={isSelectedExamPublishedToPortal ? "#065F46" : "#FFFFFF"} />
+                ) : (
+                  <Feather
+                    name={isSelectedExamPublishedToPortal ? "check-circle" : "upload-cloud"}
+                    size={16}
+                    color={isSelectedExamPublishedToPortal ? "#065F46" : "#FFFFFF"}
+                  />
+                )}
+                <Text
+                  style={[
+                    st.portalPublishTxt,
+                    isSelectedExamPublishedToPortal && { color: "#065F46" },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {isSelectedExamPublishedToPortal
+                    ? `Published to Student Portal (${selectedClass || "All Classes"})`
+                    : `Publish to Student Portal (${selectedClass || "All Classes"})`}
+                </Text>
+              </TouchableOpacity>
+            )}
+
             {/* Quick link to Student Portal Per-Exam Publishing & Fee Clearance */}
             <TouchableOpacity
               style={st.portalRulesBtn}
@@ -1749,8 +1877,25 @@ const st = StyleSheet.create({
   },
   examInfoName: { fontSize: 13, fontWeight: "700", color: "#1e3a8a" },
   examInfoMeta: { fontSize: 11, color: "#64748B", marginTop: 2 },
-  portalRulesBtn: {
+  portalPublishBtn: {
     marginTop: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    backgroundColor: "#059669",
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  portalPublishBtnActive: {
+    backgroundColor: "#DCFCE7",
+    borderWidth: 1,
+    borderColor: "#86EFAC",
+  },
+  portalPublishTxt: { fontSize: 13, fontWeight: "800", color: "#FFFFFF" },
+  portalRulesBtn: {
+    marginTop: 8,
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
