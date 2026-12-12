@@ -7,8 +7,8 @@ const MANUAL_QR_CHUNK_PREFIX = "student_payment_manual_qr_chunk_";
 const MANUAL_PAYMENTS_KEY = "student_manual_fee_payments";
 const RAZORPAY_ORDERS_KEY = "student_razorpay_fee_orders";
 
-const QR_CHUNK_SIZE = 450_000;
-export const MAX_QR_IMAGE_BYTES = 2 * 1024 * 1024; // 2 MB
+const QR_CHUNK_SIZE = 250_000;
+export const MAX_QR_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
 
 export interface PaymentGatewaySettings {
   razorpayEnabled: boolean;
@@ -163,8 +163,23 @@ export async function getPaymentSettings(): Promise<PaymentGatewaySettings> {
 export async function savePaymentSettings(
   settings: PaymentGatewaySettings,
 ): Promise<PaymentGatewaySettings> {
-  await writeSetting(PAYMENT_SETTINGS_KEY, settings);
-  return settings;
+  const sanitized: PaymentGatewaySettings = {
+    razorpayEnabled: Boolean(settings.razorpayEnabled),
+    razorpayMode: settings.razorpayMode === "live" ? "live" : "test",
+    razorpayKeyId: String(settings.razorpayKeyId ?? ""),
+    razorpayKeySecretEnc: String(settings.razorpayKeySecretEnc ?? ""),
+    manualEnabled: Boolean(settings.manualEnabled),
+    manualUpiId: String(settings.manualUpiId ?? ""),
+    manualPayeeName: String(settings.manualPayeeName ?? DEFAULT_PAYMENT_SETTINGS.manualPayeeName),
+    manualInstructions: String(settings.manualInstructions ?? ""),
+    manualQrMimeType: settings.manualQrMimeType ?? null,
+    manualQrUpdatedAt: settings.manualQrUpdatedAt ?? null,
+    hasManualQrImage: Boolean(settings.hasManualQrImage),
+    updatedAt: settings.updatedAt ?? new Date().toISOString(),
+    updatedBy: settings.updatedBy ?? "Administrator",
+  };
+  await writeSetting(PAYMENT_SETTINGS_KEY, sanitized);
+  return sanitized;
 }
 
 export function resolveEffectiveRazorpayCredentials(settings: PaymentGatewaySettings): {
@@ -220,7 +235,7 @@ export function validateAndDecodeQrImage(rawInput: string): {
     throw new Error("QR image file is too small or corrupted.");
   }
   if (buf.length > MAX_QR_IMAGE_BYTES) {
-    throw new Error("QR image is too large. Maximum allowed size is 2 MB.");
+    throw new Error("QR image is too large. Maximum allowed size is 5 MB.");
   }
 
   // Verify real image magic bytes (reject SVG/HTML/scripts disguised as PNG/JPEG)
@@ -259,6 +274,8 @@ export async function saveManualQrImage(rawInput: string): Promise<{
   updatedAt: string;
 }> {
   const decoded = validateAndDecodeQrImage(rawInput);
+  const prevMeta = await readSetting<{ chunkCount?: number } | null>(MANUAL_QR_META_KEY, null);
+  const prevCount = prevMeta?.chunkCount ?? 0;
   const chunkCount = Math.max(1, Math.ceil(decoded.cleanBase64.length / QR_CHUNK_SIZE));
   const updatedAt = new Date().toISOString();
 
@@ -272,6 +289,13 @@ export async function saveManualQrImage(rawInput: string): Promise<{
     sizeBytes: decoded.sizeBytes,
     updatedAt,
   });
+  for (let i = chunkCount; i < prevCount; i++) {
+    try {
+      await writeSetting(`${MANUAL_QR_CHUNK_PREFIX}${i}`, null);
+    } catch {
+      // best-effort cleanup of stale QR chunks
+    }
+  }
 
   return { mimeType: decoded.mimeType, sizeBytes: decoded.sizeBytes, updatedAt };
 }
@@ -297,7 +321,11 @@ export async function deleteManualQrImage(): Promise<void> {
   const meta = await readSetting<{ chunkCount?: number } | null>(MANUAL_QR_META_KEY, null);
   const count = meta?.chunkCount ?? 0;
   for (let i = 0; i < count; i++) {
-    await writeSetting(`${MANUAL_QR_CHUNK_PREFIX}${i}`, null);
+    try {
+      await writeSetting(`${MANUAL_QR_CHUNK_PREFIX}${i}`, null);
+    } catch {
+      // ignore missing chunk
+    }
   }
   await writeSetting(MANUAL_QR_META_KEY, null);
 }

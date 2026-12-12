@@ -530,6 +530,31 @@ export default function AdminStudentPortalScreen() {
     }
   };
 
+  const enableAdmitCardGlobalAccess = async () => {
+    const prev = overview.permissions;
+    const updated: PermissionsState = {
+      ...prev,
+      allowViewAdmitCard: true,
+      allowDownloadAdmitCard: true,
+    };
+    setOverview((o) => ({ ...o, permissions: updated }));
+    if (Platform.OS !== 'web') void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    try {
+      const res = await authenticatedFetch('/admin/student-portal/permissions', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updated),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || 'Could not enable admit card permissions');
+      setOverview((o) => ({ ...o, permissions: { ...DEFAULT_PERMS, ...(data?.permissions || updated) } }));
+      Alert.alert('Enabled', 'Students can now view and download published admit cards once fees are cleared.');
+    } catch (err: any) {
+      setOverview((o) => ({ ...o, permissions: prev }));
+      Alert.alert('Update Failed', err?.message || 'Could not enable admit card permissions.');
+    }
+  };
+
   const openCredentialEditor = (st: any) => {
     const existing = credMap.get(String(st.id));
     const cleanClass = String(st.class || 'CLS').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
@@ -666,13 +691,14 @@ export default function AdminStudentPortalScreen() {
     }
     setSaving(true);
     try {
+      const effectiveGenerated = admitPublished ? true : admitGenerated;
       const res = await authenticatedFetch('/admin/student-portal/admit-cards', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           examId: selectedExamId,
           className: selectedAdmitClass,
-          generated: admitGenerated,
+          generated: effectiveGenerated,
           published: admitPublished,
           allowStudentDownload: admitAllowDl,
           requireFeeClearance: admitReqFee,
@@ -681,10 +707,22 @@ export default function AdminStudentPortalScreen() {
           previousDuesRequired: Number(admitPrevDues) || 0,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
       if (!res.ok) throw new Error(data?.error || 'Could not save admit card policy');
       await loadOverview(true);
-      Alert.alert('Saved', 'Admit card publishing & fee clearance policy updated.');
+      if (admitPublished && (!overview.permissions.allowViewAdmitCard || !overview.permissions.allowDownloadAdmitCard)) {
+        Alert.alert(
+          'Policy Saved — Global Permission Is OFF',
+          'This exam admit card is now published, but your global Student Admit Card View/Download permission is still OFF. Tap "Enable Admit Card Access & Download" in the banner above so students can download it.',
+        );
+      } else {
+        Alert.alert(
+          'Saved',
+          admitPublished
+            ? 'Admit card published! Eligible students whose fees are cleared can now download their admit card PDF.'
+            : 'Admit card policy saved as draft (not yet visible to students).',
+        );
+      }
     } catch (err: any) {
       Alert.alert('Error', err?.message || 'Could not save admit card policy');
     } finally {
@@ -1145,6 +1183,31 @@ export default function AdminStudentPortalScreen() {
 
             return (
             <View style={styles.section}>
+              {(!overview.permissions.allowViewAdmitCard || !overview.permissions.allowDownloadAdmitCard) && (
+                <View style={[styles.card, { backgroundColor: '#FFFBEB', borderColor: '#F59E0B', gap: 10 }]}>
+                  <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8 }}>
+                    <Feather name="alert-triangle" size={18} color="#B45309" style={{ marginTop: 2 }} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.cardTitle, { color: '#92400E' }]}>
+                        Global Student Admit Card Permission Is OFF
+                      </Text>
+                      <Text style={[styles.cardSub, { color: '#78350F', marginTop: 2 }]}>
+                        {!overview.permissions.allowViewAdmitCard
+                          ? 'Students cannot view admit cards until "Allow Students to View Admit Cards" is turned ON.'
+                          : 'Students can view admit cards, but the Download button is hidden until "Allow Students to Download Admit Cards" is turned ON.'}
+                      </Text>
+                    </View>
+                  </View>
+                  <TouchableOpacity
+                    style={[styles.primaryBtn, { backgroundColor: '#D97706' }]}
+                    onPress={() => void enableAdmitCardGlobalAccess()}
+                  >
+                    <Feather name="check-circle" size={15} color="#FFFFFF" />
+                    <Text style={styles.primaryBtnText}>Enable Admit Card Access & Download</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+
               <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
                 <Text style={[styles.sectionTitle, { color: colors.text, marginBottom: 4 }]}>Admit Card Publishing & Per-Exam Fee Rules</Text>
                 <Text style={[styles.cardSub, { color: colors.mutedForeground, marginBottom: 12 }]}>
@@ -1205,11 +1268,25 @@ export default function AdminStudentPortalScreen() {
 
                 <View style={styles.switchLine}>
                   <Text style={[styles.switchLabel, { color: colors.text }]}>Admit Card Generated</Text>
-                  <Switch value={admitGenerated} onValueChange={setAdmitGenerated} trackColor={{ false: '#CBD5E1', true: '#4F46E5' }} />
+                  <Switch
+                    value={admitPublished ? true : admitGenerated}
+                    onValueChange={(v) => {
+                      setAdmitGenerated(v);
+                      if (!v) setAdmitPublished(false);
+                    }}
+                    trackColor={{ false: '#CBD5E1', true: '#4F46E5' }}
+                  />
                 </View>
                 <View style={styles.switchLine}>
                   <Text style={[styles.switchLabel, { color: colors.text }]}>Publish Admit Card to Students</Text>
-                  <Switch value={admitPublished} onValueChange={setAdmitPublished} trackColor={{ false: '#CBD5E1', true: '#10B981' }} />
+                  <Switch
+                    value={admitPublished}
+                    onValueChange={(v) => {
+                      setAdmitPublished(v);
+                      if (v) setAdmitGenerated(true);
+                    }}
+                    trackColor={{ false: '#CBD5E1', true: '#10B981' }}
+                  />
                 </View>
                 <View style={styles.switchLine}>
                   <Text style={[styles.switchLabel, { color: colors.text }]}>Allow Student PDF Download</Text>
@@ -1354,9 +1431,9 @@ export default function AdminStudentPortalScreen() {
                           </Text>
                         </View>
                         <View style={styles.policyBadges}>
-                          <View style={[styles.badge, { backgroundColor: pol.published && pol.generated ? '#DCFCE7' : '#F1F5F9' }]}>
-                            <Text style={[styles.badgeText, { color: pol.published && pol.generated ? '#166534' : '#475569' }]}>
-                              {pol.published && pol.generated ? 'Published' : 'Draft'}
+                          <View style={[styles.badge, { backgroundColor: pol.published ? '#DCFCE7' : '#F1F5F9' }]}>
+                            <Text style={[styles.badgeText, { color: pol.published ? '#166534' : '#475569' }]}>
+                              {pol.published ? 'Published' : 'Draft'}
                             </Text>
                           </View>
                         </View>

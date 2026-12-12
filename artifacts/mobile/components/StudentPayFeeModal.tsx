@@ -16,7 +16,6 @@ import {
 import { Feather } from '@expo/vector-icons';
 import * as WebBrowser from 'expo-web-browser';
 import * as Haptics from 'expo-haptics';
-import QRCode from 'qrcode';
 import Svg, { Path, Rect } from 'react-native-svg';
 import { useColors } from '@/hooks/useColors';
 import { getApiBase } from '@/constants/api';
@@ -54,43 +53,61 @@ interface Props {
 type PaymentMethod = 'razorpay' | 'manual';
 
 function buildUpiUri(upiId: string, payeeName: string, amount: number, note: string): string {
-  const params = new URLSearchParams();
-  params.set('pa', upiId.trim());
-  params.set('pn', payeeName.trim() || 'DR. APJ ABDUL KALAM JATIYA VIDYALAYA');
-  params.set('cu', 'INR');
-  if (amount > 0) params.set('am', String(amount));
-  if (note) params.set('tn', note.slice(0, 60));
-  return `upi://pay?${params.toString()}`;
+  const parts: string[] = [
+    `pa=${encodeURIComponent(upiId.trim())}`,
+    `pn=${encodeURIComponent(payeeName.trim() || 'DR. APJ ABDUL KALAM JATIYA VIDYALAYA')}`,
+    'cu=INR',
+  ];
+  if (amount > 0) parts.push(`am=${encodeURIComponent(String(amount))}`);
+  if (note) parts.push(`tn=${encodeURIComponent(note.slice(0, 60))}`);
+  return `upi://pay?${parts.join('&')}`;
 }
 
 function GeneratedUpiQr({ uri, size = 196 }: { uri: string; size?: number }) {
-  const matrix = useMemo(() => {
-    try {
-      const qr = QRCode.create(uri, { errorCorrectionLevel: 'M' });
-      return qr.modules;
-    } catch {
-      return null;
-    }
-  }, [uri]);
+  const [svgPath, setSvgPath] = useState<string | null>(null);
 
-  if (!matrix) return null;
-  const count = matrix.size;
-  const cell = size / (count + 4);
-  const paths: string[] = [];
-  for (let r = 0; r < count; r++) {
-    for (let c = 0; c < count; c++) {
-      if (matrix.get(r, c)) {
-        const x = (c + 2) * cell;
-        const y = (r + 2) * cell;
-        paths.push(`M${x.toFixed(2)},${y.toFixed(2)}h${cell.toFixed(2)}v${cell.toFixed(2)}h-${cell.toFixed(2)}z`);
-      }
+  useEffect(() => {
+    let cancelled = false;
+    if (!uri) {
+      setSvgPath(null);
+      return;
     }
-  }
+    (async () => {
+      try {
+        const mod: any = await import('qrcode');
+        const createFn = mod?.create ?? mod?.default?.create;
+        if (typeof createFn !== 'function') return;
+        const qr = createFn(uri, { errorCorrectionLevel: 'M' });
+        const matrix = qr?.modules;
+        if (!matrix || cancelled) return;
+        const count = matrix.size;
+        const cell = size / (count + 4);
+        const paths: string[] = [];
+        for (let r = 0; r < count; r++) {
+          for (let c = 0; c < count; c++) {
+            if (matrix.get(r, c)) {
+              const x = (c + 2) * cell;
+              const y = (r + 2) * cell;
+              paths.push(`M${x.toFixed(2)},${y.toFixed(2)}h${cell.toFixed(2)}v${cell.toFixed(2)}h-${cell.toFixed(2)}z`);
+            }
+          }
+        }
+        if (!cancelled) setSvgPath(paths.join(''));
+      } catch {
+        if (!cancelled) setSvgPath(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [uri, size]);
+
+  if (!svgPath) return null;
 
   return (
     <Svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
       <Rect x={0} y={0} width={size} height={size} fill="#FFFFFF" rx={12} />
-      <Path d={paths.join('')} fill="#0F172A" />
+      <Path d={svgPath} fill="#0F172A" />
     </Svg>
   );
 }
@@ -98,12 +115,16 @@ function GeneratedUpiQr({ uri, size = 196 }: { uri: string; size?: number }) {
 export default function StudentPayFeeModal({
   visible,
   onClose,
-  payableItems,
+  payableItems: rawPayableItems,
   paymentConfig,
   authenticatedFetch,
   onPaymentUpdated,
 }: Props) {
   const colors = useColors();
+  const payableItems = useMemo(
+    () => (Array.isArray(rawPayableItems) ? rawPayableItems : []),
+    [rawPayableItems],
+  );
   const razorpayAvailable = Boolean(paymentConfig?.razorpayEnabled);
   const manualAvailable = Boolean(paymentConfig?.manualEnabled);
 

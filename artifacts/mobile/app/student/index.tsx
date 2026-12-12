@@ -11,7 +11,7 @@ import {
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Feather } from '@expo/vector-icons';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { useAuth } from '@/context/AuthContext';
@@ -112,14 +112,26 @@ export default function StudentDashboardScreen() {
     }
     setLoading(false);
     setRefreshing(false);
+    initialDashDoneRef.current = true;
   }, [authenticatedFetch, user?.id, syncActiveStudentMeta]);
+
+  const initialDashDoneRef = useRef(false);
 
   useEffect(() => {
     if (user?.role === 'student') {
+      initialDashDoneRef.current = false;
       setDashboard(null);
       void loadDashboard();
     }
   }, [user?.role, user?.id, loadDashboard]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (user?.role === 'student' && initialDashDoneRef.current) {
+        void loadDashboard(true);
+      }
+    }, [user?.role, loadDashboard]),
+  );
 
   const student = dashboard?.student ?? {
     name: user?.name ?? 'Student',
