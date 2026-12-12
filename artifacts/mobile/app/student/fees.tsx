@@ -98,6 +98,7 @@ export default function StudentFeesScreen() {
       try {
         const res = await studentApiFetch(authenticatedFetch, '/student/fees', undefined, {
           studentId: reqId,
+          allowCache: !isRefresh,
         });
         if (activeIdRef.current !== reqId) return;
         if (res.ok && res.data) {

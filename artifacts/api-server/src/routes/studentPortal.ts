@@ -1160,13 +1160,14 @@ router.post("/student/payments/razorpay/create-order", async (req, res) => {
     existingOrders.unshift(orderRecord);
     await saveRazorpayOrders(existingOrders);
 
+    const safeReturnUrl = sanitizePaymentReturnUrl(req.body?.returnUrl);
     res.status(201).json({
       orderId: orderRecord.razorpayOrderId,
       amount,
       amountPaise,
       currency: "INR",
       feeTypeName: matchedItem.name,
-      checkoutPath: `/api/student/payments/razorpay/checkout/${encodeURIComponent(orderRecord.razorpayOrderId)}?ct=${encodeURIComponent(checkoutToken)}`,
+      checkoutPath: `/api/student/payments/razorpay/checkout/${encodeURIComponent(orderRecord.razorpayOrderId)}?ct=${encodeURIComponent(checkoutToken)}&ru=${encodeURIComponent(safeReturnUrl)}`,
     });
   } catch (err: any) {
     res.status(502).json({
@@ -1175,10 +1176,51 @@ router.post("/student/payments/razorpay/create-order", async (req, res) => {
   }
 });
 
+const DEFAULT_APP_PAYMENT_RETURN_URL = "schoolmanagement://student/fees";
+
+function sanitizePaymentReturnUrl(raw: unknown): string {
+  const value = String(raw ?? "").trim();
+  if (!value || value.length > 300 || /[\r\n\t\s"'<>\\]/.test(value)) {
+    return DEFAULT_APP_PAYMENT_RETURN_URL;
+  }
+  try {
+    const parsed = new URL(value);
+    const proto = parsed.protocol.toLowerCase();
+    // Strictly allow only our registered app deep-link scheme (and Expo Go dev scheme)
+    if (proto === "schoolmanagement:" || proto === "exp:" || proto === "exps:") {
+      // Strip any existing query/hash so only server-controlled status parameters are attached
+      return `${parsed.protocol}//${parsed.host}${parsed.pathname || ""}`;
+    }
+  } catch {
+    // Fallback below
+  }
+  return DEFAULT_APP_PAYMENT_RETURN_URL;
+}
+
+function buildPaymentReturnHref(
+  baseReturnUrl: string,
+  status: "success" | "cancelled",
+  receiptNumber?: string,
+  orderId?: string,
+): string {
+  const safeBase = sanitizePaymentReturnUrl(baseReturnUrl);
+  const params = [`payment=${encodeURIComponent(status)}`];
+  if (receiptNumber) params.push(`receipt=${encodeURIComponent(receiptNumber)}`);
+  if (orderId) params.push(`orderId=${encodeURIComponent(orderId)}`);
+  return `${safeBase}?${params.join("&")}`;
+}
+
+function formatCheckoutClassLabel(className: string): string {
+  const clean = String(className ?? "").trim();
+  if (!clean) return "";
+  return /^class\s+/i.test(clean) ? clean : `Class ${clean}`;
+}
+
 // ─── Student Payment: Signed Razorpay Hosted Checkout Page ────────────────────
 router.get("/student/payments/razorpay/checkout/:orderId", async (req, res) => {
   const orderId = String(req.params.orderId ?? "").trim();
   const token = String(req.query?.ct ?? "").trim();
+  const safeReturnUrl = sanitizePaymentReturnUrl(req.query?.ru);
   if (!orderId || !token) {
     res.status(400).type("html").send("<h1>Invalid payment session</h1>");
     return;
@@ -1192,11 +1234,18 @@ router.get("/student/payments/razorpay/checkout/:orderId", async (req, res) => {
   }
 
   if (order.status === "paid") {
+    const doneHref = buildPaymentReturnHref(
+      safeReturnUrl,
+      "success",
+      order.receiptNumber || order.razorpayPaymentId || "",
+      order.razorpayOrderId,
+    );
+    const donePayload = safeJsonForScript({ href: doneHref });
     res
       .status(200)
       .type("html")
       .send(
-        `<!doctype html><html><body style="font-family:system-ui,sans-serif;padding:32px;text-align:center;background:#f0fdf4;color:#14532d"><h2>Payment Already Completed</h2><p>Receipt: ${escapeHtml(order.receiptNumber || order.razorpayPaymentId || "")}</p><p>You may close this window and return to the app.</p></body></html>`,
+        `<!doctype html><html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Payment Completed</title><style>body{font-family:system-ui,-apple-system,sans-serif;margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f0fdf4;color:#14532d;padding:24px}.card{background:#fff;border:1px solid #bbf7d0;border-radius:18px;max-width:400px;width:100%;padding:24px;text-align:center;box-shadow:0 12px 30px rgba(20,83,45,.08)}a.btn{display:inline-block;margin-top:16px;background:#059669;color:#fff;text-decoration:none;border-radius:12px;padding:13px 22px;font-weight:700;font-size:15px}</style></head><body><div class="card"><h2>Payment Already Completed</h2><p>Receipt: <strong>${escapeHtml(order.receiptNumber || order.razorpayPaymentId || "")}</strong></p><p>Redirecting you back to the app...</p><a class="btn" href="${escapeHtml(doneHref)}">Return to App</a></div><script>const d=${donePayload};setTimeout(function(){window.location.replace(d.href);},700);</script></body></html>`,
       );
     return;
   }
@@ -1213,12 +1262,14 @@ router.get("/student/payments/razorpay/checkout/:orderId", async (req, res) => {
     return;
   }
 
+  const classLabel = formatCheckoutClassLabel(order.className);
+  const cancelHref = buildPaymentReturnHref(safeReturnUrl, "cancelled", "", order.razorpayOrderId);
   const configPayload = safeJsonForScript({
     key: creds.keyId,
     amount: order.amountPaise,
     currency: order.currency,
     name: "DR. APJ ABDUL KALAM JATIYA VIDYALAYA",
-    description: `${order.feeTypeName} — ${order.studentName} (${order.className})`,
+    description: `${order.feeTypeName} — ${order.studentName}${classLabel ? ` (${classLabel})` : ""}`,
     order_id: order.razorpayOrderId,
     prefill: { name: order.studentName },
     notes: {
@@ -1228,6 +1279,7 @@ router.get("/student/payments/razorpay/checkout/:orderId", async (req, res) => {
     },
     theme: { color: "#1E3A8A" },
     checkoutToken: token,
+    returnUrl: safeReturnUrl,
   });
 
   res.setHeader("Cache-Control", "no-store");
@@ -1246,6 +1298,9 @@ router.get("/student/payments/razorpay/checkout/:orderId", async (req, res) => {
     .sub{font-size:13px;color:#475569;margin:0 0 18px}
     .amt{font-size:30px;font-weight:800;color:#1e3a8a;margin:12px 0}
     .btn{background:#1e3a8a;color:#fff;border:none;border-radius:12px;padding:13px 20px;font-size:15px;font-weight:700;width:100%;cursor:pointer}
+    .btn-return{display:none;margin-top:14px;background:#059669;color:#fff;text-decoration:none;border-radius:12px;padding:13px 20px;font-size:15px;font-weight:700;box-sizing:border-box;width:100%}
+    .btn-return.show{display:block}
+    .btn-back{display:inline-block;margin-top:12px;color:#475569;text-decoration:none;font-size:13px;font-weight:600}
     .msg{margin-top:14px;font-size:13px;line-height:1.5;padding:10px 12px;border-radius:10px;display:none}
     .ok{display:block;background:#dcfce7;color:#166534}
     .err{display:block;background:#fee2e2;color:#991b1b}
@@ -1254,18 +1309,35 @@ router.get("/student/payments/razorpay/checkout/:orderId", async (req, res) => {
 <body>
   <div class="card">
     <h1>DR. APJ ABDUL KALAM JATIYA VIDYALAYA</h1>
-    <p class="sub">${escapeHtml(order.feeTypeName)} • ${escapeHtml(order.studentName)} (Class ${escapeHtml(order.className)})</p>
+    <p class="sub">${escapeHtml(order.feeTypeName)} • ${escapeHtml(order.studentName)}${classLabel ? ` (${escapeHtml(classLabel)})` : ""}</p>
     <div class="amt">&#8377;${escapeHtml(order.amount.toLocaleString("en-IN"))}</div>
     <button id="payBtn" class="btn">Pay Securely with Razorpay</button>
     <div id="status" class="msg"></div>
+    <a id="returnBtn" class="btn-return" href="${escapeHtml(cancelHref)}">Return to App</a>
+    <a id="backBtn" class="btn-back" href="${escapeHtml(cancelHref)}">Cancel &amp; Return to App</a>
   </div>
   <script>
     const cfg = ${configPayload};
     const statusEl = document.getElementById('status');
     const payBtn = document.getElementById('payBtn');
+    const returnBtn = document.getElementById('returnBtn');
+    const backBtn = document.getElementById('backBtn');
+    function buildReturnUrl(paymentStatus, receiptNo) {
+      let url = cfg.returnUrl + '?payment=' + encodeURIComponent(paymentStatus) + '&orderId=' + encodeURIComponent(cfg.order_id);
+      if (receiptNo) url += '&receipt=' + encodeURIComponent(receiptNo);
+      return url;
+    }
     function showStatus(text, ok) {
       statusEl.textContent = text;
       statusEl.className = 'msg ' + (ok ? 'ok' : 'err');
+    }
+    function redirectToApp(url) {
+      returnBtn.setAttribute('href', url);
+      returnBtn.className = 'btn-return show';
+      backBtn.style.display = 'none';
+      setTimeout(function() {
+        try { window.location.replace(url); } catch (_) { window.location.href = url; }
+      }, 850);
     }
     async function verifyOnServer(resp) {
       payBtn.disabled = true;
@@ -1283,7 +1355,10 @@ router.get("/student/payments/razorpay/checkout/:orderId", async (req, res) => {
         });
         const data = await r.json();
         if (!r.ok) throw new Error(data.error || 'Verification failed');
-        showStatus('Payment Successful! Receipt No: ' + (data.receiptNumber || '') + '. You can now return to the app.', true);
+        const receiptNo = data.receiptNumber || '';
+        payBtn.style.display = 'none';
+        showStatus('Payment Successful! Receipt No: ' + receiptNo + '. Returning to the app...', true);
+        redirectToApp(buildReturnUrl('success', receiptNo));
       } catch (e) {
         payBtn.disabled = false;
         showStatus(e.message || 'Verification failed. Contact school admin with your payment ID.', false);
