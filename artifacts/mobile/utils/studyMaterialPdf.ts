@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import { File as ExpoFile } from 'expo-file-system';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as IntentLauncher from 'expo-intent-launcher';
 import * as Sharing from 'expo-sharing';
@@ -67,6 +68,9 @@ function extractFileNameFromUri(uri: string): string {
     if (segment && /\.[a-z0-9]{2,5}$/i.test(segment)) {
       return sanitizeLocalFileName(segment);
     }
+    if (segment && /^\d+$/.test(segment)) {
+      return sanitizeLocalFileName(`study-material-${segment}.pdf`);
+    }
     if (segment && segment.length <= 60) {
       return sanitizeLocalFileName(`${segment}.pdf`);
     }
@@ -74,6 +78,47 @@ function extractFileNameFromUri(uri: string): string {
     // ignore malformed URI
   }
   return `study-material-${Date.now()}.pdf`;
+}
+
+/**
+ * Fallback helper when using expo-intent-launcher on older runtimes:
+ * extracts an unredacted content:// or file:// URI if present.
+ */
+export function extractAndroidUriFromIntentResult(
+  result: Pick<IntentLauncher.IntentLauncherResult, 'data' | 'extra'>,
+): string | null {
+  const candidates: string[] = [];
+  if (typeof result.data === 'string' && result.data.trim()) {
+    candidates.push(result.data.trim());
+  }
+  if (result.extra && typeof result.extra === 'object') {
+    const extraObj = result.extra as Record<string, unknown>;
+    const streamVal = extraObj['android.intent.extra.STREAM'];
+    if (typeof streamVal === 'string' && streamVal.trim()) {
+      candidates.push(streamVal.trim());
+    }
+    for (const val of Object.values(extraObj)) {
+      if (typeof val === 'string' && /(?:content|file):\/\//i.test(val)) {
+        candidates.push(val.trim());
+      }
+    }
+  }
+
+  for (const raw of candidates) {
+    if (/^(?:content|file):\/\//i.test(raw) && !/\s/.test(raw) && !raw.endsWith('/...')) {
+      return raw;
+    }
+    const datMatch = raw.match(/\bdat=((?:content|file):\/\/[^\s}"',]+)/i);
+    if (datMatch?.[1] && !datMatch[1].endsWith('/...')) {
+      return datMatch[1];
+    }
+    const anyUriMatch = raw.match(/((?:content|file):\/\/[^\s}"',]+)/i);
+    if (anyUriMatch?.[1] && !anyUriMatch[1].endsWith('/...')) {
+      return anyUriMatch[1];
+    }
+  }
+
+  return null;
 }
 
 async function pickPdfOnWeb(): Promise<PickedPdfFile | null> {
@@ -136,31 +181,153 @@ async function pickPdfOnWeb(): Promise<PickedPdfFile | null> {
   });
 }
 
-async function readAndroidContentUriAsBase64(uri: string): Promise<string> {
+async function readBlobAsBase64(blob: Blob): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read file data.'));
+    reader.onload = () => {
+      const str = typeof reader.result === 'string' ? reader.result : '';
+      const idx = str.indexOf(',');
+      resolve(idx >= 0 ? str.slice(idx + 1) : str);
+    };
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function readNativeUriAsBase64(uri: string): Promise<string> {
+  const base64Encoding = FileSystem.EncodingType?.Base64 ?? ('base64' as FileSystem.EncodingType);
+  let lastErr: unknown = null;
+
+  // Strategy 1: Modern expo-file-system File API (reads SAF content:// directly via ContentResolver)
   try {
-    return await FileSystem.readAsStringAsync(uri, {
-      encoding: FileSystem.EncodingType.Base64,
-    });
-  } catch {
-    // Some Android document providers require copying the content:// URI to cache first.
-    const cacheRoot = FileSystem.cacheDirectory || FileSystem.documentDirectory;
-    if (!cacheRoot) {
-      throw new Error('Device cache directory is unavailable to read the selected PDF.');
+    if (ExpoFile) {
+      const fileObj: any = new ExpoFile(uri);
+      if (typeof fileObj?.base64 === 'function') {
+        const b64 = await fileObj.base64();
+        if (b64) return b64;
+      }
     }
+  } catch (err) {
+    lastErr = err;
+  }
+
+  // Strategy 2: StorageAccessFramework read (handles Android SAF content:// providers)
+  if (
+    uri.toLowerCase().startsWith('content://') &&
+    FileSystem.StorageAccessFramework &&
+    typeof FileSystem.StorageAccessFramework.readAsStringAsync === 'function'
+  ) {
+    try {
+      const b64 = await FileSystem.StorageAccessFramework.readAsStringAsync(uri, {
+        encoding: base64Encoding,
+      });
+      if (b64) return b64;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  // Strategy 3: Direct FileSystem read (fast path for file:// and readable content:// URIs)
+  try {
+    const b64 = await FileSystem.readAsStringAsync(uri, { encoding: base64Encoding });
+    if (b64) return b64;
+  } catch (err) {
+    lastErr = err;
+  }
+
+  // Strategy 4: Copy content:// URI into app cache directory and read the local copy
+  const cacheRoot = FileSystem.cacheDirectory || FileSystem.documentDirectory;
+  if (cacheRoot) {
     const tempUri = `${cacheRoot}study_pick_${Date.now()}.pdf`;
     try {
       await FileSystem.copyAsync({ from: uri, to: tempUri });
-      const base64 = await FileSystem.readAsStringAsync(tempUri, {
-        encoding: FileSystem.EncodingType.Base64,
-      });
-      return base64;
+      const b64 = await FileSystem.readAsStringAsync(tempUri, { encoding: base64Encoding });
+      if (b64) return b64;
+    } catch (err) {
+      lastErr = err;
     } finally {
       await FileSystem.deleteAsync(tempUri, { idempotent: true }).catch(() => undefined);
     }
   }
+
+  // Strategy 5: Native React Native fetch(content://...) via ContentResolver
+  try {
+    const resp = await fetch(uri);
+    const blob = await resp.blob();
+    const b64 = await readBlobAsBase64(blob);
+    if (b64) return b64;
+  } catch (err) {
+    lastErr = err;
+  }
+
+  const detail = lastErr instanceof Error && lastErr.message ? ` (${lastErr.message})` : '';
+  throw new Error(
+    `Could not read the selected PDF file from device storage. Please try picking a PDF from Downloads or Internal Storage${detail}`,
+  );
 }
 
-async function pickPdfOnAndroid(): Promise<PickedPdfFile | null> {
+async function pickPdfWithExpoFileSystem(): Promise<PickedPdfFile | null> {
+  const picked: any = await (ExpoFile as any).pickFileAsync({
+    mimeTypes: ['application/pdf'],
+    multipleFiles: false,
+  });
+
+  // Expo SDK 57 options API returns { result: File | null, canceled: boolean }
+  // Older positional API may return a File instance directly or an array of Files.
+  if (!picked || picked.canceled === true) {
+    return null;
+  }
+
+  const fileObj: any = Array.isArray(picked)
+    ? picked[0]
+    : picked.result !== undefined
+      ? Array.isArray(picked.result)
+        ? picked.result[0]
+        : picked.result
+      : picked;
+
+  if (!fileObj || !fileObj.uri) {
+    return null;
+  }
+
+  const declaredSize = Number(fileObj.size ?? 0);
+  if (Number.isFinite(declaredSize) && declaredSize > MAX_STUDY_MATERIAL_PDF_BYTES) {
+    throw new Error('PDF file must be 5 MB or smaller. Please compress the PDF and try again.');
+  }
+
+  let base64 = '';
+  try {
+    if (typeof fileObj.base64 === 'function') {
+      base64 = await fileObj.base64();
+    }
+  } catch {
+    base64 = '';
+  }
+
+  if (!base64) {
+    base64 = await readNativeUriAsBase64(String(fileObj.uri));
+  }
+
+  const rawName =
+    typeof fileObj.name === 'string' && fileObj.name.trim()
+      ? fileObj.name.trim()
+      : extractFileNameFromUri(String(fileObj.uri));
+
+  return validatePdfBase64Payload(base64, rawName);
+}
+
+async function pickPdfOnNative(): Promise<PickedPdfFile | null> {
+  // Primary: Native expo-file-system File.pickFileAsync (Android SAF OpenDocument + iOS UIDocumentPicker).
+  // Unlike expo-intent-launcher (whose Intent.toString() redacts URIs on Android 14+),
+  // File.pickFileAsync preserves the real content:// URI and grants persistable read permission.
+  if (ExpoFile && typeof (ExpoFile as any).pickFileAsync === 'function') {
+    return pickPdfWithExpoFileSystem();
+  }
+
+  if (Platform.OS !== 'android') {
+    throw new Error('Local PDF file picking is unavailable on this device. You can attach a web PDF link instead.');
+  }
+
   const actions = [
     'android.intent.action.OPEN_DOCUMENT',
     'android.intent.action.GET_CONTENT',
@@ -189,28 +356,29 @@ async function pickPdfOnAndroid(): Promise<PickedPdfFile | null> {
     );
   }
 
-  if (result.resultCode !== IntentLauncher.ResultCode.Success || !result.data) {
+  if (result.resultCode !== IntentLauncher.ResultCode.Success) {
     return null;
   }
 
-  const uri = String(result.data);
-  const base64 = await readAndroidContentUriAsBase64(uri);
+  const uri = extractAndroidUriFromIntentResult(result);
+  if (!uri) {
+    throw new Error('Could not read the selected PDF location. Please update the app or select a PDF from Downloads.');
+  }
+
+  const base64 = await readNativeUriAsBase64(uri);
   const fileName = extractFileNameFromUri(uri);
   return validatePdfBase64Payload(base64, fileName);
 }
 
 /**
- * Picks a local PDF document on Android or Web, validates magic bytes + 5 MB cap,
+ * Picks a local PDF document on Android, iOS, or Web, validates magic bytes + 5 MB cap,
  * and returns base64 + metadata ready for upload.
  */
 export async function pickStudyMaterialPdf(): Promise<PickedPdfFile | null> {
   if (Platform.OS === 'web') {
     return pickPdfOnWeb();
   }
-  if (Platform.OS === 'android') {
-    return pickPdfOnAndroid();
-  }
-  throw new Error('Local PDF file picking is supported on Android and Web. On iOS, you can attach a web PDF link.');
+  return pickPdfOnNative();
 }
 
 function base64ToUint8Array(base64: string): Uint8Array {
