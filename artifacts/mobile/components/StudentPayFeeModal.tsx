@@ -14,12 +14,35 @@ import {
   View,
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
+import * as Linking from 'expo-linking';
 import * as WebBrowser from 'expo-web-browser';
 import * as Haptics from 'expo-haptics';
 import Svg, { Path, Rect } from 'react-native-svg';
 import { useColors } from '@/hooks/useColors';
 import { getApiBase } from '@/constants/api';
 import { formatRupees } from '@/utils/studentApi';
+
+function parseQueryParamsSafe(url: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const qIdx = url.indexOf('?');
+  if (qIdx < 0) return out;
+  const hashIdx = url.indexOf('#', qIdx);
+  const query = hashIdx >= 0 ? url.slice(qIdx + 1, hashIdx) : url.slice(qIdx + 1);
+  for (const part of query.split('&')) {
+    if (!part) continue;
+    const eqIdx = part.indexOf('=');
+    const rawKey = eqIdx >= 0 ? part.slice(0, eqIdx) : part;
+    const rawVal = eqIdx >= 0 ? part.slice(eqIdx + 1) : '';
+    try {
+      const k = decodeURIComponent(rawKey.replace(/\+/g, ' '));
+      const v = decodeURIComponent(rawVal.replace(/\+/g, ' '));
+      if (k) out[k] = v;
+    } catch {
+      // ignore malformed parameter
+    }
+  }
+  return out;
+}
 
 export interface PayableFeeItem {
   key: string;
@@ -203,6 +226,11 @@ export default function StudentPayFeeModal({
     if (!validateAmount() || !selectedItem) return;
     setSubmitting(true);
     try {
+      const appReturnUrl =
+        Platform.OS === 'web'
+          ? undefined
+          : Linking.createURL('student/fees');
+
       const res = await authenticatedFetch('/student/payments/razorpay/create-order', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -210,6 +238,7 @@ export default function StudentPayFeeModal({
           feeCategory: selectedItem.feeCategory,
           feeTypeId: selectedItem.feeTypeId,
           amount: numericAmount,
+          ...(appReturnUrl ? { returnUrl: appReturnUrl } : {}),
         }),
       });
       const data = await res.json().catch(() => null);
@@ -223,6 +252,9 @@ export default function StudentPayFeeModal({
           ? `${typeof window !== 'undefined' ? window.location.origin : ''}${data.checkoutPath}`
           : `${apiBase}${data.checkoutPath}`;
 
+      let paymentResultStatus: string | null = null;
+      let receiptNumber: string | null = null;
+
       if (Platform.OS === 'web') {
         if (typeof window !== 'undefined') {
           window.open(checkoutUrl, '_blank', 'noopener,noreferrer');
@@ -232,11 +264,31 @@ export default function StudentPayFeeModal({
           'Complete your fee payment in the Razorpay window. Your receipt and fee status will update automatically once verified.',
         );
       } else {
-        await WebBrowser.openBrowserAsync(checkoutUrl);
+        const authResult = await WebBrowser.openAuthSessionAsync(
+          checkoutUrl,
+          appReturnUrl || 'schoolmanagement://student/fees',
+        );
+        if (authResult.type === 'success' && typeof authResult.url === 'string') {
+          const parsed = parseQueryParamsSafe(authResult.url);
+          paymentResultStatus = parsed.payment || null;
+          receiptNumber = parsed.receipt || null;
+        }
       }
 
       await onPaymentUpdated();
       onClose();
+
+      if (paymentResultStatus === 'success') {
+        if (Platform.OS !== 'web') {
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        }
+        Alert.alert(
+          'Payment Successful',
+          receiptNumber
+            ? `Your fee payment of ${formatRupees(numericAmount)} has been verified.\nReceipt No: ${receiptNumber}`
+            : `Your fee payment of ${formatRupees(numericAmount)} has been verified and recorded.`,
+        );
+      }
     } catch (err: any) {
       Alert.alert('Payment Error', err?.message || 'Could not launch Razorpay checkout.');
     } finally {
