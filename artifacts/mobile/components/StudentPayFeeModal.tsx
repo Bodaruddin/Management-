@@ -1,0 +1,562 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Image,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { Feather } from '@expo/vector-icons';
+import * as WebBrowser from 'expo-web-browser';
+import * as Haptics from 'expo-haptics';
+import QRCode from 'qrcode';
+import Svg, { Path, Rect } from 'react-native-svg';
+import { useColors } from '@/hooks/useColors';
+import { getApiBase } from '@/constants/api';
+import { formatRupees } from '@/utils/studentApi';
+
+export interface PayableFeeItem {
+  key: string;
+  feeCategory: 'annual' | 'additional';
+  feeTypeId: string | null;
+  name: string;
+  totalAmount: number;
+  paidAmount: number;
+  pendingAmount: number;
+}
+
+export interface StudentPaymentConfig {
+  razorpayEnabled: boolean;
+  razorpayMode: 'test' | 'live';
+  manualEnabled: boolean;
+  manualUpiId: string;
+  manualPayeeName: string;
+  manualInstructions: string;
+  manualQrImageDataUrl: string | null;
+}
+
+interface Props {
+  visible: boolean;
+  onClose: () => void;
+  payableItems: PayableFeeItem[];
+  paymentConfig: StudentPaymentConfig | null;
+  authenticatedFetch: (path: string, init?: RequestInit) => Promise<Response>;
+  onPaymentUpdated: () => Promise<void> | void;
+}
+
+type PaymentMethod = 'razorpay' | 'manual';
+
+function buildUpiUri(upiId: string, payeeName: string, amount: number, note: string): string {
+  const params = new URLSearchParams();
+  params.set('pa', upiId.trim());
+  params.set('pn', payeeName.trim() || 'DR. APJ ABDUL KALAM JATIYA VIDYALAYA');
+  params.set('cu', 'INR');
+  if (amount > 0) params.set('am', String(amount));
+  if (note) params.set('tn', note.slice(0, 60));
+  return `upi://pay?${params.toString()}`;
+}
+
+function GeneratedUpiQr({ uri, size = 196 }: { uri: string; size?: number }) {
+  const matrix = useMemo(() => {
+    try {
+      const qr = QRCode.create(uri, { errorCorrectionLevel: 'M' });
+      return qr.modules;
+    } catch {
+      return null;
+    }
+  }, [uri]);
+
+  if (!matrix) return null;
+  const count = matrix.size;
+  const cell = size / (count + 4);
+  const paths: string[] = [];
+  for (let r = 0; r < count; r++) {
+    for (let c = 0; c < count; c++) {
+      if (matrix.get(r, c)) {
+        const x = (c + 2) * cell;
+        const y = (r + 2) * cell;
+        paths.push(`M${x.toFixed(2)},${y.toFixed(2)}h${cell.toFixed(2)}v${cell.toFixed(2)}h-${cell.toFixed(2)}z`);
+      }
+    }
+  }
+
+  return (
+    <Svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
+      <Rect x={0} y={0} width={size} height={size} fill="#FFFFFF" rx={12} />
+      <Path d={paths.join('')} fill="#0F172A" />
+    </Svg>
+  );
+}
+
+export default function StudentPayFeeModal({
+  visible,
+  onClose,
+  payableItems,
+  paymentConfig,
+  authenticatedFetch,
+  onPaymentUpdated,
+}: Props) {
+  const colors = useColors();
+  const razorpayAvailable = Boolean(paymentConfig?.razorpayEnabled);
+  const manualAvailable = Boolean(paymentConfig?.manualEnabled);
+
+  const [selectedKey, setSelectedKey] = useState<string>('annual');
+  const [amountText, setAmountText] = useState('');
+  const [method, setMethod] = useState<PaymentMethod>('razorpay');
+  const [transactionId, setTransactionId] = useState('');
+  const [payerNote, setPayerNote] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!visible) return;
+    const defaultItem =
+      payableItems.find((i) => i.pendingAmount > 0) || payableItems[0] || null;
+    if (defaultItem) {
+      setSelectedKey(defaultItem.key);
+      const suggested = defaultItem.pendingAmount > 0 ? defaultItem.pendingAmount : defaultItem.totalAmount;
+      setAmountText(suggested > 0 ? String(Math.round(suggested)) : '');
+    } else {
+      setSelectedKey('annual');
+      setAmountText('');
+    }
+    if (razorpayAvailable) setMethod('razorpay');
+    else if (manualAvailable) setMethod('manual');
+    setTransactionId('');
+    setPayerNote('');
+  }, [visible, payableItems, razorpayAvailable, manualAvailable]);
+
+  const selectedItem = useMemo(
+    () => payableItems.find((i) => i.key === selectedKey) || payableItems[0] || null,
+    [payableItems, selectedKey],
+  );
+
+  const numericAmount = useMemo(() => Math.round(Number(amountText) || 0), [amountText]);
+
+  const upiFallbackUri = useMemo(() => {
+    if (!paymentConfig?.manualUpiId?.trim()) return '';
+    return buildUpiUri(
+      paymentConfig.manualUpiId,
+      paymentConfig.manualPayeeName,
+      numericAmount,
+      selectedItem ? `School Fee: ${selectedItem.name}` : 'School Fee',
+    );
+  }, [paymentConfig, numericAmount, selectedItem]);
+
+  const handleSelectItem = (item: PayableFeeItem) => {
+    setSelectedKey(item.key);
+    const suggested = item.pendingAmount > 0 ? item.pendingAmount : item.totalAmount;
+    setAmountText(suggested > 0 ? String(Math.round(suggested)) : '');
+  };
+
+  const validateAmount = (): boolean => {
+    if (!selectedItem) {
+      Alert.alert('Fee Item Required', 'Please choose a fee item to pay.');
+      return false;
+    }
+    if (!Number.isFinite(numericAmount) || numericAmount < 1) {
+      Alert.alert('Invalid Amount', 'Please enter a valid payment amount (minimum ₹1).');
+      return false;
+    }
+    if (
+      selectedItem.feeCategory === 'annual' &&
+      selectedItem.totalAmount > 0 &&
+      numericAmount > selectedItem.pendingAmount
+    ) {
+      Alert.alert(
+        'Amount Exceeds Balance',
+        `Your remaining balance for ${selectedItem.name} is ${formatRupees(selectedItem.pendingAmount)}.`,
+      );
+      return false;
+    }
+    return true;
+  };
+
+  const handlePayWithRazorpay = async () => {
+    if (!validateAmount() || !selectedItem) return;
+    setSubmitting(true);
+    try {
+      const res = await authenticatedFetch('/student/payments/razorpay/create-order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          feeCategory: selectedItem.feeCategory,
+          feeTypeId: selectedItem.feeTypeId,
+          amount: numericAmount,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.checkoutPath) {
+        throw new Error(data?.error || 'Could not start Razorpay checkout.');
+      }
+
+      const apiBase = getApiBase();
+      const checkoutUrl =
+        Platform.OS === 'web'
+          ? `${typeof window !== 'undefined' ? window.location.origin : ''}${data.checkoutPath}`
+          : `${apiBase}${data.checkoutPath}`;
+
+      if (Platform.OS === 'web') {
+        if (typeof window !== 'undefined') {
+          window.open(checkoutUrl, '_blank', 'noopener,noreferrer');
+        }
+        Alert.alert(
+          'Razorpay Checkout Opened',
+          'Complete your fee payment in the Razorpay window. Your receipt and fee status will update automatically once verified.',
+        );
+      } else {
+        await WebBrowser.openBrowserAsync(checkoutUrl);
+      }
+
+      await onPaymentUpdated();
+      onClose();
+    } catch (err: any) {
+      Alert.alert('Payment Error', err?.message || 'Could not launch Razorpay checkout.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSubmitManual = async () => {
+    if (!validateAmount() || !selectedItem) return;
+    const cleanTxn = transactionId.trim().replace(/\s+/g, '');
+    if (cleanTxn.length < 4) {
+      Alert.alert(
+        'Transaction Number Required',
+        'Please complete the QR/UPI payment first and enter the valid Transaction / UTR Number.',
+      );
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await authenticatedFetch('/student/payments/manual/submit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          feeCategory: selectedItem.feeCategory,
+          feeTypeId: selectedItem.feeTypeId,
+          amount: numericAmount,
+          transactionId: cleanTxn,
+          payerNote: payerNote.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.error || 'Could not submit manual payment.');
+      }
+      if (Platform.OS !== 'web') void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      await onPaymentUpdated();
+      onClose();
+      Alert.alert(
+        'Submitted for Verification',
+        `Your payment of ${formatRupees(numericAmount)} (UTR: ${cleanTxn}) has been sent to school administration for verification.`,
+      );
+    } catch (err: any) {
+      Alert.alert('Submission Failed', err?.message || 'Could not submit payment details.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <KeyboardAvoidingView
+        style={styles.backdrop}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <View style={[styles.sheet, { backgroundColor: colors.card }]}>
+          <View style={styles.sheetHeader}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.title, { color: colors.text }]}>Pay School Fee</Text>
+              <Text style={[styles.sub, { color: colors.mutedForeground }]}>
+                Choose fee item and complete payment securely
+              </Text>
+            </View>
+            <TouchableOpacity style={[styles.closeBtn, { backgroundColor: colors.muted }]} onPress={onClose}>
+              <Feather name="x" size={18} color={colors.text} />
+            </TouchableOpacity>
+          </View>
+
+          <ScrollView contentContainerStyle={styles.scrollBody} keyboardShouldPersistTaps="handled">
+            {!razorpayAvailable && !manualAvailable ? (
+              <View style={styles.unavailableBox}>
+                <Feather name="alert-circle" size={28} color="#B45309" />
+                <Text style={styles.unavailableText}>
+                  Online and Manual QR fee payments are currently disabled by school administration.
+                </Text>
+              </View>
+            ) : (
+              <>
+                <Text style={[styles.label, { color: colors.mutedForeground }]}>Select Fee Item</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+                  {payableItems.map((item) => {
+                    const active = selectedItem?.key === item.key;
+                    return (
+                      <TouchableOpacity
+                        key={item.key}
+                        style={[
+                          styles.feeChip,
+                          {
+                            borderColor: active ? '#E11D48' : colors.border,
+                            backgroundColor: active ? '#FFF1F2' : colors.muted,
+                          },
+                        ]}
+                        onPress={() => handleSelectItem(item)}
+                      >
+                        <Text style={[styles.feeChipTitle, { color: active ? '#9F1239' : colors.text }]}>
+                          {item.name}
+                        </Text>
+                        <Text style={[styles.feeChipSub, { color: active ? '#BE123C' : colors.mutedForeground }]}>
+                          {item.pendingAmount > 0
+                            ? `Due: ${formatRupees(item.pendingAmount)}`
+                            : item.totalAmount > 0
+                              ? `Total: ${formatRupees(item.totalAmount)}`
+                              : 'Custom Amount'}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+
+                <Text style={[styles.label, { color: colors.mutedForeground, marginTop: 12 }]}>Amount (₹)</Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    styles.amountInput,
+                    { color: colors.text, borderColor: colors.border, backgroundColor: colors.muted },
+                  ]}
+                  value={amountText}
+                  onChangeText={(txt) => setAmountText(txt.replace(/[^0-9]/g, ''))}
+                  keyboardType="number-pad"
+                  placeholder="Enter amount in ₹"
+                  placeholderTextColor={colors.mutedForeground}
+                />
+
+                <Text style={[styles.label, { color: colors.mutedForeground, marginTop: 14 }]}>
+                  Select Payment Method
+                </Text>
+                <View style={styles.methodRow}>
+                  {razorpayAvailable && (
+                    <TouchableOpacity
+                      style={[
+                        styles.methodCard,
+                        {
+                          borderColor: method === 'razorpay' ? '#2563EB' : colors.border,
+                          backgroundColor: method === 'razorpay' ? '#EFF6FF' : colors.background,
+                        },
+                      ]}
+                      onPress={() => setMethod('razorpay')}
+                    >
+                      <Feather name="zap" size={18} color={method === 'razorpay' ? '#1D4ED8' : colors.mutedForeground} />
+                      <Text style={[styles.methodTitle, { color: method === 'razorpay' ? '#1E3A8A' : colors.text }]}>
+                        Razorpay Online
+                      </Text>
+                      <Text style={styles.methodSub}>UPI / Card / NetBanking</Text>
+                    </TouchableOpacity>
+                  )}
+                  {manualAvailable && (
+                    <TouchableOpacity
+                      style={[
+                        styles.methodCard,
+                        {
+                          borderColor: method === 'manual' ? '#16A34A' : colors.border,
+                          backgroundColor: method === 'manual' ? '#F0FDF4' : colors.background,
+                        },
+                      ]}
+                      onPress={() => setMethod('manual')}
+                    >
+                      <Feather name="grid" size={18} color={method === 'manual' ? '#15803D' : colors.mutedForeground} />
+                      <Text style={[styles.methodTitle, { color: method === 'manual' ? '#14532D' : colors.text }]}>
+                        Manual QR / UPI
+                      </Text>
+                      <Text style={styles.methodSub}>Scan QR & enter UTR</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+
+                {method === 'razorpay' && razorpayAvailable ? (
+                  <View style={styles.methodPanel}>
+                    <View style={styles.infoNote}>
+                      <Feather name="shield" size={16} color="#1D4ED8" />
+                      <Text style={styles.infoNoteText}>
+                        You will be redirected to secure Razorpay Checkout. Upon successful payment, your official fee receipt is generated automatically.
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      style={[styles.primaryPayBtn, { backgroundColor: '#1D4ED8' }, submitting && { opacity: 0.7 }]}
+                      onPress={() => void handlePayWithRazorpay()}
+                      disabled={submitting}
+                    >
+                      {submitting ? (
+                        <ActivityIndicator color="#FFFFFF" />
+                      ) : (
+                        <>
+                          <Feather name="lock" size={16} color="#FFFFFF" />
+                          <Text style={styles.primaryPayBtnText}>
+                            Pay {numericAmount > 0 ? formatRupees(numericAmount) : ''} via Razorpay
+                          </Text>
+                        </>
+                      )}
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+
+                {method === 'manual' && manualAvailable && paymentConfig ? (
+                  <View style={styles.methodPanel}>
+                    <View style={[styles.qrCard, { borderColor: colors.border, backgroundColor: '#FFFFFF' }]}>
+                      <Text style={styles.payeeTitle}>{paymentConfig.manualPayeeName}</Text>
+                      {paymentConfig.manualQrImageDataUrl ? (
+                        <Image
+                          source={{ uri: paymentConfig.manualQrImageDataUrl }}
+                          style={styles.qrImage}
+                          resizeMode="contain"
+                        />
+                      ) : upiFallbackUri ? (
+                        <GeneratedUpiQr uri={upiFallbackUri} size={196} />
+                      ) : null}
+                      {paymentConfig.manualUpiId ? (
+                        <View style={styles.upiBadge}>
+                          <Text style={styles.upiText} selectable>UPI ID: {paymentConfig.manualUpiId}</Text>
+                        </View>
+                      ) : null}
+                      {paymentConfig.manualInstructions ? (
+                        <Text style={styles.qrInstructions}>{paymentConfig.manualInstructions}</Text>
+                      ) : null}
+                    </View>
+
+                    <Text style={[styles.label, { color: colors.mutedForeground, marginTop: 12 }]}>
+                      Transaction / UTR Number *
+                    </Text>
+                    <TextInput
+                      style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.muted }]}
+                      value={transactionId}
+                      onChangeText={setTransactionId}
+                      placeholder="Enter 12-digit UTR or UPI Transaction ID"
+                      placeholderTextColor={colors.mutedForeground}
+                      autoCapitalize="characters"
+                      autoCorrect={false}
+                    />
+
+                    <Text style={[styles.label, { color: colors.mutedForeground, marginTop: 10 }]}>
+                      Optional Note (Payer Name / App Used)
+                    </Text>
+                    <TextInput
+                      style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.muted }]}
+                      value={payerNote}
+                      onChangeText={setPayerNote}
+                      placeholder="e.g. Paid via PhonePe by Father"
+                      placeholderTextColor={colors.mutedForeground}
+                    />
+
+                    <TouchableOpacity
+                      style={[styles.primaryPayBtn, { backgroundColor: '#15803D' }, submitting && { opacity: 0.7 }]}
+                      onPress={() => void handleSubmitManual()}
+                      disabled={submitting}
+                    >
+                      {submitting ? (
+                        <ActivityIndicator color="#FFFFFF" />
+                      ) : (
+                        <>
+                          <Feather name="send" size={16} color="#FFFFFF" />
+                          <Text style={styles.primaryPayBtnText}>Submit Payment for Admin Verification</Text>
+                        </>
+                      )}
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+              </>
+            )}
+          </ScrollView>
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  backdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15,23,42,0.58)',
+    justifyContent: 'flex-end',
+  },
+  sheet: {
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    maxHeight: '92%',
+    width: '100%',
+    maxWidth: 640,
+    alignSelf: 'center',
+    paddingTop: 18,
+  },
+  sheetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 18,
+    paddingBottom: 12,
+    gap: 10,
+  },
+  title: { fontSize: 18, fontWeight: '900' },
+  sub: { fontSize: 12.5, marginTop: 2 },
+  closeBtn: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  scrollBody: { paddingHorizontal: 18, paddingBottom: 28 },
+  unavailableBox: {
+    alignItems: 'center',
+    gap: 10,
+    padding: 24,
+    backgroundColor: '#FEF3C7',
+    borderRadius: 16,
+  },
+  unavailableText: { fontSize: 13.5, fontWeight: '700', color: '#92400E', textAlign: 'center', lineHeight: 20 },
+  label: { fontSize: 12, fontWeight: '700', marginBottom: 6 },
+  chipRow: { gap: 8, paddingVertical: 2 },
+  feeChip: { borderWidth: 1.5, borderRadius: 14, paddingHorizontal: 13, paddingVertical: 9, minWidth: 128 },
+  feeChipTitle: { fontSize: 13.5, fontWeight: '800' },
+  feeChipSub: { fontSize: 11.5, fontWeight: '600', marginTop: 2 },
+  input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 11, fontSize: 14.5 },
+  amountInput: { fontSize: 18, fontWeight: '800' },
+  methodRow: { flexDirection: 'row', gap: 10 },
+  methodCard: { flex: 1, borderWidth: 1.5, borderRadius: 14, padding: 12, gap: 4 },
+  methodTitle: { fontSize: 13.5, fontWeight: '800', marginTop: 4 },
+  methodSub: { fontSize: 11.5, color: '#64748B' },
+  methodPanel: { marginTop: 14, gap: 6 },
+  infoNote: {
+    flexDirection: 'row',
+    gap: 8,
+    backgroundColor: '#EFF6FF',
+    borderColor: '#BFDBFE',
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+    alignItems: 'flex-start',
+  },
+  infoNoteText: { flex: 1, fontSize: 12.5, color: '#1E3A8A', lineHeight: 18 },
+  qrCard: {
+    borderWidth: 1,
+    borderRadius: 16,
+    padding: 16,
+    alignItems: 'center',
+    gap: 10,
+  },
+  payeeTitle: { fontSize: 13.5, fontWeight: '900', color: '#0F172A', textAlign: 'center' },
+  qrImage: { width: 210, height: 210, borderRadius: 12 },
+  upiBadge: { backgroundColor: '#F0FDF4', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999 },
+  upiText: { fontSize: 12.5, fontWeight: '800', color: '#166534' },
+  qrInstructions: { fontSize: 12, color: '#475569', textAlign: 'center', lineHeight: 17 },
+  primaryPayBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderRadius: 14,
+    paddingVertical: 14,
+    marginTop: 10,
+  },
+  primaryPayBtnText: { color: '#FFFFFF', fontSize: 14.5, fontWeight: '800' },
+});

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
+import { useFocusEffect } from '@react-navigation/native';
 import { useAuth } from '@/context/AuthContext';
 import { useColors } from '@/hooks/useColors';
 import StudentScreenHeader from '@/components/StudentScreenHeader';
@@ -17,46 +18,90 @@ import StudentBottomNav from '@/components/StudentBottomNav';
 import StudentOfflineBanner from '@/components/StudentOfflineBanner';
 import StudentAccessGate from '@/components/StudentAccessGate';
 import PDFSavedModal from '@/components/PDFSavedModal';
+import StudentPayFeeModal, {
+  type PayableFeeItem,
+  type StudentPaymentConfig,
+} from '@/components/StudentPayFeeModal';
 import { formatRupees, readStudentCache, studentApiFetch } from '@/utils/studentApi';
 import { buildStudentFeeReceiptHtml } from '@/utils/studentDocumentPdf';
 import { downloadHtmlAsPdf } from '@/utils/pdfExport';
 
+interface ManualPaymentRow {
+  id: string;
+  feeTypeName: string;
+  amount: number;
+  transactionId: string;
+  payerNote?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  submittedAt: string;
+  reviewedAt?: string;
+  adminRemarks?: string;
+  receiptNumber?: string;
+}
+
 export default function StudentFeesScreen() {
   const colors = useColors();
-  const { authenticatedFetch } = useAuth();
+  const { user, authenticatedFetch } = useAuth();
+  const studentId = user?.id ? String(user.id) : undefined;
+  const activeIdRef = useRef<string | undefined>(studentId);
+  activeIdRef.current = studentId;
+
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [offlineMeta, setOfflineMeta] = useState<{ offline: boolean; cachedAt?: string | null }>({ offline: false });
   const [data, setData] = useState<any>(null);
   const [blockedMsg, setBlockedMsg] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [payModalOpen, setPayModalOpen] = useState(false);
   const [savedPdf, setSavedPdf] = useState<{ visible: boolean; filename: string; fileUri?: string | null }>({
     visible: false,
     filename: '',
   });
 
-  const load = useCallback(async (isRefresh = false) => {
-    if (isRefresh) setRefreshing(true);
-    else {
-      const cached = await readStudentCache('/student/fees');
-      if (cached?.data) { setData(cached.data); setLoading(false); }
-      else setLoading(true);
-    }
-    setBlockedMsg(null);
-    const res = await studentApiFetch(authenticatedFetch, '/student/fees');
-    if (res.ok && res.data) {
-      setData(res.data);
-      setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
-    } else if (res.isAccessDisabled) {
-      setBlockedMsg(res.message || null);
-    } else {
-      Alert.alert('Error', res.message || 'Could not load fee details.');
-    }
-    setLoading(false);
-    setRefreshing(false);
-  }, [authenticatedFetch]);
+  const load = useCallback(
+    async (isRefresh = false) => {
+      const reqId = studentId;
+      if (isRefresh) {
+        setRefreshing(true);
+      } else {
+        const cached = await readStudentCache('/student/fees', reqId);
+        if (activeIdRef.current !== reqId) return;
+        if (cached?.data) {
+          setData(cached.data);
+          setLoading(false);
+        } else {
+          setData(null);
+          setLoading(true);
+        }
+      }
+      setBlockedMsg(null);
+      const res = await studentApiFetch(authenticatedFetch, '/student/fees', undefined, {
+        studentId: reqId,
+      });
+      if (activeIdRef.current !== reqId) return;
+      if (res.ok && res.data) {
+        setData(res.data);
+        setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
+      } else if (res.isAccessDisabled) {
+        setBlockedMsg(res.message || null);
+      } else if (!data) {
+        Alert.alert('Error', res.message || 'Could not load fee details.');
+      }
+      setLoading(false);
+      setRefreshing(false);
+    },
+    [authenticatedFetch, studentId],
+  );
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void load(true);
+    }, [load]),
+  );
 
   const handleReceipt = async (payment: any) => {
     if (!data) return;
@@ -80,9 +125,23 @@ export default function StudentFeesScreen() {
   };
 
   const summary = data?.summary ?? {};
-  const history: any[] = Array.isArray(summary.confirmedPayments) ? summary.confirmedPayments : (Array.isArray(summary.paymentHistory) ? summary.paymentHistory : []);
+  const paymentConfig: StudentPaymentConfig | null = data?.paymentConfig ?? null;
+  const payableItems: PayableFeeItem[] = Array.isArray(data?.payableItems) ? data.payableItems : [];
+  const manualPayments: ManualPaymentRow[] = Array.isArray(data?.manualPayments) ? data.manualPayments : [];
+  const canPayOnlineOrManual = Boolean(paymentConfig?.razorpayEnabled || paymentConfig?.manualEnabled);
+
+  const history: any[] = Array.isArray(summary.confirmedPayments)
+    ? summary.confirmedPayments
+    : Array.isArray(summary.paymentHistory)
+      ? summary.paymentHistory
+      : [];
   const rawStatus = String(summary.feeStatus || 'pending').toLowerCase();
-  const feeStatus = rawStatus === 'fully_paid' || rawStatus === 'paid' ? 'PAID' : rawStatus === 'partially_paid' || rawStatus === 'partial' ? 'PARTIAL' : 'PENDING';
+  const feeStatus =
+    rawStatus === 'fully_paid' || rawStatus === 'paid'
+      ? 'PAID'
+      : rawStatus === 'partially_paid' || rawStatus === 'partial'
+        ? 'PARTIAL'
+        : 'PENDING';
   const statusColors =
     feeStatus === 'PAID'
       ? { bg: '#DCFCE7', fg: '#166534' }
@@ -94,7 +153,7 @@ export default function StudentFeesScreen() {
     <View style={[styles.root, { backgroundColor: colors.background }]}>
       <StudentScreenHeader
         title="Fee Details"
-        subtitle="Real-time fee account & official receipts"
+        subtitle="Real-time fee account, online payment & official receipts"
         colors={['#9F1239', '#E11D48', '#F43F5E']}
       />
       <ScrollView
@@ -133,17 +192,84 @@ export default function StudentFeesScreen() {
 
               {Number((summary.discountAmount ?? summary.approvedDiscount) || 0) > 0 && (
                 <Text style={styles.discountText}>
-                  Approved Discount / Concession: {formatRupees((summary.discountAmount ?? summary.approvedDiscount))}
+                  Approved Discount / Concession: {formatRupees(summary.discountAmount ?? summary.approvedDiscount)}
                 </Text>
               )}
+
+              {canPayOnlineOrManual && (
+                <TouchableOpacity
+                  style={styles.payNowBtn}
+                  onPress={() => setPayModalOpen(true)}
+                  activeOpacity={0.85}
+                >
+                  <Feather name="credit-card" size={17} color="#FFFFFF" />
+                  <Text style={styles.payNowBtnText}>
+                    Pay Fee Now{' '}
+                    {paymentConfig?.razorpayEnabled && paymentConfig?.manualEnabled
+                      ? '(Razorpay / Manual QR)'
+                      : paymentConfig?.razorpayEnabled
+                        ? '(Razorpay Online)'
+                        : '(Manual QR / UPI)'}
+                  </Text>
+                  <Feather name="arrow-right" size={16} color="#FFFFFF" />
+                </TouchableOpacity>
+              )}
             </View>
+
+            {manualPayments.length > 0 && (
+              <>
+                <Text style={[styles.sectionTitle, { color: colors.text }]}>
+                  Manual QR / UPI Submissions ({manualPayments.length})
+                </Text>
+                {manualPayments.map((mp) => {
+                  const mpColors =
+                    mp.status === 'approved'
+                      ? { bg: '#DCFCE7', fg: '#166534', label: 'Approved' }
+                      : mp.status === 'rejected'
+                        ? { bg: '#FEE2E2', fg: '#991B1B', label: 'Rejected' }
+                        : { bg: '#FEF3C7', fg: '#92400E', label: 'Pending Verification' };
+                  return (
+                    <View
+                      key={mp.id}
+                      style={[styles.manualCard, { backgroundColor: colors.card, borderColor: colors.border }]}
+                    >
+                      <View style={styles.rowBetween}>
+                        <Text style={[styles.payTitle, { color: colors.text, flex: 1 }]}>{mp.feeTypeName}</Text>
+                        <View style={[styles.statusBadge, { backgroundColor: mpColors.bg }]}>
+                          <Text style={[styles.statusText, { color: mpColors.fg }]}>{mpColors.label}</Text>
+                        </View>
+                      </View>
+                      <View style={styles.rowBetween}>
+                        <Text style={[styles.paySub, { color: colors.mutedForeground }]}>
+                          UTR / Txn No: {mp.transactionId}
+                        </Text>
+                        <Text style={styles.payAmt}>{formatRupees(mp.amount)}</Text>
+                      </View>
+                      <Text style={[styles.payMeta, { color: colors.mutedForeground }]}>
+                        Submitted: {new Date(mp.submittedAt).toLocaleString()}
+                      </Text>
+                      {mp.receiptNumber ? (
+                        <Text style={styles.manualReceipt}>Official Receipt: {mp.receiptNumber}</Text>
+                      ) : null}
+                      {mp.adminRemarks ? (
+                        <Text style={[styles.manualRemarks, { color: mp.status === 'rejected' ? '#B91C1C' : '#047857' }]}>
+                          Admin Note: {mp.adminRemarks}
+                        </Text>
+                      ) : null}
+                    </View>
+                  );
+                })}
+              </>
+            )}
 
             <Text style={[styles.sectionTitle, { color: colors.text }]}>Payment History ({history.length})</Text>
 
             {history.length === 0 ? (
               <View style={[styles.emptyCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
                 <Feather name="credit-card" size={32} color="#E11D48" />
-                <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>No completed fee payments recorded yet.</Text>
+                <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
+                  No completed fee payments recorded yet.
+                </Text>
               </View>
             ) : (
               history.map((pay) => (
@@ -183,6 +309,15 @@ export default function StudentFeesScreen() {
         )}
       </ScrollView>
 
+      <StudentPayFeeModal
+        visible={payModalOpen}
+        onClose={() => setPayModalOpen(false)}
+        payableItems={payableItems}
+        paymentConfig={paymentConfig}
+        authenticatedFetch={authenticatedFetch}
+        onPaymentUpdated={() => load(true)}
+      />
+
       <PDFSavedModal
         visible={savedPdf.visible}
         filename={savedPdf.filename}
@@ -198,15 +333,29 @@ const styles = StyleSheet.create({
   root: { flex: 1 },
   body: { padding: 16, gap: 14, width: '100%', maxWidth: 780, alignSelf: 'center', paddingBottom: 24 },
   summaryCard: { borderRadius: 20, borderWidth: 1, padding: 16, gap: 14 },
-  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   sectionTitle: { fontSize: 16, fontWeight: '800' },
-  statusBadge: { paddingHorizontal: 12, paddingVertical: 5, borderRadius: 999 },
-  statusText: { fontSize: 12, fontWeight: '800' },
+  statusBadge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 },
+  statusText: { fontSize: 11.5, fontWeight: '800' },
   grid: { flexDirection: 'row', gap: 10 },
   box: { flex: 1, borderRadius: 14, padding: 12, alignItems: 'center' },
   boxLbl: { fontSize: 11.5, fontWeight: '700' },
   boxVal: { fontSize: 16, fontWeight: '900', marginTop: 4 },
   discountText: { fontSize: 12.5, fontWeight: '700', color: '#047857' },
+  payNowBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#E11D48',
+    borderRadius: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+  },
+  payNowBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800', flexShrink: 1 },
+  manualCard: { borderRadius: 16, borderWidth: 1, padding: 14, gap: 5 },
+  manualReceipt: { fontSize: 12, fontWeight: '800', color: '#15803D', marginTop: 2 },
+  manualRemarks: { fontSize: 12, fontWeight: '600', marginTop: 2 },
   emptyCard: { borderRadius: 18, borderWidth: 1, padding: 26, alignItems: 'center', gap: 10 },
   emptyText: { fontSize: 13.5, textAlign: 'center' },
   payCard: { flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 16, borderWidth: 1, padding: 14 },

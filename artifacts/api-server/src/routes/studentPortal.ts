@@ -61,6 +61,29 @@ import {
   type AdmitCardSetting,
   type RequiredFeeScope,
 } from "../lib/studentPortalStore.js";
+import {
+  buildAdminPaymentConfig,
+  buildPublicPaymentConfig,
+  createRazorpayOrderRemote,
+  deleteManualQrImage,
+  encryptPaymentSecret,
+  escapeHtml,
+  generateCheckoutToken,
+  getManualPaymentSubmissions,
+  getManualQrImageDataUrl,
+  getPaymentSettings,
+  getRazorpayOrders,
+  hashCheckoutToken,
+  resolveEffectiveRazorpayCredentials,
+  safeJsonForScript,
+  saveManualPaymentSubmissions,
+  saveManualQrImage,
+  savePaymentSettings,
+  saveRazorpayOrders,
+  verifyRazorpaySignature,
+  type ManualPaymentSubmission,
+  type RazorpayOrderRecord,
+} from "../lib/studentPaymentStore.js";
 
 const router = Router();
 
@@ -881,7 +904,83 @@ router.get("/student/admit-cards/:examId/download", async (req, res) => {
   });
 });
 
-// ─── Fee Details (Read-Only, Live Server Calculation) ─────────────────────────
+// ─── Student Fee Payment Helpers ──────────────────────────────────────────────
+function buildStudentPayableItems(student: any, feeRecordsAll: any[], feeTypesAll: any[]) {
+  const myRecords = feeRecordsAll.filter((r: any) => String(r.studentId) === String(student.id));
+  const items: Array<{
+    key: string;
+    feeCategory: "annual" | "additional";
+    feeTypeId: string | null;
+    name: string;
+    totalAmount: number;
+    paidAmount: number;
+    pendingAmount: number;
+  }> = [];
+
+  const annualFee = Math.max(0, Number(student.annualFee ?? 0) || 0);
+  const discount = Math.max(0, Number(student.discountAmount ?? student.approvedDiscount ?? 0) || 0);
+  const netAnnual = Math.max(0, annualFee - discount);
+  const annualPaid = myRecords
+    .filter(
+      (r: any) =>
+        r.feeCategory === "annual" ||
+        (!r.feeCategory && String(r.feeTypeName ?? r.description ?? "").toLowerCase().includes("annual")),
+    )
+    .reduce((sum: number, r: any) => sum + (Number(r.amount) || 0), 0);
+
+  const annualFeeType = feeTypesAll.find(
+    (ft: any) =>
+      ft?.category === "annual" || String(ft?.name ?? "").toLowerCase().includes("annual fee"),
+  );
+
+  items.push({
+    key: "annual",
+    feeCategory: "annual",
+    feeTypeId: annualFeeType ? String(annualFeeType.id) : null,
+    name: annualFeeType?.name ? String(annualFeeType.name) : "Annual Fee",
+    totalAmount: netAnnual,
+    paidAmount: annualPaid,
+    pendingAmount: Math.max(0, netAnnual - annualPaid),
+  });
+
+  for (const ft of feeTypesAll) {
+    if (!ft || !ft.id) continue;
+    const isAnnual =
+      ft.category === "annual" || String(ft.name ?? "").toLowerCase().includes("annual fee");
+    if (isAnnual) continue;
+    const ftId = String(ft.id);
+    const ftName = String(ft.name ?? "School Fee");
+    const ftTotal = Math.max(0, Number(ft.amount ?? 0) || 0);
+    const ftPaid = myRecords
+      .filter(
+        (r: any) =>
+          String(r.feeTypeId ?? "") === ftId ||
+          (!r.feeTypeId && String(r.feeTypeName ?? "").toLowerCase() === ftName.toLowerCase()),
+      )
+      .reduce((sum: number, r: any) => sum + (Number(r.amount) || 0), 0);
+
+    items.push({
+      key: `ft_${ftId}`,
+      feeCategory: "additional",
+      feeTypeId: ftId,
+      name: ftName,
+      totalAmount: ftTotal,
+      paidAmount: ftPaid,
+      pendingAmount: Math.max(0, ftTotal - ftPaid),
+    });
+  }
+
+  return items;
+}
+
+function generateReceiptNumber(prefix: string): string {
+  const d = new Date();
+  const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+  const rand = Math.floor(1000 + Math.random() * 9000);
+  return `${prefix}-${ymd}-${rand}`;
+}
+
+// ─── Fee Details & Online / Manual QR Fee Payment ─────────────────────────────
 router.get("/student/fees", async (req, res) => {
   const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
   if (!ctx) return;
@@ -892,17 +991,27 @@ router.get("/student/fees", async (req, res) => {
     return;
   }
 
-  const [feeRecordsAll, feeTypesAll, branding] = await Promise.all([
-    getAdapter().feeRecords.list(),
-    getAdapter().feeTypes.list(),
-    getDocumentBranding(),
-  ]);
+  const [feeRecordsAll, feeTypesAll, branding, paymentSettings, qrImageDataUrl, allManualPayments] =
+    await Promise.all([
+      getAdapter().feeRecords.list(),
+      getAdapter().feeTypes.list(),
+      getDocumentBranding(),
+      getPaymentSettings(),
+      getManualQrImageDataUrl(),
+      getManualPaymentSubmissions(),
+    ]);
 
   const summary = calculateStudentFeeClearance(ctx.student, feeRecordsAll, feeTypesAll, {
     requiredFeeScope: "annual",
     requiredFeeTypeIds: [],
     previousDuesRequired: 0,
   });
+
+  const payableItems = buildStudentPayableItems(ctx.student, feeRecordsAll, feeTypesAll);
+  const paymentConfig = buildPublicPaymentConfig(paymentSettings, qrImageDataUrl);
+  const manualPayments = allManualPayments
+    .filter((m) => String(m.studentId) === String(ctx.student.id))
+    .slice(0, 40);
 
   res.json({
     student: {
@@ -911,10 +1020,470 @@ router.get("/student/fees", async (req, res) => {
       class: String(ctx.student.class ?? ""),
       rollNumber: String(ctx.student.rollNumber ?? ""),
       fatherName: String(ctx.student.fatherName ?? ""),
+      mobileNumber: String(ctx.student.mobileNumber ?? ""),
     },
     summary,
+    payableItems,
+    paymentConfig,
+    manualPayments,
     branding,
   });
+});
+
+// ─── Student Payment: Create Razorpay Order ───────────────────────────────────
+router.post("/student/payments/razorpay/create-order", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const permissions = await getStudentPermissions();
+  if (!permissions.allowViewFees) {
+    res.status(403).json({ error: "ACCESS_DISABLED", message: ACCESS_DISABLED_MESSAGE });
+    return;
+  }
+
+  const [settings, feeRecordsAll, feeTypesAll] = await Promise.all([
+    getPaymentSettings(),
+    getAdapter().feeRecords.list(),
+    getAdapter().feeTypes.list(),
+  ]);
+
+  const creds = resolveEffectiveRazorpayCredentials(settings);
+  if (!settings.razorpayEnabled || !creds.keyId || !creds.keySecret) {
+    res.status(400).json({ error: "Online Razorpay payment is currently disabled by school administration." });
+    return;
+  }
+
+  const amount = Math.round(Number(req.body?.amount ?? 0));
+  if (!Number.isFinite(amount) || amount < 1 || amount > 500_000) {
+    res.status(400).json({ error: "Please enter a valid payment amount between ₹1 and ₹5,00,000." });
+    return;
+  }
+
+  const payableItems = buildStudentPayableItems(ctx.student, feeRecordsAll, feeTypesAll);
+  const requestedCategory = req.body?.feeCategory === "additional" ? "additional" : "annual";
+  const requestedFeeTypeId = req.body?.feeTypeId ? String(req.body.feeTypeId).trim() : null;
+
+  const matchedItem =
+    requestedCategory === "annual"
+      ? payableItems.find((i) => i.feeCategory === "annual")
+      : payableItems.find((i) => i.feeCategory === "additional" && i.feeTypeId === requestedFeeTypeId);
+
+  if (!matchedItem) {
+    res.status(400).json({ error: "Selected fee type is invalid or no longer available." });
+    return;
+  }
+
+  if (matchedItem.feeCategory === "annual" && matchedItem.totalAmount > 0 && amount > matchedItem.pendingAmount) {
+    res.status(400).json({
+      error: `Amount exceeds remaining annual fee balance (₹${matchedItem.pendingAmount.toLocaleString("en-IN")}).`,
+    });
+    return;
+  }
+
+  try {
+    const internalId = createEntityId("rzp");
+    const amountPaise = amount * 100;
+    const remoteOrder = await createRazorpayOrderRemote({
+      keyId: creds.keyId,
+      keySecret: creds.keySecret,
+      amountPaise,
+      receipt: `STU_${ctx.student.id}_${Date.now()}`.slice(0, 40),
+      notes: {
+        studentId: String(ctx.student.id),
+        studentName: String(ctx.student.name ?? "").slice(0, 80),
+        className: String(ctx.student.class ?? "").slice(0, 40),
+        feeTypeName: matchedItem.name.slice(0, 80),
+      },
+    });
+
+    const checkoutToken = generateCheckoutToken();
+    const orderRecord: RazorpayOrderRecord = {
+      id: internalId,
+      razorpayOrderId: remoteOrder.id,
+      studentId: String(ctx.student.id),
+      studentName: String(ctx.student.name ?? ""),
+      className: String(ctx.student.class ?? ""),
+      rollNumber: String(ctx.student.rollNumber ?? ""),
+      feeCategory: matchedItem.feeCategory,
+      feeTypeId: matchedItem.feeTypeId,
+      feeTypeName: matchedItem.name,
+      amount,
+      amountPaise,
+      currency: "INR",
+      status: "created",
+      checkoutTokenHash: hashCheckoutToken(checkoutToken),
+      checkoutExpiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+      createdAt: new Date().toISOString(),
+    };
+
+    const existingOrders = await getRazorpayOrders();
+    existingOrders.unshift(orderRecord);
+    await saveRazorpayOrders(existingOrders);
+
+    res.status(201).json({
+      orderId: orderRecord.razorpayOrderId,
+      amount,
+      amountPaise,
+      currency: "INR",
+      feeTypeName: matchedItem.name,
+      checkoutPath: `/api/student/payments/razorpay/checkout/${encodeURIComponent(orderRecord.razorpayOrderId)}?ct=${encodeURIComponent(checkoutToken)}`,
+    });
+  } catch (err: any) {
+    res.status(502).json({
+      error: err?.message || "Could not create Razorpay payment order. Please check gateway credentials.",
+    });
+  }
+});
+
+// ─── Student Payment: Signed Razorpay Hosted Checkout Page ────────────────────
+router.get("/student/payments/razorpay/checkout/:orderId", async (req, res) => {
+  const orderId = String(req.params.orderId ?? "").trim();
+  const token = String(req.query?.ct ?? "").trim();
+  if (!orderId || !token) {
+    res.status(400).type("html").send("<h1>Invalid payment session</h1>");
+    return;
+  }
+
+  const [orders, settings] = await Promise.all([getRazorpayOrders(), getPaymentSettings()]);
+  const order = orders.find((o) => o.razorpayOrderId === orderId);
+  if (!order) {
+    res.status(404).type("html").send("<h1>Payment order not found</h1>");
+    return;
+  }
+
+  if (order.status === "paid") {
+    res
+      .status(200)
+      .type("html")
+      .send(
+        `<!doctype html><html><body style="font-family:system-ui,sans-serif;padding:32px;text-align:center;background:#f0fdf4;color:#14532d"><h2>Payment Already Completed</h2><p>Receipt: ${escapeHtml(order.receiptNumber || order.razorpayPaymentId || "")}</p><p>You may close this window and return to the app.</p></body></html>`,
+      );
+    return;
+  }
+
+  const expired = new Date(order.checkoutExpiresAt).getTime() < Date.now();
+  if (expired || order.checkoutTokenHash !== hashCheckoutToken(token)) {
+    res.status(403).type("html").send("<h1>Payment link expired or invalid. Please retry from the app.</h1>");
+    return;
+  }
+
+  const creds = resolveEffectiveRazorpayCredentials(settings);
+  if (!creds.keyId || !creds.keySecret) {
+    res.status(503).type("html").send("<h1>Razorpay gateway is not configured.</h1>");
+    return;
+  }
+
+  const configPayload = safeJsonForScript({
+    key: creds.keyId,
+    amount: order.amountPaise,
+    currency: order.currency,
+    name: "DR. APJ ABDUL KALAM JATIYA VIDYALAYA",
+    description: `${order.feeTypeName} — ${order.studentName} (${order.className})`,
+    order_id: order.razorpayOrderId,
+    prefill: { name: order.studentName },
+    notes: {
+      studentId: order.studentId,
+      className: order.className,
+      feeTypeName: order.feeTypeName,
+    },
+    theme: { color: "#1E3A8A" },
+    checkoutToken: token,
+  });
+
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.type("html").send(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Fee Payment — DR. APJ ABDUL KALAM JATIYA VIDYALAYA</title>
+  <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+  <style>
+    body{font-family:system-ui,-apple-system,sans-serif;margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f8fafc;color:#0f172a;padding:20px}
+    .card{background:#fff;border:1px solid #e2e8f0;border-radius:18px;max-width:420px;width:100%;padding:24px;box-shadow:0 12px 30px rgba(15,23,42,.08);text-align:center}
+    h1{font-size:18px;margin:0 0 6px}
+    .sub{font-size:13px;color:#475569;margin:0 0 18px}
+    .amt{font-size:30px;font-weight:800;color:#1e3a8a;margin:12px 0}
+    .btn{background:#1e3a8a;color:#fff;border:none;border-radius:12px;padding:13px 20px;font-size:15px;font-weight:700;width:100%;cursor:pointer}
+    .msg{margin-top:14px;font-size:13px;line-height:1.5;padding:10px 12px;border-radius:10px;display:none}
+    .ok{display:block;background:#dcfce7;color:#166534}
+    .err{display:block;background:#fee2e2;color:#991b1b}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>DR. APJ ABDUL KALAM JATIYA VIDYALAYA</h1>
+    <p class="sub">${escapeHtml(order.feeTypeName)} • ${escapeHtml(order.studentName)} (Class ${escapeHtml(order.className)})</p>
+    <div class="amt">&#8377;${escapeHtml(order.amount.toLocaleString("en-IN"))}</div>
+    <button id="payBtn" class="btn">Pay Securely with Razorpay</button>
+    <div id="status" class="msg"></div>
+  </div>
+  <script>
+    const cfg = ${configPayload};
+    const statusEl = document.getElementById('status');
+    const payBtn = document.getElementById('payBtn');
+    function showStatus(text, ok) {
+      statusEl.textContent = text;
+      statusEl.className = 'msg ' + (ok ? 'ok' : 'err');
+    }
+    async function verifyOnServer(resp) {
+      payBtn.disabled = true;
+      showStatus('Verifying payment with school server...', true);
+      try {
+        const r = await fetch('/api/student/payments/razorpay/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            razorpayOrderId: resp.razorpay_order_id,
+            razorpayPaymentId: resp.razorpay_payment_id,
+            razorpaySignature: resp.razorpay_signature,
+            checkoutToken: cfg.checkoutToken
+          })
+        });
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || 'Verification failed');
+        showStatus('Payment Successful! Receipt No: ' + (data.receiptNumber || '') + '. You can now return to the app.', true);
+      } catch (e) {
+        payBtn.disabled = false;
+        showStatus(e.message || 'Verification failed. Contact school admin with your payment ID.', false);
+      }
+    }
+    function launch() {
+      if (typeof Razorpay === 'undefined') {
+        showStatus('Razorpay Checkout failed to load. Check internet connection and retry.', false);
+        return;
+      }
+      const rzp = new Razorpay({
+        key: cfg.key,
+        amount: cfg.amount,
+        currency: cfg.currency,
+        name: cfg.name,
+        description: cfg.description,
+        order_id: cfg.order_id,
+        prefill: cfg.prefill,
+        notes: cfg.notes,
+        theme: cfg.theme,
+        handler: verifyOnServer
+      });
+      rzp.on('payment.failed', function(res) {
+        showStatus((res && res.error && res.error.description) || 'Payment was not completed.', false);
+      });
+      rzp.open();
+    }
+    payBtn.addEventListener('click', launch);
+    window.addEventListener('load', function() { setTimeout(launch, 250); });
+  </script>
+</body>
+</html>`);
+});
+
+// ─── Student Payment: Verify Razorpay Signature & Credit Official Fee Record ──
+router.post("/student/payments/razorpay/verify", async (req, res) => {
+  const razorpayOrderId = String(req.body?.razorpayOrderId ?? req.body?.razorpay_order_id ?? "").trim();
+  const razorpayPaymentId = String(req.body?.razorpayPaymentId ?? req.body?.razorpay_payment_id ?? "").trim();
+  const razorpaySignature = String(req.body?.razorpaySignature ?? req.body?.razorpay_signature ?? "").trim();
+  const checkoutToken = String(req.body?.checkoutToken ?? "").trim();
+
+  if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
+    res.status(400).json({ error: "Missing Razorpay verification details." });
+    return;
+  }
+
+  // Allow verification via valid student session OR valid single-use checkoutToken bound to the order
+  let sessionStudentId: string | null = null;
+  if (req.get("authorization")) {
+    const session = await findAuthSession(bearerToken(req.get("authorization")));
+    if (session && session.role === "student") {
+      sessionStudentId = String(session.userId);
+    }
+  }
+
+  const [orders, settings] = await Promise.all([getRazorpayOrders(), getPaymentSettings()]);
+  const orderIdx = orders.findIndex((o) => o.razorpayOrderId === razorpayOrderId);
+  if (orderIdx < 0) {
+    res.status(404).json({ error: "Payment order not found." });
+    return;
+  }
+  const order = orders[orderIdx];
+
+  const authorizedBySession = Boolean(sessionStudentId && sessionStudentId === String(order.studentId));
+  const authorizedByToken = Boolean(
+    checkoutToken && order.checkoutTokenHash === hashCheckoutToken(checkoutToken),
+  );
+  if (!authorizedBySession && !authorizedByToken) {
+    res.status(403).json({ error: "Unauthorized payment verification request." });
+    return;
+  }
+
+  // Idempotency: if already credited, return the existing receipt without double-crediting
+  if (order.status === "paid" && order.feeRecordId) {
+    res.json({
+      verified: true,
+      alreadyRecorded: true,
+      receiptNumber: order.receiptNumber,
+      feeRecordId: order.feeRecordId,
+      amount: order.amount,
+    });
+    return;
+  }
+
+  const creds = resolveEffectiveRazorpayCredentials(settings);
+  const validSig = verifyRazorpaySignature({
+    orderId: razorpayOrderId,
+    paymentId: razorpayPaymentId,
+    signature: razorpaySignature,
+    keySecret: creds.keySecret,
+  });
+  if (!validSig) {
+    res.status(400).json({ error: "Razorpay signature verification failed." });
+    return;
+  }
+
+  const receiptNumber = generateReceiptNumber("RZP");
+  const todayISO = new Date().toISOString().split("T")[0];
+
+  const createdFeeRecord = await getAdapter().feeRecords.create({
+    studentId: order.studentId,
+    studentName: order.studentName,
+    class: order.className,
+    amount: order.amount,
+    date: todayISO,
+    description: `${order.feeTypeName} (Razorpay: ${razorpayPaymentId})`,
+    feeTypeId: order.feeTypeId,
+    feeTypeName: order.feeTypeName,
+    collectedBy: "Razorpay Online",
+    receiptNumber,
+    paymentMethod: "Razorpay",
+    feeCategory: order.feeCategory,
+  });
+
+  orders[orderIdx] = {
+    ...order,
+    status: "paid",
+    razorpayPaymentId,
+    receiptNumber,
+    feeRecordId: String(createdFeeRecord?.id ?? ""),
+    paidAt: new Date().toISOString(),
+  };
+  await saveRazorpayOrders(orders);
+
+  await appendPortalAuditLog({
+    action: "RAZORPAY_FEE_PAYMENT_VERIFIED",
+    actorId: order.studentId,
+    actorName: order.studentName,
+    actorRole: "student",
+    target: `${order.studentName} (${order.className}) — ${order.feeTypeName}`,
+    details: `₹${order.amount} paid via Razorpay (${razorpayPaymentId}), Receipt ${receiptNumber}`,
+  });
+
+  res.json({
+    verified: true,
+    receiptNumber,
+    feeRecordId: String(createdFeeRecord?.id ?? ""),
+    amount: order.amount,
+  });
+});
+
+// ─── Student Payment: Submit Manual QR / UPI Payment with Transaction No ──────
+router.post("/student/payments/manual/submit", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const permissions = await getStudentPermissions();
+  if (!permissions.allowViewFees) {
+    res.status(403).json({ error: "ACCESS_DISABLED", message: ACCESS_DISABLED_MESSAGE });
+    return;
+  }
+
+  const [settings, qrImageDataUrl, feeRecordsAll, feeTypesAll, existingList] = await Promise.all([
+    getPaymentSettings(),
+    getManualQrImageDataUrl(),
+    getAdapter().feeRecords.list(),
+    getAdapter().feeTypes.list(),
+    getManualPaymentSubmissions(),
+  ]);
+
+  if (!settings.manualEnabled || (!qrImageDataUrl && !settings.manualUpiId.trim())) {
+    res.status(400).json({ error: "Manual QR / UPI payment is currently disabled by school administration." });
+    return;
+  }
+
+  const amount = Math.round(Number(req.body?.amount ?? 0));
+  const transactionId = String(req.body?.transactionId ?? "").trim().replace(/\s+/g, "");
+  const payerNote = String(req.body?.payerNote ?? "").trim().slice(0, 200);
+
+  if (!Number.isFinite(amount) || amount < 1 || amount > 500_000) {
+    res.status(400).json({ error: "Please enter a valid payment amount between ₹1 and ₹5,00,000." });
+    return;
+  }
+  if (transactionId.length < 4 || transactionId.length > 80 || !/^[A-Za-z0-9._:/-]+$/.test(transactionId)) {
+    res.status(400).json({
+      error: "Please enter a valid Transaction / UTR Number (4–80 letters/digits).",
+    });
+    return;
+  }
+
+  // Block duplicate UTR/Transaction ID if already pending or approved
+  const dup = existingList.find(
+    (m) => m.status !== "rejected" && m.transactionId.toLowerCase() === transactionId.toLowerCase(),
+  );
+  if (dup) {
+    res.status(409).json({
+      error: "This Transaction / UTR Number has already been submitted. Please verify your reference number.",
+    });
+    return;
+  }
+
+  const payableItems = buildStudentPayableItems(ctx.student, feeRecordsAll, feeTypesAll);
+  const requestedCategory = req.body?.feeCategory === "additional" ? "additional" : "annual";
+  const requestedFeeTypeId = req.body?.feeTypeId ? String(req.body.feeTypeId).trim() : null;
+  const matchedItem =
+    requestedCategory === "annual"
+      ? payableItems.find((i) => i.feeCategory === "annual")
+      : payableItems.find((i) => i.feeCategory === "additional" && i.feeTypeId === requestedFeeTypeId);
+
+  if (!matchedItem) {
+    res.status(400).json({ error: "Selected fee type is invalid or no longer available." });
+    return;
+  }
+
+  if (matchedItem.feeCategory === "annual" && matchedItem.totalAmount > 0 && amount > matchedItem.pendingAmount) {
+    res.status(400).json({
+      error: `Amount exceeds remaining annual fee balance (₹${matchedItem.pendingAmount.toLocaleString("en-IN")}).`,
+    });
+    return;
+  }
+
+  const submission: ManualPaymentSubmission = {
+    id: createEntityId("mpay"),
+    studentId: String(ctx.student.id),
+    studentName: String(ctx.student.name ?? ""),
+    className: String(ctx.student.class ?? ""),
+    rollNumber: String(ctx.student.rollNumber ?? ""),
+    feeCategory: matchedItem.feeCategory,
+    feeTypeId: matchedItem.feeTypeId,
+    feeTypeName: matchedItem.name,
+    amount,
+    transactionId,
+    payerNote: payerNote || undefined,
+    status: "pending",
+    submittedAt: new Date().toISOString(),
+  };
+
+  existingList.unshift(submission);
+  await saveManualPaymentSubmissions(existingList);
+
+  await appendPortalAuditLog({
+    action: "MANUAL_FEE_PAYMENT_SUBMITTED",
+    actorId: String(ctx.student.id),
+    actorName: String(ctx.student.name ?? "Student"),
+    actorRole: "student",
+    target: `${ctx.student.name} (${ctx.student.class}) — ${matchedItem.name}`,
+    details: `₹${amount} submitted with UTR/Txn ${transactionId} (pending admin verification)`,
+  });
+
+  res.status(201).json({ submission });
 });
 
 // ─── Exam Schedule, Study Materials, Homework, Routine, Holidays, Notices, Leaderboard ──
@@ -1245,6 +1814,9 @@ router.get("/admin/student-portal/overview", async (req, res) => {
     feeTypes,
     classes,
     teachers,
+    paymentSettings,
+    qrImageDataUrl,
+    manualPayments,
   ] = await Promise.all([
     getStudentPermissions(),
     getStudentCredentials(),
@@ -1261,6 +1833,9 @@ router.get("/admin/student-portal/overview", async (req, res) => {
     getAdapter().feeTypes.list(),
     getAdapter().classes.list(),
     getAdapter().teachers.list(),
+    getPaymentSettings(),
+    getManualQrImageDataUrl(),
+    getManualPaymentSubmissions(),
   ]);
 
   res.json({
@@ -1285,7 +1860,227 @@ router.get("/admin/student-portal/overview", async (req, res) => {
       username: String(t.username ?? ""),
       uploadStudyMaterial: t.permissions?.uploadStudyMaterial === true,
     })),
+    paymentConfig: buildAdminPaymentConfig(paymentSettings, qrImageDataUrl),
+    manualPayments,
   });
+});
+
+// ─── Admin Payment Gateway (Razorpay) & Manual QR Management ──────────────────
+router.get("/admin/student-portal/payment-settings", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin"], res);
+  if (!session) return;
+
+  const [settings, qrImageDataUrl] = await Promise.all([
+    getPaymentSettings(),
+    getManualQrImageDataUrl(),
+  ]);
+  res.json({ paymentConfig: buildAdminPaymentConfig(settings, qrImageDataUrl) });
+});
+
+router.put("/admin/student-portal/payment-settings", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin"], res);
+  if (!session) return;
+
+  const actorName = await resolveAdminActorName(session.userId);
+  const current = await getPaymentSettings();
+  const body = req.body ?? {};
+
+  let qrMimeType = current.manualQrMimeType ?? null;
+  let qrUpdatedAt = current.manualQrUpdatedAt ?? null;
+  let hasManualQrImage = current.hasManualQrImage;
+
+  if (body.removeManualQrImage === true) {
+    await deleteManualQrImage();
+    qrMimeType = null;
+    qrUpdatedAt = null;
+    hasManualQrImage = false;
+  } else if (typeof body.manualQrImageBase64 === "string" && body.manualQrImageBase64.trim()) {
+    try {
+      const savedQr = await saveManualQrImage(body.manualQrImageBase64);
+      qrMimeType = savedQr.mimeType;
+      qrUpdatedAt = savedQr.updatedAt;
+      hasManualQrImage = true;
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || "Invalid QR code image." });
+      return;
+    }
+  }
+
+  let nextSecretEnc = current.razorpayKeySecretEnc;
+  if (body.clearRazorpayKeySecret === true) {
+    nextSecretEnc = "";
+  } else if (typeof body.razorpayKeySecret === "string" && body.razorpayKeySecret.trim()) {
+    nextSecretEnc = encryptPaymentSecret(body.razorpayKeySecret.trim());
+  }
+
+  const nextKeyId =
+    typeof body.razorpayKeyId === "string" ? body.razorpayKeyId.trim().slice(0, 100) : current.razorpayKeyId;
+  const nextMode: "test" | "live" =
+    body.razorpayMode === "live" ? "live" : body.razorpayMode === "test" ? "test" : current.razorpayMode;
+
+  const nextSettings = {
+    ...current,
+    razorpayEnabled:
+      typeof body.razorpayEnabled === "boolean" ? body.razorpayEnabled : current.razorpayEnabled,
+    razorpayMode: nextMode,
+    razorpayKeyId: nextKeyId,
+    razorpayKeySecretEnc: nextSecretEnc,
+    manualEnabled:
+      typeof body.manualEnabled === "boolean" ? body.manualEnabled : current.manualEnabled,
+    manualUpiId:
+      typeof body.manualUpiId === "string" ? body.manualUpiId.trim().slice(0, 120) : current.manualUpiId,
+    manualPayeeName:
+      typeof body.manualPayeeName === "string"
+        ? body.manualPayeeName.trim().slice(0, 120) || current.manualPayeeName
+        : current.manualPayeeName,
+    manualInstructions:
+      typeof body.manualInstructions === "string"
+        ? body.manualInstructions.trim().slice(0, 600)
+        : current.manualInstructions,
+    manualQrMimeType: qrMimeType,
+    manualQrUpdatedAt: qrUpdatedAt,
+    hasManualQrImage,
+    updatedAt: new Date().toISOString(),
+    updatedBy: actorName,
+  };
+
+  await savePaymentSettings(nextSettings);
+  const qrImageDataUrl = await getManualQrImageDataUrl();
+
+  await appendPortalAuditLog({
+    action: "UPDATE_PAYMENT_GATEWAY_SETTINGS",
+    actorId: session.userId,
+    actorName,
+    actorRole: "admin",
+    target: "Student Fee Payment Settings",
+    details: `razorpay=${nextSettings.razorpayEnabled ? nextSettings.razorpayMode : "off"}, manualQR=${nextSettings.manualEnabled ? "on" : "off"}, qrUploaded=${Boolean(qrImageDataUrl)}`,
+  });
+
+  res.json({ paymentConfig: buildAdminPaymentConfig(nextSettings, qrImageDataUrl) });
+});
+
+router.get("/admin/student-portal/manual-payments", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin"], res);
+  if (!session) return;
+
+  const statusFilter = String(req.query?.status ?? "all").toLowerCase();
+  const list = await getManualPaymentSubmissions();
+  const filtered =
+    statusFilter === "pending" || statusFilter === "approved" || statusFilter === "rejected"
+      ? list.filter((m) => m.status === statusFilter)
+      : list;
+  res.json({ manualPayments: filtered });
+});
+
+router.post("/admin/student-portal/manual-payments/:id/review", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin"], res);
+  if (!session) return;
+
+  const id = String(req.params.id ?? "").trim();
+  const decision = String(req.body?.decision ?? "").toLowerCase();
+  const remarks = String(req.body?.remarks ?? "").trim().slice(0, 300);
+
+  if (decision !== "approved" && decision !== "rejected") {
+    res.status(400).json({ error: "Decision must be either 'approved' or 'rejected'." });
+    return;
+  }
+
+  const list = await getManualPaymentSubmissions();
+  const idx = list.findIndex((m) => m.id === id);
+  if (idx < 0) {
+    res.status(404).json({ error: "Manual payment submission not found." });
+    return;
+  }
+
+  const target = list[idx];
+  if (target.status !== "pending") {
+    res.status(409).json({
+      error: `This payment submission has already been ${target.status}.`,
+      submission: target,
+    });
+    return;
+  }
+
+  const actorName = await resolveAdminActorName(session.userId);
+  const nowISO = new Date().toISOString();
+
+  if (decision === "approved") {
+    const receiptNumber = generateReceiptNumber("MQR");
+    const createdFeeRecord = await getAdapter().feeRecords.create({
+      studentId: target.studentId,
+      studentName: target.studentName,
+      class: target.className,
+      amount: target.amount,
+      date: nowISO.split("T")[0],
+      description: `${target.feeTypeName} (Manual UPI/QR UTR: ${target.transactionId})`,
+      feeTypeId: target.feeTypeId,
+      feeTypeName: target.feeTypeName,
+      collectedBy: `${actorName} (Verified QR)`,
+      receiptNumber,
+      paymentMethod: "UPI / QR",
+      feeCategory: target.feeCategory,
+    });
+
+    list[idx] = {
+      ...target,
+      status: "approved",
+      reviewedAt: nowISO,
+      reviewedBy: actorName,
+      adminRemarks: remarks || "Payment verified and approved.",
+      feeRecordId: String(createdFeeRecord?.id ?? ""),
+      receiptNumber,
+    };
+    await saveManualPaymentSubmissions(list);
+
+    await appendPortalAuditLog({
+      action: "MANUAL_FEE_PAYMENT_APPROVED",
+      actorId: session.userId,
+      actorName,
+      actorRole: "admin",
+      target: `${target.studentName} (${target.className}) — ${target.feeTypeName}`,
+      details: `Approved ₹${target.amount}, UTR ${target.transactionId}, Receipt ${receiptNumber}`,
+    });
+
+    await addSystemNotice({
+      title: `Fee Payment Approved (${receiptNumber})`,
+      body: `${target.studentName}: Your manual QR/UPI payment of ₹${target.amount.toLocaleString("en-IN")} for ${target.feeTypeName} (UTR: ${target.transactionId}) has been verified and credited.`,
+      category: "fee",
+      targetClass: target.className || "ALL",
+      createdBy: actorName,
+    });
+
+    res.json({ submission: list[idx], feeRecord: createdFeeRecord });
+    return;
+  }
+
+  // Rejected — do NOT credit feeRecords
+  list[idx] = {
+    ...target,
+    status: "rejected",
+    reviewedAt: nowISO,
+    reviewedBy: actorName,
+    adminRemarks: remarks || "Transaction could not be verified. Please contact the school fee counter.",
+  };
+  await saveManualPaymentSubmissions(list);
+
+  await appendPortalAuditLog({
+    action: "MANUAL_FEE_PAYMENT_REJECTED",
+    actorId: session.userId,
+    actorName,
+    actorRole: "admin",
+    target: `${target.studentName} (${target.className}) — ${target.feeTypeName}`,
+    details: `Rejected ₹${target.amount}, UTR ${target.transactionId}${remarks ? ` — ${remarks}` : ""}`,
+  });
+
+  await addSystemNotice({
+    title: "Manual Fee Payment Rejected",
+    body: `${target.studentName}: Your manual payment of ₹${target.amount.toLocaleString("en-IN")} (UTR: ${target.transactionId}) was rejected. Reason: ${list[idx].adminRemarks}`,
+    category: "fee",
+    targetClass: target.className || "ALL",
+    createdBy: actorName,
+  });
+
+  res.json({ submission: list[idx] });
 });
 
 router.put("/admin/student-portal/permissions", async (req, res) => {

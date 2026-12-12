@@ -27,8 +27,12 @@ import {
   pickStudyMaterialPdf,
   type PickedPdfFile,
 } from '@/utils/studyMaterialPdf';
+import AdminPaymentManagerTab, {
+  type AdminManualPaymentItem,
+  type AdminPaymentConfig,
+} from '@/components/AdminPaymentManagerTab';
 
-type TabKey = 'permissions' | 'accounts' | 'results' | 'admit' | 'content';
+type TabKey = 'permissions' | 'accounts' | 'results' | 'admit' | 'payments' | 'content';
 type ContentSubTab = 'materials' | 'homework' | 'notices' | 'routine' | 'holidays' | 'audit';
 type RequiredFeeScope = 'annual' | 'all_applicable' | 'selected_fee_types' | 'annual_and_selected';
 
@@ -102,6 +106,8 @@ interface OverviewData {
   feeTypes: any[];
   classes: any[];
   teachers: Array<{ id: string; name: string; subject: string; username: string; uploadStudyMaterial: boolean }>;
+  paymentConfig: AdminPaymentConfig | null;
+  manualPayments: AdminManualPaymentItem[];
 }
 
 const DEFAULT_PERMS: PermissionsState = {
@@ -205,7 +211,11 @@ export default function AdminStudentPortalScreen() {
   const { students, exams: appExams, classes: appClasses, feeTypes: appFeeTypes } = useApp();
 
   const initialTab: TabKey =
-    params.tab === 'admit' || params.tab === 'accounts' || params.tab === 'results' || params.tab === 'content'
+    params.tab === 'admit' ||
+    params.tab === 'accounts' ||
+    params.tab === 'results' ||
+    params.tab === 'payments' ||
+    params.tab === 'content'
       ? (params.tab as TabKey)
       : 'permissions';
   const [tab, setTab] = useState<TabKey>(initialTab);
@@ -229,6 +239,8 @@ export default function AdminStudentPortalScreen() {
     feeTypes: [],
     classes: [],
     teachers: [],
+    paymentConfig: null,
+    manualPayments: [],
   });
 
   // Accounts tab state
@@ -337,6 +349,8 @@ export default function AdminStudentPortalScreen() {
         feeTypes: Array.isArray(data.feeTypes) ? data.feeTypes : [],
         classes: Array.isArray(data.classes) ? data.classes : [],
         teachers: Array.isArray(data.teachers) ? data.teachers : [],
+        paymentConfig: data.paymentConfig || null,
+        manualPayments: Array.isArray(data.manualPayments) ? data.manualPayments : [],
       });
     } catch (err: any) {
       Alert.alert('Load Error', err?.message || 'Unable to load Student Portal controls.');
@@ -351,7 +365,14 @@ export default function AdminStudentPortalScreen() {
   }, [loadOverview]);
 
   useEffect(() => {
-    if (params.tab === 'admit' || params.tab === 'accounts' || params.tab === 'results' || params.tab === 'content' || params.tab === 'permissions') {
+    if (
+      params.tab === 'admit' ||
+      params.tab === 'accounts' ||
+      params.tab === 'results' ||
+      params.tab === 'payments' ||
+      params.tab === 'content' ||
+      params.tab === 'permissions'
+    ) {
       setTab(params.tab as TabKey);
     }
     if (typeof params.examId === 'string' && params.examId.trim()) {
@@ -792,6 +813,15 @@ export default function AdminStudentPortalScreen() {
             { key: 'accounts', label: `Accounts (${overview.credentials.length})`, icon: 'users' },
             { key: 'results', label: 'Results', icon: 'award' },
             { key: 'admit', label: 'Admit Cards', icon: 'file-text' },
+            {
+              key: 'payments',
+              label: `Payments${
+                overview.manualPayments.filter((m) => m.status === 'pending').length > 0
+                  ? ` (${overview.manualPayments.filter((m) => m.status === 'pending').length})`
+                  : ''
+              }`,
+              icon: 'credit-card',
+            },
             { key: 'content', label: 'Content & Log', icon: 'layers' },
           ] as Array<{ key: TabKey; label: string; icon: keyof typeof Feather.glyphMap }>).map((t) => {
             const active = tab === t.key;
@@ -1574,6 +1604,16 @@ export default function AdminStudentPortalScreen() {
                 </>
               )}
             </View>
+          )}
+
+          {/* ─── TAB 5: PAYMENT GATEWAY (RAZORPAY) & MANUAL QR VERIFICATION ─── */}
+          {tab === 'payments' && (
+            <AdminPaymentManagerTab
+              paymentConfig={overview.paymentConfig}
+              manualPayments={overview.manualPayments}
+              authenticatedFetch={authenticatedFetch}
+              onUpdated={() => loadOverview(true)}
+            />
           )}
         </ScrollView>
       )}

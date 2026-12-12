@@ -8,6 +8,7 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather, FontAwesome5 } from '@expo/vector-icons';
+import { router } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { useColors } from '@/hooks/useColors';
 import { useApp, Student, Teacher, FeeType, FeeRecord, Expense, SalaryRecord, getStudentFeeInfo, compareSalaryRecordsNewestFirst } from '@/context/AppContext';
@@ -712,9 +713,21 @@ export default function FinanceScreen() {
             <Text style={s.headerEyebrow}>School Finance</Text>
             <Text style={s.headerTitle}>Financial Overview</Text>
           </View>
-          <View style={[s.headerBadge, { backgroundColor: 'rgba(200,160,64,0.22)', borderColor: 'rgba(200,160,64,0.45)' }]}>
-            <Feather name="shield" size={12} color="#C8A040" />
-            <Text style={{ fontSize: 11, fontWeight: '700', color: '#C8A040', marginLeft: 4 }}>Admin</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <TouchableOpacity
+              style={[s.headerBadge, { backgroundColor: 'rgba(255,255,255,0.16)', borderColor: 'rgba(255,255,255,0.34)' }]}
+              onPress={() => router.push('/admin-student-portal?tab=payments')}
+              activeOpacity={0.82}
+              accessibilityRole="button"
+              accessibilityLabel="Manage Razorpay Gateway and Manual QR Payments"
+            >
+              <Feather name="credit-card" size={12} color="#FFFFFF" />
+              <Text style={{ fontSize: 11, fontWeight: '700', color: '#FFFFFF', marginLeft: 5 }}>Gateway & QR</Text>
+            </TouchableOpacity>
+            <View style={[s.headerBadge, { backgroundColor: 'rgba(200,160,64,0.22)', borderColor: 'rgba(200,160,64,0.45)' }]}>
+              <Feather name="shield" size={12} color="#C8A040" />
+              <Text style={{ fontSize: 11, fontWeight: '700', color: '#C8A040', marginLeft: 4 }}>Admin</Text>
+            </View>
           </View>
         </View>
 
