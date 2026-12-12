@@ -119,7 +119,7 @@ export default function StudentAdmitCardScreen() {
       const safeExam = examName.replace(/[^a-zA-Z0-9]+/g, '_');
       const safeName = String(res.data.student?.name || 'Student').replace(/[^a-zA-Z0-9]+/g, '_');
       const filename = `AdmitCard_${safeName}_${safeExam}`;
-      await downloadHtmlAsPdf(html, filename, '.page', 'img[alt="QR"]', true, (savedName, uri) => {
+      await downloadHtmlAsPdf(html, filename, '.pg', 'img[alt="QR"]', true, (savedName, uri) => {
         setSavedPdf({ visible: true, filename: savedName, fileUri: uri });
       });
     } catch (err: any) {
