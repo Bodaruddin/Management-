@@ -70,7 +70,7 @@ export interface ExamResultPublishConfig {
   updatedBy?: string;
 }
 
-export type RequiredFeeScope = "annual" | "all_applicable" | "selected_fee_types";
+export type RequiredFeeScope = "annual" | "all_applicable" | "selected_fee_types" | "annual_and_selected";
 
 export interface AdmitCardSetting {
   examId: string;
@@ -196,6 +196,14 @@ export interface FeeClearanceSummary {
   pendingAmount: number;
   feeStatus: "fully_paid" | "partially_paid" | "pending";
   isCleared: boolean;
+  requiredFeeScope: RequiredFeeScope;
+  requiredItems: Array<{
+    label: string;
+    required: number;
+    paid: number;
+    pending: number;
+    cleared: boolean;
+  }>;
   confirmedPayments: Array<{
     id: string;
     date: string;
@@ -351,16 +359,28 @@ export async function saveAdmitCardSettings(list: AdmitCardSetting[]): Promise<v
   await writeSetting(KEYS.ADMIT_CARD_SETTINGS, list);
 }
 
+export function normalizeClassKey(className: unknown): string {
+  const raw = String(className ?? "").trim().toLowerCase();
+  if (!raw) return "";
+  if (raw === "all" || raw === "all classes") return "all";
+  return raw.replace(/^class\s+/i, "").trim();
+}
+
 export function findAdmitCardSetting(
   settings: AdmitCardSetting[],
   examId: string,
   className: string,
 ): AdmitCardSetting | null {
+  const targetExamId = String(examId);
+  const targetClass = normalizeClassKey(className);
   const exact = settings.find(
-    (s) => s.examId === examId && s.className.toLowerCase() === className.toLowerCase(),
+    (s) =>
+      String(s.examId) === targetExamId &&
+      normalizeClassKey(s.className) !== "all" &&
+      normalizeClassKey(s.className) === targetClass,
   );
   if (exact) return exact;
-  return settings.find((s) => s.examId === examId && s.className === "ALL") ?? null;
+  return settings.find((s) => String(s.examId) === targetExamId && normalizeClassKey(s.className) === "all") ?? null;
 }
 
 export async function getAdmitCardExceptions(): Promise<AdmitCardException[]> {
@@ -483,6 +503,13 @@ function isAnnualFeeRecord(rec: any, additionalTypeIds?: Set<string>, additional
   return true;
 }
 
+function isFeeTypeAnnualCategory(ft: any): boolean {
+  if (ft?.category === "annual") return true;
+  if (ft?.category === "additional") return false;
+  const name = String(ft?.name ?? "").toLowerCase().trim();
+  return name === "annual fee" || name === "annual tuition fee" || name.includes("annual fee");
+}
+
 export function calculateStudentFeeClearance(
   student: any,
   allFeeRecords: any[],
@@ -504,12 +531,12 @@ export function calculateStudentFeeClearance(
 
   const additionalTypeIds = new Set(
     allFeeTypes
-      .filter((ft) => ft?.category === "additional" || (!ft?.category && !String(ft?.name ?? "").toLowerCase().includes("annual fee")))
+      .filter((ft) => !isFeeTypeAnnualCategory(ft))
       .map((ft) => String(ft.id)),
   );
   const additionalTypeNames = new Set(
     allFeeTypes
-      .filter((ft) => ft?.category === "additional" || (!ft?.category && !String(ft?.name ?? "").toLowerCase().includes("annual fee")))
+      .filter((ft) => !isFeeTypeAnnualCategory(ft))
       .map((ft) => String(ft?.name ?? "").toLowerCase().trim())
       .filter(Boolean),
   );
@@ -523,49 +550,88 @@ export function calculateStudentFeeClearance(
     Array.isArray(admitSetting?.requiredFeeTypeIds) ? admitSetting!.requiredFeeTypeIds.map(String) : [],
   );
 
-  // Additional fee obligations configured by Admin
+  const selectedTypes = allFeeTypes.filter(
+    (ft) => !ft?.waived && !ft?.cancelled && requiredTypeIds.has(String(ft.id)),
+  );
+  const selectedIncludesAnnual = selectedTypes.some((ft) => isFeeTypeAnnualCategory(ft));
+
+  const requireAnnualFee =
+    scope === "annual" ||
+    scope === "all_applicable" ||
+    scope === "annual_and_selected" ||
+    (scope === "selected_fee_types" && (selectedIncludesAnnual || selectedTypes.length === 0));
+
+  const applicableAdditionalTypes =
+    scope === "all_applicable"
+      ? allFeeTypes.filter((ft) => !ft?.waived && !ft?.cancelled && !isFeeTypeAnnualCategory(ft))
+      : scope === "selected_fee_types" || scope === "annual_and_selected"
+        ? selectedTypes.filter((ft) => !isFeeTypeAnnualCategory(ft))
+        : [];
+
+  const requiredItems: FeeClearanceSummary["requiredItems"] = [];
+
+  const annualRequiredForScope = requireAnnualFee ? netAnnualPayable : 0;
+  const annualPaidForScope = requireAnnualFee ? Math.min(netAnnualPayable, annualPaid) : 0;
+  if (requireAnnualFee && netAnnualPayable > 0) {
+    const annualPending = Math.max(0, netAnnualPayable - annualPaidForScope);
+    requiredItems.push({
+      label: "Annual Fee",
+      required: netAnnualPayable,
+      paid: annualPaidForScope,
+      pending: annualPending,
+      cleared: annualPending === 0,
+    });
+  }
+
   let additionalFeesApplicable = 0;
   let additionalPaid = 0;
 
-  if (scope === "all_applicable" || scope === "selected_fee_types") {
-    const applicableTypes = allFeeTypes.filter((ft) => {
-      if (ft?.waived || ft?.cancelled) return false;
-      const isAdd = ft?.category === "additional" || !String(ft?.name ?? "").toLowerCase().includes("annual fee");
-      if (!isAdd) return false;
-      if (scope === "selected_fee_types") {
-        return requiredTypeIds.has(String(ft.id));
-      }
-      return true;
+  for (const ft of applicableAdditionalTypes) {
+    const feeAmt = Math.max(0, Number(ft?.amount ?? 0) || 0);
+    const ftNameNorm = String(ft?.name ?? "").toLowerCase().trim();
+    additionalFeesApplicable += feeAmt;
+    const paidForType = studentRecords
+      .filter((rec) => {
+        const recTypeId = String(rec.feeTypeId ?? "").trim();
+        const recTypeName = String(rec.feeTypeName ?? "").toLowerCase().trim();
+        if (recTypeId && recTypeId === String(ft.id)) return true;
+        if (ftNameNorm && recTypeName && recTypeName === ftNameNorm) return true;
+        return false;
+      })
+      .reduce((sum, rec) => sum + Number(rec.amount || 0), 0);
+    const cappedPaid = Math.min(feeAmt, paidForType);
+    additionalPaid += cappedPaid;
+    const itemPending = Math.max(0, feeAmt - cappedPaid);
+    requiredItems.push({
+      label: String(ft?.name ?? "Exam Fee"),
+      required: feeAmt,
+      paid: cappedPaid,
+      pending: itemPending,
+      cleared: itemPending === 0,
     });
-
-    for (const ft of applicableTypes) {
-      const feeAmt = Math.max(0, Number(ft?.amount ?? 0) || 0);
-      additionalFeesApplicable += feeAmt;
-      const paidForType = studentRecords
-        .filter(
-          (rec) =>
-            !isAnnualFeeRecord(rec, additionalTypeIds, additionalTypeNames) &&
-            (String(rec.feeTypeId ?? "") === String(ft.id) ||
-              String(rec.feeTypeName ?? "").toLowerCase() === String(ft.name ?? "").toLowerCase()),
-        )
-        .reduce((sum, rec) => sum + Number(rec.amount || 0), 0);
-      additionalPaid += Math.min(feeAmt, paidForType);
-    }
-  } else {
-    // Even in annual scope, track additional payments for display history without lowering annual obligation
-    additionalPaid = 0;
   }
 
-  const previousDues = Math.max(
-    0,
-    Number(student?.previousDues ?? 0) || 0,
-    Number(admitSetting?.previousDuesRequired ?? 0) || 0,
-  );
+  const explicitSettingPrevDues = Math.max(0, Number(admitSetting?.previousDuesRequired ?? 0) || 0);
+  const studentPrevDues = Math.max(0, Number(student?.previousDues ?? 0) || 0);
+  const previousDues = requireAnnualFee
+    ? Math.max(studentPrevDues, explicitSettingPrevDues)
+    : explicitSettingPrevDues;
 
-  const totalApplicableFees = netAnnualPayable + additionalFeesApplicable + previousDues;
-  const totalPaidForObligations = Math.min(netAnnualPayable, annualPaid) + additionalPaid;
-  const extraAnnualSurplus = Math.max(0, annualPaid - netAnnualPayable);
-  const totalPaid = totalPaidForObligations + Math.min(previousDues, extraAnnualSurplus);
+  const extraAnnualSurplus = Math.max(0, annualPaid - annualRequiredForScope);
+  const previousDuesPaid = Math.min(previousDues, extraAnnualSurplus);
+  if (previousDues > 0) {
+    const prevPending = Math.max(0, previousDues - previousDuesPaid);
+    requiredItems.push({
+      label: "Previous Dues",
+      required: previousDues,
+      paid: previousDuesPaid,
+      pending: prevPending,
+      cleared: prevPending === 0,
+    });
+  }
+
+  const totalApplicableFees = annualRequiredForScope + additionalFeesApplicable + previousDues;
+  const totalPaid = annualPaidForScope + additionalPaid + previousDuesPaid;
   const pendingAmount = Math.max(0, totalApplicableFees - totalPaid);
 
   const feeStatus: "fully_paid" | "partially_paid" | "pending" =
@@ -599,15 +665,18 @@ export function calculateStudentFeeClearance(
     pendingAmount,
     feeStatus,
     isCleared: pendingAmount === 0,
+    requiredFeeScope: scope,
+    requiredItems,
     confirmedPayments,
   };
 }
 
 // ─── Academic Helpers ─────────────────────────────────────────────────────────
 export function getExamSubjectsForClassServer(exam: any, className: string): string[] {
+  const target = normalizeClassKey(className);
   if (Array.isArray(exam?.classSubjects) && exam.classSubjects.length > 0) {
     const match = exam.classSubjects.find(
-      (cs: any) => String(cs?.class ?? "").toLowerCase() === className.toLowerCase(),
+      (cs: any) => normalizeClassKey(cs?.class) === target,
     );
     if (match && Array.isArray(match.subjects)) return match.subjects.map(String);
   }
@@ -615,9 +684,10 @@ export function getExamSubjectsForClassServer(exam: any, className: string): str
 }
 
 export function getExamScheduleForClassServer(exam: any, className: string): any[] {
+  const target = normalizeClassKey(className);
   if (Array.isArray(exam?.classSubjects) && exam.classSubjects.length > 0) {
     const match = exam.classSubjects.find(
-      (cs: any) => String(cs?.class ?? "").toLowerCase() === className.toLowerCase(),
+      (cs: any) => normalizeClassKey(cs?.class) === target,
     );
     if (match) {
       return match.subjectSchedule ?? match.subjectSchedules ?? exam.subjectSchedule ?? [];
@@ -627,11 +697,16 @@ export function getExamScheduleForClassServer(exam: any, className: string): any
 }
 
 export function examAppliesToClass(exam: any, className: string): boolean {
-  const cls = className.toLowerCase();
+  const target = normalizeClassKey(className);
+  if (!target) return false;
   if (Array.isArray(exam?.classSubjects) && exam.classSubjects.length > 0) {
-    return exam.classSubjects.some((cs: any) => String(cs?.class ?? "").toLowerCase() === cls);
+    return exam.classSubjects.some((cs: any) => {
+      const k = normalizeClassKey(cs?.class);
+      return k === "all" || k === target;
+    });
   }
-  return String(exam?.class ?? "").toLowerCase() === cls;
+  const examCls = normalizeClassKey(exam?.class);
+  return examCls === "all" || examCls === target;
 }
 
 export function computeGrade(percentage: number): string {

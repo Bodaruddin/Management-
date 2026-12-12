@@ -37,6 +37,7 @@ import {
   getStudentPermissions,
   getStudyMaterials,
   hashStudentPassword,
+  normalizeClassKey,
   safeCredential,
   saveAdmitCardExceptions,
   saveAdmitCardSettings,
@@ -704,6 +705,7 @@ router.get("/student/admit-cards", async (req, res) => {
         schedule: getExamScheduleForClassServer(exam, ctx.student.class),
         subjects: getExamSubjectsForClassServer(exam, ctx.student.class),
         requireFeeClearance: setting.requireFeeClearance,
+        requiredFeeScope: setting.requiredFeeScope,
         conditions: {
           adminPermission: condition1AdminPermission,
           published: condition2Published,
@@ -1141,6 +1143,9 @@ router.get("/admin/student-portal/overview", async (req, res) => {
     notices,
     routine,
     holidays,
+    exams,
+    feeTypes,
+    classes,
   ] = await Promise.all([
     getStudentPermissions(),
     getStudentCredentials(),
@@ -1153,6 +1158,9 @@ router.get("/admin/student-portal/overview", async (req, res) => {
     getSchoolNotices(),
     getClassRoutines(),
     getSchoolHolidays(),
+    getAdapter().exams.list(),
+    getAdapter().feeTypes.list(),
+    getAdapter().classes.list(),
   ]);
 
   res.json({
@@ -1167,6 +1175,9 @@ router.get("/admin/student-portal/overview", async (req, res) => {
     notices,
     routine,
     holidays,
+    exams,
+    feeTypes,
+    classes,
   });
 });
 
@@ -1452,31 +1463,51 @@ router.put("/admin/student-portal/admit-cards", async (req, res) => {
   }
 
   const actorName = await resolveAdminActorName(session.userId);
+  const targetClassKey = normalizeClassKey(className);
   const prev = settings.find(
-    (s) => s.examId === examId && s.className.toLowerCase() === className.toLowerCase(),
+    (s) => String(s.examId) === examId && normalizeClassKey(s.className) === targetClassKey,
   );
 
   const scopeRaw = String(req.body?.requiredFeeScope ?? prev?.requiredFeeScope ?? "annual");
   const requiredFeeScope: RequiredFeeScope =
-    scopeRaw === "all_applicable" || scopeRaw === "selected_fee_types" ? scopeRaw : "annual";
+    scopeRaw === "all_applicable" ||
+    scopeRaw === "selected_fee_types" ||
+    scopeRaw === "annual_and_selected"
+      ? scopeRaw
+      : "annual";
+
+  const requireFeeClearance =
+    typeof req.body?.requireFeeClearance === "boolean"
+      ? req.body.requireFeeClearance
+      : (prev?.requireFeeClearance ?? true);
+
+  const requiredFeeTypeIds = Array.isArray(req.body?.requiredFeeTypeIds)
+    ? Array.from(new Set(req.body.requiredFeeTypeIds.map(String).filter(Boolean)))
+    : (prev?.requiredFeeTypeIds ?? []);
+
+  if (
+    requireFeeClearance &&
+    (requiredFeeScope === "selected_fee_types" || requiredFeeScope === "annual_and_selected") &&
+    requiredFeeTypeIds.length === 0
+  ) {
+    res.status(400).json({
+      error: "Please select at least one required fee type for this examination.",
+    });
+    return;
+  }
 
   const nextSetting: AdmitCardSetting = {
     examId,
-    className,
+    className: targetClassKey === "all" ? "ALL" : className,
     generated: typeof req.body?.generated === "boolean" ? req.body.generated : (prev?.generated ?? true),
     published: typeof req.body?.published === "boolean" ? req.body.published : (prev?.published ?? false),
     allowStudentDownload:
       typeof req.body?.allowStudentDownload === "boolean"
         ? req.body.allowStudentDownload
         : (prev?.allowStudentDownload ?? true),
-    requireFeeClearance:
-      typeof req.body?.requireFeeClearance === "boolean"
-        ? req.body.requireFeeClearance
-        : (prev?.requireFeeClearance ?? true),
+    requireFeeClearance,
     requiredFeeScope,
-    requiredFeeTypeIds: Array.isArray(req.body?.requiredFeeTypeIds)
-      ? req.body.requiredFeeTypeIds.map(String)
-      : (prev?.requiredFeeTypeIds ?? []),
+    requiredFeeTypeIds,
     previousDuesRequired: Math.max(
       0,
       Number(req.body?.previousDuesRequired ?? prev?.previousDuesRequired ?? 0) || 0,
@@ -1486,7 +1517,7 @@ router.put("/admin/student-portal/admit-cards", async (req, res) => {
   };
 
   const filtered = settings.filter(
-    (s) => !(s.examId === examId && s.className.toLowerCase() === className.toLowerCase()),
+    (s) => !(String(s.examId) === examId && normalizeClassKey(s.className) === targetClassKey),
   );
   filtered.unshift(nextSetting);
   await saveAdmitCardSettings(filtered);
