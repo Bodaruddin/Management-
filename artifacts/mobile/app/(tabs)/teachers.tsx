@@ -52,14 +52,14 @@ function formatStoredDateForInput(value: string): string {
 
 const BLANK = {
   name: '', subject: '', mobileNumber: '', salary: '', username: '', password: '', joinDate: '',
-  permissions: { addStudent: false, feeCollection: false, manageClasses: false, manageExams: false, manageResults: false, promoteStudents: false, sendFeeReminder: false, allowMarkEdit: false, reEnrollFace: false, facelessAttendance: false }, photo: undefined as string | undefined
+  permissions: { addStudent: false, feeCollection: false, manageClasses: false, manageExams: false, manageResults: false, promoteStudents: false, sendFeeReminder: false, allowMarkEdit: false, reEnrollFace: false, facelessAttendance: false, uploadStudyMaterial: false }, photo: undefined as string | undefined
 };
 
 export default function TeachersScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { user, forceLogoutTeacher } = useAuth();
-  const { teachers, addTeacher, updateTeacher, setTeacherFacelessAttendancePermission, deleteTeacher, salaryRecords, addSalaryRecord, deleteSalaryRecord, documentBranding } = useApp();
+  const { teachers, addTeacher, updateTeacher, setTeacherFacelessAttendancePermission, setTeacherStudyMaterialPermission, deleteTeacher, salaryRecords, addSalaryRecord, deleteSalaryRecord, documentBranding } = useApp();
 
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState<Teacher | null>(null);
@@ -119,9 +119,15 @@ export default function TeachersScreen() {
     const data = { name: form.name.trim(), subject: form.subject.trim(), mobileNumber: form.mobileNumber.trim(), salary: monthlySalary, username: form.username.trim(), password: form.password, joinDate, permissions: form.permissions, photo: form.photo };
     try {
       if (editing) {
-        await updateTeacher(editing.id, data);
+        const saved = await updateTeacher(editing.id, data);
+        if (Boolean(editing.permissions.uploadStudyMaterial) !== Boolean(form.permissions.uploadStudyMaterial)) {
+          await setTeacherStudyMaterialPermission(saved.id, Boolean(form.permissions.uploadStudyMaterial));
+        }
       } else {
-        await addTeacher(data);
+        const created = await addTeacher(data);
+        if (form.permissions.uploadStudyMaterial) {
+          await setTeacherStudyMaterialPermission(created.id, true);
+        }
         await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         setShowTeacherSuccess(true);
       }
@@ -270,6 +276,7 @@ export default function TeachersScreen() {
                 {t.permissions.manageResults && <View style={[card.permBadge, { backgroundColor: '#8B5CF6' + '15' }]}><Text style={[card.permText, { color: '#8B5CF6' }]}>Results</Text></View>}
                 {t.permissions.promoteStudents && <View style={[card.permBadge, { backgroundColor: '#059669' + '15' }]}><Text style={[card.permText, { color: '#059669' }]}>Promote</Text></View>}
                 {t.permissions.sendFeeReminder && <View style={[card.permBadge, { backgroundColor: '#F59E0B' + '15' }]}><Text style={[card.permText, { color: '#F59E0B' }]}>Fee Reminder</Text></View>}
+                {t.permissions.uploadStudyMaterial && <View style={[card.permBadge, { backgroundColor: '#0D9488' + '15' }]}><Text style={[card.permText, { color: '#0D9488' }]}>Study Materials</Text></View>}
               </View>
             </TouchableOpacity>
           );
@@ -345,7 +352,9 @@ export default function TeachersScreen() {
                       { key: 'allowMarkEdit' as const, label: 'Allow Mark Edit', desc: 'Can edit marks after submitting them' },
                       { key: 'promoteStudents' as const, label: 'Promote Students', desc: 'Can promote students to next class' },
                       { key: 'reEnrollFace' as const, label: 'Re-enroll Face Permission', desc: 'Allow one face profile replacement; revokes automatically after success' },
+                { key: 'uploadStudyMaterial' as const, label: 'Can Upload Study Materials', desc: 'Allow uploading PDF study materials for students' },
                       { key: 'facelessAttendance' as const, label: 'Face-free Attendance', desc: 'Allow check-in and check-out without face matching; configured attendance hours and school location still apply' },
+                      { key: 'uploadStudyMaterial' as const, label: 'Upload Study Materials', desc: 'Can upload PDF notes and study materials for students' },
                     ]).map(perm => (
                       <View key={perm.key} style={[detail.permRow, { borderBottomColor: colors.border }]}>
                         <View style={{ flex: 1 }}>
@@ -362,6 +371,13 @@ export default function TeachersScreen() {
                                 await setTeacherFacelessAttendancePermission(detailTeacher.id, val);
                                 setDetailTeacher(current => current
                                   ? { ...current, permissions: { ...current.permissions, facelessAttendance: val } }
+                                  : current);
+                                return;
+                              }
+                              if (perm.key === 'uploadStudyMaterial') {
+                                await setTeacherStudyMaterialPermission(detailTeacher.id, val);
+                                setDetailTeacher(current => current
+                                  ? { ...current, permissions: { ...current.permissions, uploadStudyMaterial: val } }
                                   : current);
                                 return;
                               }

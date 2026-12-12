@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -17,33 +17,56 @@ import StudentScreenHeader from '@/components/StudentScreenHeader';
 import StudentBottomNav from '@/components/StudentBottomNav';
 import StudentOfflineBanner from '@/components/StudentOfflineBanner';
 import { readStudentCache, studentApiFetch } from '@/utils/studentApi';
+import { downloadAndOpenStudyMaterialPdf, formatFileSize } from '@/utils/studyMaterialPdf';
+
+function formatUploadedDate(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+}
 
 export default function StudentMaterialsScreen() {
   const colors = useColors();
-  const { authenticatedFetch } = useAuth();
+  const { user, authenticatedFetch } = useAuth();
+  const activeIdRef = useRef<string | undefined>(user?.id);
+  activeIdRef.current = user?.id;
+
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [offlineMeta, setOfflineMeta] = useState<{ offline: boolean; cachedAt?: string | null }>({ offline: false });
   const [materials, setMaterials] = useState<any[]>([]);
   const [subjectFilter, setSubjectFilter] = useState('ALL');
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
   const load = useCallback(async (isRefresh = false) => {
+    const sid = user?.id;
     if (isRefresh) setRefreshing(true);
     else {
-      const cached = await readStudentCache('/student/study-materials');
-      if (cached?.data && Array.isArray(cached.data.materials)) { setMaterials(cached.data.materials); setLoading(false); }
-      else setLoading(true);
+      const cached = await readStudentCache('/student/study-materials', sid);
+      if (activeIdRef.current !== sid) return;
+      if (cached?.data && Array.isArray(cached.data.materials)) {
+        setMaterials(cached.data.materials);
+        setLoading(false);
+      } else {
+        setMaterials([]);
+        setLoading(true);
+      }
     }
-    const res = await studentApiFetch(authenticatedFetch, '/student/study-materials');
+    const res = await studentApiFetch(authenticatedFetch, '/student/study-materials', undefined, { studentId: sid });
+    if (activeIdRef.current !== sid) return;
     if (res.ok && res.data) {
       setMaterials(Array.isArray(res.data.materials) ? res.data.materials : []);
       setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
     }
     setLoading(false);
     setRefreshing(false);
-  }, [authenticatedFetch]);
+  }, [authenticatedFetch, user?.id]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    setSubjectFilter('ALL');
+    void load();
+  }, [load]);
 
   const subjects = useMemo(() => {
     const s = new Set<string>();
@@ -55,6 +78,21 @@ export default function StudentMaterialsScreen() {
     () => (subjectFilter === 'ALL' ? materials : materials.filter((m) => String(m.subject) === subjectFilter)),
     [materials, subjectFilter],
   );
+
+  const openPdf = async (item: any) => {
+    setDownloadingId(String(item.id));
+    try {
+      await downloadAndOpenStudyMaterialPdf(
+        authenticatedFetch,
+        `/student/study-materials/${encodeURIComponent(String(item.id))}/pdf`,
+        item.fileName || `${item.title || 'study-material'}.pdf`,
+      );
+    } catch (err: any) {
+      Alert.alert('PDF Unavailable', err?.message || 'Could not download this PDF right now.');
+    } finally {
+      setDownloadingId(null);
+    }
+  };
 
   const openLink = async (url: string) => {
     if (!url || !/^https?:\/\//i.test(url)) {
@@ -68,12 +106,13 @@ export default function StudentMaterialsScreen() {
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
-      <StudentScreenHeader title="Study Materials" subtitle="Class notes, chapters & resources" colors={['#B45309', '#D97706', '#F59E0B']} />
+      <StudentScreenHeader title="Study Materials" subtitle="Class notes, PDFs & resources" colors={['#B45309', '#D97706', '#F59E0B']} />
       <ScrollView
         contentContainerStyle={styles.body}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}
       >
         <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} />
+
         {subjects.length > 1 && (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
             {subjects.map((sub) => (
@@ -101,28 +140,69 @@ export default function StudentMaterialsScreen() {
             </Text>
           </View>
         ) : (
-          filtered.map((item) => (
-            <View key={item.id} style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-              <View style={styles.row}>
-                <View style={styles.iconBox}>
-                  <Feather name="book-open" size={20} color="#B45309" />
+          filtered.map((item) => {
+            const hasPdf = Boolean(item.hasPdf);
+            const hasLink = Boolean(item.fileUrl && /^https?:\/\//i.test(String(item.fileUrl)));
+            return (
+              <View key={item.id} style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                <View style={styles.row}>
+                  <View style={[styles.iconBox, hasPdf ? { backgroundColor: '#FEE2E2' } : null]}>
+                    <Feather
+                      name={hasPdf ? 'file-text' : 'book-open'}
+                      size={20}
+                      color={hasPdf ? '#DC2626' : '#B45309'}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.title, { color: colors.text }]}>{item.title}</Text>
+                    <Text style={[styles.meta, { color: colors.mutedForeground }]}>
+                      {item.subject} • Shared by {item.uploadedBy || 'School'}
+                      {item.uploadedAt ? ` • ${formatUploadedDate(item.uploadedAt)}` : ''}
+                    </Text>
+                  </View>
                 </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.title, { color: colors.text }]}>{item.title}</Text>
-                  <Text style={[styles.meta, { color: colors.mutedForeground }]}>
-                    {item.subject} • Shared by {item.uploadedBy || 'School'}
-                  </Text>
-                </View>
+                {item.description ? <Text style={[styles.desc, { color: colors.mutedForeground }]}>{item.description}</Text> : null}
+                {hasPdf && (
+                  <View style={styles.pdfChip}>
+                    <Feather name="file" size={12} color="#B91C1C" />
+                    <Text style={styles.pdfChipText} numberOfLines={1}>
+                      {item.fileName || 'Document.pdf'}
+                      {item.fileSize ? ` • ${formatFileSize(item.fileSize)}` : ''}
+                    </Text>
+                  </View>
+                )}
+                {(hasPdf || hasLink) && (
+                  <View style={styles.actionRow}>
+                    {hasPdf && (
+                      <TouchableOpacity
+                        style={styles.pdfBtn}
+                        onPress={() => void openPdf(item)}
+                        disabled={downloadingId === String(item.id)}
+                      >
+                        {downloadingId === String(item.id) ? (
+                          <ActivityIndicator size="small" color="#FFFFFF" />
+                        ) : (
+                          <>
+                            <Feather name="download" size={14} color="#FFFFFF" />
+                            <Text style={styles.openBtnText}>Download PDF</Text>
+                          </>
+                        )}
+                      </TouchableOpacity>
+                    )}
+                    {hasLink && (
+                      <TouchableOpacity
+                        style={[styles.openBtn, hasPdf && styles.secondaryLinkBtn]}
+                        onPress={() => void openLink(item.fileUrl)}
+                      >
+                        <Feather name="external-link" size={14} color={hasPdf ? '#B45309' : '#FFFFFF'} />
+                        <Text style={[styles.openBtnText, hasPdf && { color: '#B45309' }]}>Open Link</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                )}
               </View>
-              {item.description ? <Text style={[styles.desc, { color: colors.mutedForeground }]}>{item.description}</Text> : null}
-              {item.fileUrl ? (
-                <TouchableOpacity style={styles.openBtn} onPress={() => void openLink(item.fileUrl)}>
-                  <Feather name="external-link" size={14} color="#FFFFFF" />
-                  <Text style={styles.openBtnText}>Open Resource</Text>
-                </TouchableOpacity>
-              ) : null}
-            </View>
-          ))
+            );
+          })
         )}
       </ScrollView>
       <StudentBottomNav active="academics" />
@@ -147,6 +227,23 @@ const styles = StyleSheet.create({
   title: { fontSize: 15, fontWeight: '800' },
   meta: { fontSize: 12, marginTop: 2 },
   desc: { fontSize: 13, lineHeight: 19 },
-  openBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: '#D97706', borderRadius: 12, paddingVertical: 11 },
+  pdfChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    alignSelf: 'flex-start',
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    maxWidth: '100%',
+  },
+  pdfChipText: { fontSize: 11.5, fontWeight: '700', color: '#991B1B', flexShrink: 1 },
+  actionRow: { flexDirection: 'row', gap: 10 },
+  pdfBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: '#DC2626', borderRadius: 12, paddingVertical: 11 },
+  openBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: '#D97706', borderRadius: 12, paddingVertical: 11 },
+  secondaryLinkBtn: { backgroundColor: '#FEF3C7' },
   openBtnText: { color: '#FFFFFF', fontSize: 13.5, fontWeight: '800' },
 });

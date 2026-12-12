@@ -31,6 +31,7 @@ export interface AuthUser {
     allowMarkEdit: boolean;
     reEnrollFace: boolean;
     facelessAttendance: boolean;
+    uploadStudyMaterial: boolean;
   };
 }
 
@@ -106,6 +107,7 @@ const DEFAULT_TEACHER_PERMISSIONS: NonNullable<AuthUser['permissions']> = {
   allowMarkEdit: false,
   reEnrollFace: false,
   facelessAttendance: false,
+  uploadStudyMaterial: false,
 };
 
 function buildTeacherUser(
@@ -258,6 +260,7 @@ async function loginTeacher(
         allowMarkEdit: false,
         reEnrollFace: false,
         facelessAttendance: false,
+        uploadStudyMaterial: false,
         ...(t.permissions ?? {}),
       },
     };

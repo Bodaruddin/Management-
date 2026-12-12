@@ -120,8 +120,22 @@ export interface StudyMaterialItem {
   description: string;
   fileUrl: string;
   fileName: string;
+  mimeType?: string;
+  fileSize?: number;
+  hasPdf?: boolean;
   uploadedBy: string;
+  uploadedById?: string;
+  uploadedByRole?: "admin" | "teacher";
   uploadedAt: string;
+}
+
+export interface StudyMaterialPdfRecord {
+  materialId: string;
+  fileName: string;
+  mimeType: "application/pdf";
+  sizeBytes: number;
+  base64: string;
+  buffer: Buffer;
 }
 
 export interface HomeworkAssignment {
@@ -415,6 +429,134 @@ export async function getStudyMaterials(): Promise<StudyMaterialItem[]> {
 }
 export async function saveStudyMaterials(items: StudyMaterialItem[]): Promise<void> {
   await writeSetting(KEYS.STUDY_MATERIALS, items);
+}
+
+export const MAX_STUDY_MATERIAL_PDF_BYTES = 5 * 1024 * 1024; // 5 MB max PDF size
+const STUDY_MATERIAL_PDF_CHUNK_CHARS = 450_000; // Fits safely under Firestore 1 MiB document limit
+
+export function isSafeMaterialId(id: string): boolean {
+  return /^mat_[a-zA-Z0-9_-]{4,80}$/.test(String(id ?? ""));
+}
+
+export function sanitizePdfFileName(raw: string | undefined, fallback = "study-material.pdf"): string {
+  const cleaned = String(raw ?? "")
+    .replace(/[\\/]/g, "_")
+    .replace(/[
+	 -"<>|:*?]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const base = cleaned || fallback;
+  const withExt = base.toLowerCase().endsWith(".pdf") ? base : `${base}.pdf`;
+  return withExt.slice(0, 120);
+}
+
+export function validateAndDecodePdfBase64(rawBase64: string): {
+  cleanBase64: string;
+  buffer: Buffer;
+  sizeBytes: number;
+} {
+  const stripped = String(rawBase64 ?? "")
+    .trim()
+    .replace(/^data:application\/pdf(?:;charset=[^;,]+)?;base64,/i, "")
+    .replace(/\s+/g, "");
+  if (!stripped) {
+    throw new Error("PDF file content is empty.");
+  }
+  const maxEncodedChars = Math.ceil((MAX_STUDY_MATERIAL_PDF_BYTES * 4) / 3) + 16;
+  if (stripped.length > maxEncodedChars) {
+    throw new Error("PDF file exceeds the 5 MB maximum upload size.");
+  }
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(stripped)) {
+    throw new Error("Invalid PDF file encoding.");
+  }
+  const buffer = Buffer.from(stripped, "base64");
+  if (buffer.length < 5) {
+    throw new Error("PDF file appears corrupted or too small.");
+  }
+  if (buffer.length > MAX_STUDY_MATERIAL_PDF_BYTES) {
+    throw new Error("PDF file exceeds the 5 MB maximum upload size.");
+  }
+  const magic = buffer.subarray(0, 5).toString("ascii");
+  if (magic !== "%PDF-") {
+    throw new Error("Only valid PDF (.pdf) documents are allowed.");
+  }
+  return {
+    cleanBase64: buffer.toString("base64"),
+    buffer,
+    sizeBytes: buffer.length,
+  };
+}
+
+function pdfManifestKey(materialId: string): string {
+  return `student_portal_material_pdf_${materialId}`;
+}
+
+function pdfChunkKey(materialId: string, index: number): string {
+  return `student_portal_material_pdf_${materialId}_c${index}`;
+}
+
+export async function saveStudyMaterialPdf(
+  materialId: string,
+  payload: { cleanBase64: string; fileName: string; sizeBytes: number },
+): Promise<void> {
+  if (!isSafeMaterialId(materialId)) {
+    throw new Error("Invalid material identifier.");
+  }
+  const chunks: string[] = [];
+  for (let i = 0; i < payload.cleanBase64.length; i += STUDY_MATERIAL_PDF_CHUNK_CHARS) {
+    chunks.push(payload.cleanBase64.slice(i, i + STUDY_MATERIAL_PDF_CHUNK_CHARS));
+  }
+  for (let i = 0; i < chunks.length; i++) {
+    await writeSetting(pdfChunkKey(materialId, i), { data: chunks[i] });
+  }
+  await writeSetting(pdfManifestKey(materialId), {
+    materialId,
+    fileName: payload.fileName,
+    mimeType: "application/pdf",
+    sizeBytes: payload.sizeBytes,
+    chunkCount: chunks.length,
+    uploadedAt: new Date().toISOString(),
+    deleted: false,
+  });
+}
+
+export async function getStudyMaterialPdf(materialId: string): Promise<StudyMaterialPdfRecord | null> {
+  if (!isSafeMaterialId(materialId)) return null;
+  const manifest = await readSetting<any>(pdfManifestKey(materialId), null);
+  if (!manifest || manifest.deleted || !Number.isInteger(manifest.chunkCount) || manifest.chunkCount <= 0) {
+    return null;
+  }
+  const parts: string[] = [];
+  for (let i = 0; i < manifest.chunkCount; i++) {
+    const chunk = await readSetting<any>(pdfChunkKey(materialId, i), null);
+    if (!chunk || typeof chunk.data !== "string") return null;
+    parts.push(chunk.data);
+  }
+  const base64 = parts.join("");
+  const buffer = Buffer.from(base64, "base64");
+  if (buffer.length < 5 || buffer.subarray(0, 5).toString("ascii") !== "%PDF-") {
+    return null;
+  }
+  return {
+    materialId,
+    fileName: sanitizePdfFileName(manifest.fileName),
+    mimeType: "application/pdf",
+    sizeBytes: buffer.length,
+    base64,
+    buffer,
+  };
+}
+
+export async function deleteStudyMaterialPdf(materialId: string): Promise<void> {
+  if (!isSafeMaterialId(materialId)) return;
+  const manifest = await readSetting<any>(pdfManifestKey(materialId), null);
+  const chunkCount = Number.isInteger(manifest?.chunkCount) ? manifest.chunkCount : 0;
+  for (let i = 0; i < chunkCount; i++) {
+    await writeSetting(pdfChunkKey(materialId, i), { deleted: true });
+  }
+  if (manifest) {
+    await writeSetting(pdfManifestKey(materialId), { deleted: true, chunkCount: 0 });
+  }
 }
 
 export async function getHomeworkAssignments(): Promise<HomeworkAssignment[]> {
