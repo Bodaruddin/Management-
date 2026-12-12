@@ -75,7 +75,11 @@ router.post("/teachers", async (req, res) => {
     res.status(400).json({ error: "name and username are required; monthly salary must be a non-negative integer when provided" });
     return;
   }
-  if (body.permissions?.facelessAttendance === true || body.permissions?.uploadStudyMaterial === true) {
+  if (
+    body.permissions?.facelessAttendance === true ||
+    body.permissions?.uploadStudyMaterial === true ||
+    body.permissions?.giveAssignment === true
+  ) {
     const session = await findAuthSession(bearerToken(req.get("authorization")));
     if (!session) {
       res.status(401).json({ error: "A valid administrator session is required to grant restricted teacher permissions" });
@@ -99,7 +103,8 @@ router.put("/teachers/:id", async (req, res) => {
   const touchesRestrictedPerm = Boolean(
     body.permissions && (
       Object.prototype.hasOwnProperty.call(body.permissions, "facelessAttendance") ||
-      Object.prototype.hasOwnProperty.call(body.permissions, "uploadStudyMaterial")
+      Object.prototype.hasOwnProperty.call(body.permissions, "uploadStudyMaterial") ||
+      Object.prototype.hasOwnProperty.call(body.permissions, "giveAssignment")
     ),
   );
   if (touchesRestrictedPerm) {
@@ -119,7 +124,11 @@ router.put("/teachers/:id", async (req, res) => {
   let changes = body;
   if (
     body.permissions &&
-    (body.permissions.facelessAttendance === undefined || body.permissions.uploadStudyMaterial === undefined)
+    (
+      body.permissions.facelessAttendance === undefined ||
+      body.permissions.uploadStudyMaterial === undefined ||
+      body.permissions.giveAssignment === undefined
+    )
   ) {
     const currentTeacher = (await getAdapter().teachers.list()).find(
       (teacher: any) => String(teacher.id) === req.params.id,
@@ -192,6 +201,35 @@ router.put("/teachers/:id/study-material-permission", async (req, res) => {
   }
   await adapter.teachers.update(req.params.id, {
     permissions: { ...(teacher.permissions ?? {}), uploadStudyMaterial: enabled },
+  });
+  res.json({ teacherId: req.params.id, enabled });
+});
+
+router.put("/teachers/:id/assignment-permission", async (req, res) => {
+  const session = await findAuthSession(bearerToken(req.get("authorization")));
+  if (!session) {
+    res.status(401).json({ error: "A valid administrator session is required" });
+    return;
+  }
+  if (session.role !== "admin") {
+    res.status(403).json({ error: "Only administrators can change teacher assignment permission" });
+    return;
+  }
+  const enabled = req.body?.enabled;
+  if (typeof enabled !== "boolean") {
+    res.status(400).json({ error: "enabled must be a boolean" });
+    return;
+  }
+  const adapter = getAdapter();
+  const teacher = (await adapter.teachers.list()).find(
+    (row: any) => String(row.id) === req.params.id,
+  );
+  if (!teacher) {
+    res.status(404).json({ error: "Teacher not found" });
+    return;
+  }
+  await adapter.teachers.update(req.params.id, {
+    permissions: { ...(teacher.permissions ?? {}), giveAssignment: enabled },
   });
   res.json({ teacherId: req.params.id, enabled });
 });

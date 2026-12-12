@@ -105,7 +105,7 @@ interface OverviewData {
   exams: any[];
   feeTypes: any[];
   classes: any[];
-  teachers: Array<{ id: string; name: string; subject: string; username: string; uploadStudyMaterial: boolean }>;
+  teachers: Array<{ id: string; name: string; subject: string; username: string; uploadStudyMaterial: boolean; giveAssignment: boolean }>;
   paymentConfig: AdminPaymentConfig | null;
   manualPayments: AdminManualPaymentItem[];
 }
@@ -457,6 +457,28 @@ export default function AdminStudentPortalScreen() {
     } catch (err: any) {
       setOverview((o) => ({ ...o, teachers: prev }));
       Alert.alert('Update Failed', err?.message || 'Could not update teacher study material permission.');
+    }
+  };
+
+  const toggleTeacherAssignmentPermission = async (teacherId: string, enabled: boolean) => {
+    const prev = overview.teachers;
+    setOverview((o) => ({
+      ...o,
+      teachers: o.teachers.map((t) => (t.id === teacherId ? { ...t, giveAssignment: enabled } : t)),
+    }));
+    try {
+      const res = await authenticatedFetch(`/teachers/${encodeURIComponent(teacherId)}/assignment-permission`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        throw new Error(err?.error || 'Could not update teacher permission');
+      }
+    } catch (err: any) {
+      setOverview((o) => ({ ...o, teachers: prev }));
+      Alert.alert('Update Failed', err?.message || 'Could not update teacher assignment permission.');
     }
   };
 
@@ -914,6 +936,44 @@ export default function AdminStudentPortalScreen() {
                         value={t.uploadStudyMaterial}
                         onValueChange={(v) => void toggleTeacherMaterialPermission(t.id, v)}
                         trackColor={{ false: '#CBD5E1', true: '#0D9488' }}
+                        thumbColor="#FFFFFF"
+                      />
+                    </View>
+                  </View>
+                ))
+              )}
+
+              {/* Teacher Assignment & Task Permissions */}
+              <Text style={[styles.sectionTitle, { color: colors.text, marginTop: 10 }]}>
+                Teacher Assignment &amp; Task Permissions
+              </Text>
+              <View style={[styles.infoBanner, { backgroundColor: '#EEF2FF', borderColor: '#C7D2FE' }]}>
+                <Feather name="clipboard" size={18} color="#4338CA" />
+                <Text style={[styles.infoBannerText, { color: '#312E81' }]}>
+                  Enable a teacher below to let them give assignments, tasks, and homework from the Teacher Panel directly to students.
+                </Text>
+              </View>
+              {overview.teachers.length === 0 ? (
+                <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                  <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>No teachers added yet.</Text>
+                </View>
+              ) : (
+                overview.teachers.map((t) => (
+                  <View key={`assign-${t.id}`} style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                    <View style={styles.permRow}>
+                      <View style={[styles.permIconBox, { backgroundColor: '#4F46E518' }]}>
+                        <Feather name="clipboard" size={18} color="#4F46E5" />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.cardTitle, { color: colors.text }]}>{t.name}</Text>
+                        <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>
+                          {t.subject || 'Teacher'} • {t.giveAssignment ? 'Can give assignments & tasks' : 'Assignments disabled'}
+                        </Text>
+                      </View>
+                      <Switch
+                        value={Boolean(t.giveAssignment)}
+                        onValueChange={(v) => void toggleTeacherAssignmentPermission(t.id, v)}
+                        trackColor={{ false: '#CBD5E1', true: '#4F46E5' }}
                         thumbColor="#FFFFFF"
                       />
                     </View>
