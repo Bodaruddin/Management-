@@ -15,7 +15,7 @@ import {
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Feather } from '@expo/vector-icons';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { useAuth } from '@/context/AuthContext';
@@ -24,7 +24,7 @@ import { useColors } from '@/hooks/useColors';
 
 type TabKey = 'permissions' | 'accounts' | 'results' | 'admit' | 'content';
 type ContentSubTab = 'materials' | 'homework' | 'notices' | 'routine' | 'holidays' | 'audit';
-type RequiredFeeScope = 'annual' | 'all_applicable' | 'selected_fee_types';
+type RequiredFeeScope = 'annual' | 'all_applicable' | 'selected_fee_types' | 'annual_and_selected';
 
 interface PermissionsState {
   allowViewResults: boolean;
@@ -92,6 +92,9 @@ interface OverviewData {
   notices: any[];
   routine: any[];
   holidays: any[];
+  exams: any[];
+  feeTypes: any[];
+  classes: any[];
 }
 
 const DEFAULT_PERMS: PermissionsState = {
@@ -164,13 +167,41 @@ const PERMISSION_ITEMS: Array<{
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
+function normalizeClassKeyClient(cls: unknown): string {
+  const raw = String(cls ?? '').trim().toLowerCase();
+  if (!raw) return '';
+  if (raw === 'all' || raw === 'all classes') return 'all';
+  return raw.replace(/^class\s+/i, '').trim();
+}
+
+function getExamClassLabel(exam: any): string {
+  if (Array.isArray(exam?.classSubjects) && exam.classSubjects.length > 0) {
+    const names = exam.classSubjects.map((cs: any) => String(cs?.class ?? '').trim()).filter(Boolean);
+    if (names.length > 0) return names.join(', ');
+  }
+  const c = String(exam?.class ?? '').trim();
+  return c || 'All Classes';
+}
+
+function formatScopeLabel(scope?: RequiredFeeScope, feeTypeCount = 0): string {
+  if (scope === 'selected_fee_types') return feeTypeCount > 0 ? `Selected Exam Fee (${feeTypeCount})` : 'Selected Exam Fee';
+  if (scope === 'annual_and_selected') return feeTypeCount > 0 ? `Annual + Exam Fee (${feeTypeCount})` : 'Annual + Exam Fee';
+  if (scope === 'all_applicable') return 'All School Fees';
+  return 'Annual Fee';
+}
+
 export default function AdminStudentPortalScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
+  const params = useLocalSearchParams<{ tab?: string; examId?: string }>();
   const { user, authenticatedFetch } = useAuth();
-  const { students, exams, classes, feeTypes } = useApp();
+  const { students, exams: appExams, classes: appClasses, feeTypes: appFeeTypes } = useApp();
 
-  const [tab, setTab] = useState<TabKey>('permissions');
+  const initialTab: TabKey =
+    params.tab === 'admit' || params.tab === 'accounts' || params.tab === 'results' || params.tab === 'content'
+      ? (params.tab as TabKey)
+      : 'permissions';
+  const [tab, setTab] = useState<TabKey>(initialTab);
   const [contentTab, setContentTab] = useState<ContentSubTab>('notices');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -187,6 +218,9 @@ export default function AdminStudentPortalScreen() {
     notices: [],
     routine: [],
     holidays: [],
+    exams: [],
+    feeTypes: [],
+    classes: [],
   });
 
   // Accounts tab state
@@ -201,7 +235,8 @@ export default function AdminStudentPortalScreen() {
   const [bulkPassword, setBulkPassword] = useState('student123');
 
   // Admit card tab state
-  const [selectedExamId, setSelectedExamId] = useState('');
+  const [selectedExamId, setSelectedExamId] = useState(typeof params.examId === 'string' ? params.examId : '');
+  const [admitExamPickerOpen, setAdmitExamPickerOpen] = useState(false);
   const [selectedAdmitClass, setSelectedAdmitClass] = useState('ALL');
   const [admitGenerated, setAdmitGenerated] = useState(true);
   const [admitPublished, setAdmitPublished] = useState(false);
@@ -232,12 +267,41 @@ export default function AdminStudentPortalScreen() {
   const [cEnd, setCEnd] = useState('09:45 AM');
   const [cTeacher, setCTeacher] = useState('');
 
+  const exams = useMemo(() => {
+    const byId = new Map<string, any>();
+    for (const ex of appExams) {
+      if (ex?.id !== undefined) byId.set(String(ex.id), ex);
+    }
+    for (const ex of overview.exams) {
+      if (ex?.id !== undefined) byId.set(String(ex.id), ex);
+    }
+    return Array.from(byId.values()).sort((a, b) => String(b?.date ?? '').localeCompare(String(a?.date ?? '')));
+  }, [appExams, overview.exams]);
+
+  const feeTypes = useMemo(() => {
+    const byId = new Map<string, any>();
+    for (const ft of appFeeTypes) {
+      if (ft?.id !== undefined) byId.set(String(ft.id), ft);
+    }
+    for (const ft of overview.feeTypes) {
+      if (ft?.id !== undefined) byId.set(String(ft.id), ft);
+    }
+    return Array.from(byId.values());
+  }, [appFeeTypes, overview.feeTypes]);
+
   const classNames = useMemo(() => {
     const set = new Set<string>();
-    classes.forEach((c: any) => { if (c?.name) set.add(String(c.name)); });
+    appClasses.forEach((c: any) => { if (c?.name) set.add(String(c.name)); });
+    overview.classes.forEach((c: any) => { if (c?.name) set.add(String(c.name)); });
     students.forEach((s: any) => { if (s?.class) set.add(String(s.class)); });
+    exams.forEach((ex: any) => {
+      if (Array.isArray(ex?.classSubjects)) {
+        ex.classSubjects.forEach((cs: any) => { if (cs?.class) set.add(String(cs.class)); });
+      }
+      if (ex?.class && normalizeClassKeyClient(ex.class) !== 'all') set.add(String(ex.class));
+    });
     return Array.from(set);
-  }, [classes, students]);
+  }, [appClasses, overview.classes, students, exams]);
 
   const loadOverview = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -258,6 +322,9 @@ export default function AdminStudentPortalScreen() {
         notices: Array.isArray(data.notices) ? data.notices : [],
         routine: Array.isArray(data.routine) ? data.routine : [],
         holidays: Array.isArray(data.holidays) ? data.holidays : [],
+        exams: Array.isArray(data.exams) ? data.exams : [],
+        feeTypes: Array.isArray(data.feeTypes) ? data.feeTypes : [],
+        classes: Array.isArray(data.classes) ? data.classes : [],
       });
     } catch (err: any) {
       Alert.alert('Load Error', err?.message || 'Unable to load Student Portal controls.');
@@ -272,17 +339,31 @@ export default function AdminStudentPortalScreen() {
   }, [loadOverview]);
 
   useEffect(() => {
-    if (!selectedExamId && exams.length > 0) {
+    if (params.tab === 'admit' || params.tab === 'accounts' || params.tab === 'results' || params.tab === 'content' || params.tab === 'permissions') {
+      setTab(params.tab as TabKey);
+    }
+    if (typeof params.examId === 'string' && params.examId.trim()) {
+      setSelectedExamId(params.examId.trim());
+    }
+  }, [params.tab, params.examId]);
+
+  useEffect(() => {
+    if (exams.length === 0) return;
+    const hasSelected = selectedExamId && exams.some((e: any) => String(e.id) === selectedExamId);
+    if (!hasSelected) {
       setSelectedExamId(String(exams[0].id));
+    }
+    if (!exExamId || !exams.some((e: any) => String(e.id) === exExamId)) {
       setExExamId(String(exams[0].id));
     }
-  }, [exams, selectedExamId]);
+  }, [exams, selectedExamId, exExamId]);
 
   // Sync admit card editor whenever selected exam/class changes
   useEffect(() => {
     if (!selectedExamId) return;
+    const targetCls = normalizeClassKeyClient(selectedAdmitClass);
     const match = overview.admitCardSettings.find(
-      (s) => s.examId === selectedExamId && s.className.toLowerCase() === selectedAdmitClass.toLowerCase(),
+      (s) => String(s.examId) === selectedExamId && normalizeClassKeyClient(s.className) === targetCls,
     );
     if (match) {
       setAdmitGenerated(match.generated);
@@ -465,6 +546,17 @@ export default function AdminStudentPortalScreen() {
   const saveAdmitPolicy = async () => {
     if (!selectedExamId) {
       Alert.alert('Select Exam', 'Please select an examination first.');
+      return;
+    }
+    if (
+      admitReqFee &&
+      (admitFeeScope === 'selected_fee_types' || admitFeeScope === 'annual_and_selected') &&
+      admitFeeTypeIds.length === 0
+    ) {
+      Alert.alert(
+        'Select Fee Type',
+        'Please select at least one required fee type for this exam (for example, Exam Fee), or choose another payment rule.',
+      );
       return;
     }
     setSaving(true);
@@ -836,40 +928,81 @@ export default function AdminStudentPortalScreen() {
           )}
 
           {/* ─── TAB 4: ADMIT CARDS & FEE CLEARANCE EXCEPTIONS ─── */}
-          {tab === 'admit' && (
+          {tab === 'admit' && (() => {
+            const selectedExamObj = exams.find((e: any) => String(e.id) === selectedExamId) ?? null;
+            const examAssignedClasses: string[] = [];
+            if (selectedExamObj) {
+              if (Array.isArray(selectedExamObj.classSubjects) && selectedExamObj.classSubjects.length > 0) {
+                selectedExamObj.classSubjects.forEach((cs: any) => {
+                  const c = String(cs?.class ?? '').trim();
+                  if (c && !examAssignedClasses.includes(c)) examAssignedClasses.push(c);
+                });
+              } else if (selectedExamObj.class && normalizeClassKeyClient(selectedExamObj.class) !== 'all') {
+                examAssignedClasses.push(String(selectedExamObj.class));
+              }
+            }
+            const targetClassOptions = Array.from(new Set(['ALL', ...examAssignedClasses, ...classNames]));
+            const selectedExamSettings = overview.admitCardSettings.filter((s) => String(s.examId) === selectedExamId);
+
+            return (
             <View style={styles.section}>
               <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-                <Text style={[styles.sectionTitle, { color: colors.text, marginBottom: 10 }]}>Admit Card Publishing & Fee Rules</Text>
+                <Text style={[styles.sectionTitle, { color: colors.text, marginBottom: 4 }]}>Admit Card Publishing & Per-Exam Fee Rules</Text>
+                <Text style={[styles.cardSub, { color: colors.mutedForeground, marginBottom: 12 }]}>
+                  Select each examination independently to publish admit cards and choose which fee payment must be cleared before students can download.
+                </Text>
 
                 <Text style={[styles.fieldLabel, { color: colors.mutedForeground }]}>Select Examination</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
-                  {exams.map((ex: any) => (
-                    <TouchableOpacity
-                      key={ex.id}
-                      style={[styles.chip, selectedExamId === String(ex.id) && styles.chipActive]}
-                      onPress={() => setSelectedExamId(String(ex.id))}
-                    >
-                      <Text style={[styles.chipText, selectedExamId === String(ex.id) && styles.chipTextActive]}>
-                        {ex.name}
+                {exams.length === 0 ? (
+                  <View style={[styles.emptyExamBox, { borderColor: colors.border, backgroundColor: colors.muted }]}>
+                    <Feather name="calendar" size={18} color="#64748B" />
+                    <Text style={[styles.cardSub, { color: colors.mutedForeground, flex: 1 }]}>
+                      No examinations found yet. Create an exam in the Exams tab first, then pull to refresh.
+                    </Text>
+                  </View>
+                ) : (
+                  <TouchableOpacity
+                    style={[styles.examPickerBtn, { borderColor: selectedExamObj ? '#4338CA' : colors.border, backgroundColor: colors.muted }]}
+                    onPress={() => setAdmitExamPickerOpen(true)}
+                    activeOpacity={0.82}
+                  >
+                    <View style={styles.examPickerIcon}>
+                      <Feather name="book-open" size={17} color="#4338CA" />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.examPickerTitle, { color: colors.text }]} numberOfLines={1}>
+                        {selectedExamObj ? selectedExamObj.name : 'Tap to select an examination…'}
                       </Text>
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
+                      <Text style={[styles.examPickerSub, { color: colors.mutedForeground }]} numberOfLines={1}>
+                        {selectedExamObj
+                          ? `${getExamClassLabel(selectedExamObj)} • ${selectedExamObj.date || 'Date TBA'}${selectedExamSettings.some((s) => s.published) ? ' • Published' : ' • Not Published'}`
+                          : `${exams.length} exam(s) available`}
+                      </Text>
+                    </View>
+                    <View style={styles.changePill}>
+                      <Text style={styles.changePillText}>Select</Text>
+                      <Feather name="chevron-down" size={14} color="#4338CA" />
+                    </View>
+                  </TouchableOpacity>
+                )}
 
-                <Text style={[styles.fieldLabel, { color: colors.mutedForeground, marginTop: 10 }]}>Target Class</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
-                  {['ALL', ...classNames].map((cls) => (
-                    <TouchableOpacity
-                      key={cls}
-                      style={[styles.chip, selectedAdmitClass === cls && styles.chipActive]}
-                      onPress={() => setSelectedAdmitClass(cls)}
-                    >
-                      <Text style={[styles.chipText, selectedAdmitClass === cls && styles.chipTextActive]}>
-                        {cls === 'ALL' ? 'All Classes' : cls}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
+                <Text style={[styles.fieldLabel, { color: colors.mutedForeground, marginTop: 12 }]}>Target Class</Text>
+                <View style={styles.wrapChips}>
+                  {targetClassOptions.map((cls) => {
+                    const active = normalizeClassKeyClient(selectedAdmitClass) === normalizeClassKeyClient(cls);
+                    return (
+                      <TouchableOpacity
+                        key={cls}
+                        style={[styles.chip, active && styles.chipActive]}
+                        onPress={() => setSelectedAdmitClass(cls)}
+                      >
+                        <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                          {cls === 'ALL' ? 'All Classes' : cls}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
 
                 <View style={styles.switchLine}>
                   <Text style={[styles.switchLabel, { color: colors.text }]}>Admit Card Generated</Text>
@@ -885,9 +1018,9 @@ export default function AdminStudentPortalScreen() {
                 </View>
                 <View style={styles.switchLine}>
                   <View style={{ flex: 1, paddingRight: 8 }}>
-                    <Text style={[styles.switchLabel, { color: colors.text }]}>Require Full Fee Clearance</Text>
+                    <Text style={[styles.switchLabel, { color: colors.text }]}>Require Payment Clearance for This Exam</Text>
                     <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>
-                      Live server check before every download; blocks partial payments.
+                      Verified live on the server for each exam before download; blocks unpaid or partial dues.
                     </Text>
                   </View>
                   <Switch value={admitReqFee} onValueChange={setAdmitReqFee} trackColor={{ false: '#CBD5E1', true: '#D97706' }} />
@@ -895,45 +1028,78 @@ export default function AdminStudentPortalScreen() {
 
                 {admitReqFee && (
                   <>
-                    <Text style={[styles.fieldLabel, { color: colors.mutedForeground, marginTop: 10 }]}>Required Fee Scope</Text>
-                    <View style={styles.scopeRow}>
+                    <Text style={[styles.fieldLabel, { color: colors.mutedForeground, marginTop: 10 }]}>Required Payment Scope for This Exam</Text>
+                    <View style={styles.scopeGrid}>
                       {([
-                        { id: 'annual', label: 'Annual Fee' },
-                        { id: 'all_applicable', label: 'All Applicable' },
-                        { id: 'selected_fee_types', label: 'Selected Types' },
-                      ] as Array<{ id: RequiredFeeScope; label: string }>).map((sc) => (
-                        <TouchableOpacity
-                          key={sc.id}
-                          style={[styles.scopeBtn, admitFeeScope === sc.id && styles.scopeBtnActive]}
-                          onPress={() => setAdmitFeeScope(sc.id)}
-                        >
-                          <Text style={[styles.scopeBtnText, admitFeeScope === sc.id && styles.scopeBtnTextActive]}>
-                            {sc.label}
-                          </Text>
-                        </TouchableOpacity>
-                      ))}
+                        { id: 'selected_fee_types', label: 'Selected Exam Fee(s)', sub: 'Only picked fee(s) for this exam' },
+                        { id: 'annual', label: 'Annual Fee', sub: 'Full annual tuition cleared' },
+                        { id: 'annual_and_selected', label: 'Annual + Exam Fee', sub: 'Both annual & selected fee(s)' },
+                        { id: 'all_applicable', label: 'All School Fees', sub: 'Annual + all additional fees' },
+                      ] as Array<{ id: RequiredFeeScope; label: string; sub: string }>).map((sc) => {
+                        const active = admitFeeScope === sc.id;
+                        return (
+                          <TouchableOpacity
+                            key={sc.id}
+                            style={[styles.scopeGridBtn, active && styles.scopeBtnActive]}
+                            onPress={() => setAdmitFeeScope(sc.id)}
+                            activeOpacity={0.82}
+                          >
+                            <Text style={[styles.scopeBtnText, active && styles.scopeBtnTextActive]}>
+                              {sc.label}
+                            </Text>
+                            <Text style={[styles.scopeBtnSub, active && { color: '#E0E7FF' }]} numberOfLines={2}>
+                              {sc.sub}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
                     </View>
 
-                    {admitFeeScope === 'selected_fee_types' && feeTypes.length > 0 && (
-                      <View style={styles.wrapChips}>
-                        {feeTypes.map((ft: any) => {
-                          const on = admitFeeTypeIds.includes(String(ft.id));
-                          return (
-                            <TouchableOpacity
-                              key={ft.id}
-                              style={[styles.chip, on && styles.chipActive]}
-                              onPress={() =>
-                                setAdmitFeeTypeIds((prev) =>
-                                  on ? prev.filter((x) => x !== String(ft.id)) : [...prev, String(ft.id)],
-                                )
-                              }
-                            >
-                              <Text style={[styles.chipText, on && styles.chipTextActive]}>
-                                {ft.name} (₹{ft.amount})
-                              </Text>
-                            </TouchableOpacity>
-                          );
-                        })}
+                    {(admitFeeScope === 'selected_fee_types' || admitFeeScope === 'annual_and_selected') && (
+                      <View style={{ marginTop: 10 }}>
+                        <Text style={[styles.fieldLabel, { color: colors.mutedForeground }]}>
+                          Select Required Fee Type(s) for {selectedExamObj?.name || 'This Exam'}
+                        </Text>
+                        {feeTypes.length === 0 ? (
+                          <View style={styles.warnBox}>
+                            <Feather name="alert-circle" size={15} color="#B45309" />
+                            <Text style={styles.warnText}>
+                              No fee types found yet. Create exam fees (e.g. Half Yearly Exam Fee) in Finance → Types first.
+                            </Text>
+                          </View>
+                        ) : (
+                          <View style={styles.feeTypeList}>
+                            {feeTypes.map((ft: any) => {
+                              const on = admitFeeTypeIds.includes(String(ft.id));
+                              return (
+                                <TouchableOpacity
+                                  key={ft.id}
+                                  style={[
+                                    styles.feeTypeRow,
+                                    { borderColor: on ? '#4338CA' : colors.border, backgroundColor: on ? '#EEF2FF' : colors.background },
+                                  ]}
+                                  onPress={() =>
+                                    setAdmitFeeTypeIds((prev) =>
+                                      on ? prev.filter((x) => x !== String(ft.id)) : [...prev, String(ft.id)],
+                                    )
+                                  }
+                                  activeOpacity={0.8}
+                                >
+                                  <View style={[styles.checkbox, on && styles.checkboxOn]}>
+                                    {on && <Feather name="check" size={12} color="#FFFFFF" />}
+                                  </View>
+                                  <View style={{ flex: 1 }}>
+                                    <Text style={[styles.feeTypeName, { color: on ? '#312E81' : colors.text }]}>{ft.name}</Text>
+                                    <Text style={[styles.feeTypeMeta, { color: colors.mutedForeground }]}>
+                                      {ft.category === 'annual' ? 'Annual Tuition' : 'Additional / Exam Fee'}
+                                    </Text>
+                                  </View>
+                                  <Text style={[styles.feeTypeAmt, { color: on ? '#4338CA' : colors.text }]}>₹{ft.amount}</Text>
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </View>
+                        )}
                       </View>
                     )}
 
@@ -949,10 +1115,57 @@ export default function AdminStudentPortalScreen() {
                   </>
                 )}
 
-                <TouchableOpacity style={[styles.primaryBtn, { marginTop: 14 }]} onPress={saveAdmitPolicy} disabled={saving}>
+                <TouchableOpacity style={[styles.primaryBtn, { marginTop: 14 }]} onPress={saveAdmitPolicy} disabled={saving || !selectedExamId}>
                   {saving ? <ActivityIndicator color="#FFF" /> : <Text style={styles.primaryBtnText}>Save Admit Card Policy</Text>}
                 </TouchableOpacity>
               </View>
+
+              {/* Saved Per-Exam Admit Card Policies Summary */}
+              {overview.admitCardSettings.length > 0 && (
+                <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border, gap: 8 }]}>
+                  <Text style={[styles.sectionTitle, { color: colors.text }]}>Configured Exam Admit Card Policies</Text>
+                  <Text style={[styles.cardSub, { color: colors.mutedForeground, marginBottom: 4 }]}>
+                    Tap any exam rule below to edit its publishing or payment clearance settings.
+                  </Text>
+                  {overview.admitCardSettings.map((pol) => {
+                    const exObj = exams.find((e: any) => String(e.id) === String(pol.examId));
+                    const isSelected = String(pol.examId) === selectedExamId && normalizeClassKeyClient(pol.className) === normalizeClassKeyClient(selectedAdmitClass);
+                    return (
+                      <TouchableOpacity
+                        key={`${pol.examId}_${pol.className}`}
+                        style={[
+                          styles.policyRow,
+                          { borderColor: isSelected ? '#4338CA' : colors.border, backgroundColor: isSelected ? '#EEF2FF' : colors.background },
+                        ]}
+                        onPress={() => {
+                          setSelectedExamId(String(pol.examId));
+                          setSelectedAdmitClass(pol.className || 'ALL');
+                        }}
+                        activeOpacity={0.82}
+                      >
+                        <View style={{ flex: 1 }}>
+                          <Text style={[styles.cardTitle, { color: colors.text }]} numberOfLines={1}>
+                            {exObj?.name || `Exam #${pol.examId}`}
+                          </Text>
+                          <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>
+                            {pol.className === 'ALL' ? 'All Classes' : pol.className} •{' '}
+                            {pol.requireFeeClearance
+                              ? formatScopeLabel(pol.requiredFeeScope, pol.requiredFeeTypeIds?.length || 0)
+                              : 'No Fee Lock'}
+                          </Text>
+                        </View>
+                        <View style={styles.policyBadges}>
+                          <View style={[styles.badge, { backgroundColor: pol.published && pol.generated ? '#DCFCE7' : '#F1F5F9' }]}>
+                            <Text style={[styles.badgeText, { color: pol.published && pol.generated ? '#166534' : '#475569' }]}>
+                              {pol.published && pol.generated ? 'Published' : 'Draft'}
+                            </Text>
+                          </View>
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              )}
 
               {/* Individual Student Fee Exceptions */}
               <View style={styles.rowBetween}>
@@ -997,7 +1210,8 @@ export default function AdminStudentPortalScreen() {
                   ))
               )}
             </View>
-          )}
+            );
+          })()}
 
           {/* ─── TAB 5: ACADEMIC CONTENT & AUDIT LOG ─── */}
           {tab === 'content' && (
@@ -1302,6 +1516,83 @@ export default function AdminStudentPortalScreen() {
         </View>
       </Modal>
 
+      {/* ─── MODAL: SELECT EXAMINATION FOR ADMIT CARD POLICY ─── */}
+      <Modal
+        visible={admitExamPickerOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAdmitExamPickerOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: colors.card, maxHeight: '82%' }]}>
+            <View style={styles.rowBetween}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.modalTitle, { color: colors.text }]}>Select Examination</Text>
+                <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>
+                  Choose an exam to configure admit card publishing & payment rules
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => setAdmitExamPickerOpen(false)}
+                style={[styles.iconBtn, { backgroundColor: colors.muted }]}
+              >
+                <Feather name="x" size={18} color={colors.text} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={{ marginTop: 12 }} contentContainerStyle={{ gap: 8 }}>
+              {exams.map((ex: any) => {
+                const isSelected = selectedExamId === String(ex.id);
+                const exPol = overview.admitCardSettings.find((s) => String(s.examId) === String(ex.id));
+                return (
+                  <TouchableOpacity
+                    key={ex.id}
+                    style={[
+                      styles.examModalRow,
+                      {
+                        borderColor: isSelected ? '#4338CA' : colors.border,
+                        backgroundColor: isSelected ? '#EEF2FF' : colors.background,
+                      },
+                    ]}
+                    onPress={() => {
+                      setSelectedExamId(String(ex.id));
+                      setAdmitExamPickerOpen(false);
+                    }}
+                    activeOpacity={0.82}
+                  >
+                    <View style={[styles.examPickerIcon, isSelected && { backgroundColor: '#4338CA' }]}>
+                      <Feather name="book-open" size={16} color={isSelected ? '#FFFFFF' : '#4338CA'} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.cardTitle, { color: colors.text }]} numberOfLines={1}>
+                        {ex.name}
+                      </Text>
+                      <Text style={[styles.cardSub, { color: colors.mutedForeground }]} numberOfLines={1}>
+                        {getExamClassLabel(ex)} • {ex.date || 'Date TBA'}
+                      </Text>
+                      <View style={styles.badgeRow}>
+                        <View style={[styles.badge, { backgroundColor: exPol?.published ? '#DCFCE7' : '#F1F5F9' }]}>
+                          <Text style={[styles.badgeText, { color: exPol?.published ? '#166534' : '#475569' }]}>
+                            {exPol
+                              ? `${exPol.published ? 'Published' : 'Draft'} • ${
+                                  exPol.requireFeeClearance
+                                    ? formatScopeLabel(exPol.requiredFeeScope, exPol.requiredFeeTypeIds?.length || 0)
+                                    : 'No Fee Lock'
+                                }`
+                              : 'Not Configured Yet'}
+                          </Text>
+                        </View>
+                      </View>
+                    </View>
+                    {isSelected && <Feather name="check-circle" size={19} color="#4338CA" />}
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
       {/* ─── MODAL: GRANT ADMIT CARD EXCEPTION ─── */}
       <Modal visible={exModalOpen} transparent animationType="fade" onRequestClose={() => setExModalOpen(false)}>
         <View style={styles.modalBackdrop}>
@@ -1312,10 +1603,12 @@ export default function AdminStudentPortalScreen() {
             </Text>
 
             <Text style={[styles.fieldLabel, { color: colors.mutedForeground }]}>Examination</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+            <ScrollView style={{ maxHeight: 100 }} contentContainerStyle={styles.wrapChips}>
               {exams.map((ex: any) => (
                 <TouchableOpacity key={ex.id} style={[styles.chip, exExamId === String(ex.id) && styles.chipActive]} onPress={() => setExExamId(String(ex.id))}>
-                  <Text style={[styles.chipText, exExamId === String(ex.id) && styles.chipTextActive]}>{ex.name}</Text>
+                  <Text style={[styles.chipText, exExamId === String(ex.id) && styles.chipTextActive]}>
+                    {ex.name} ({getExamClassLabel(ex)})
+                  </Text>
                 </TouchableOpacity>
               ))}
             </ScrollView>
@@ -1557,5 +1850,112 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'transparent',
     marginBottom: 4,
+  },
+  emptyExamBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+  },
+  examPickerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1.5,
+    borderRadius: 14,
+    padding: 11,
+  },
+  examPickerIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: '#EEF2FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  examPickerTitle: { fontSize: 14.5, fontWeight: '800' },
+  examPickerSub: { fontSize: 11.5, fontWeight: '600', marginTop: 1 },
+  changePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#EEF2FF',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  changePillText: { color: '#4338CA', fontSize: 11.5, fontWeight: '800' },
+  scopeGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 4,
+  },
+  scopeGridBtn: {
+    width: '48.5%',
+    paddingVertical: 10,
+    paddingHorizontal: 10,
+    borderRadius: 12,
+    borderWidth: 1.2,
+    borderColor: '#CBD5E1',
+    gap: 2,
+  },
+  scopeBtnSub: { fontSize: 10.5, fontWeight: '600', color: '#64748B' },
+  warnBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FEF3C7',
+    borderColor: '#FDE68A',
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 10,
+  },
+  warnText: { flex: 1, fontSize: 12, fontWeight: '700', color: '#92400E', lineHeight: 17 },
+  feeTypeList: { gap: 7, marginTop: 4 },
+  feeTypeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1.2,
+    borderRadius: 12,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+  },
+  checkbox: {
+    width: 20,
+    height: 20,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    borderColor: '#94A3B8',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#FFFFFF',
+  },
+  checkboxOn: {
+    backgroundColor: '#4338CA',
+    borderColor: '#4338CA',
+  },
+  feeTypeName: { fontSize: 13.5, fontWeight: '800' },
+  feeTypeMeta: { fontSize: 11, fontWeight: '600' },
+  feeTypeAmt: { fontSize: 13.5, fontWeight: '900' },
+  policyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1.2,
+    borderRadius: 13,
+    padding: 11,
+  },
+  policyBadges: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  examModalRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1.2,
+    borderRadius: 14,
+    padding: 11,
   },
 });

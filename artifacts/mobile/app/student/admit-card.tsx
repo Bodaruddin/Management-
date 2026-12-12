@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -23,7 +23,9 @@ import { downloadHtmlAsPdf } from '@/utils/pdfExport';
 
 export default function StudentAdmitCardScreen() {
   const colors = useColors();
-  const { authenticatedFetch } = useAuth();
+  const { user, authenticatedFetch } = useAuth();
+  const activeIdRef = useRef<string | undefined>(user?.id);
+  activeIdRef.current = user?.id;
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [offlineMeta, setOfflineMeta] = useState<{ offline: boolean; cachedAt?: string | null }>({ offline: false });
@@ -36,14 +38,26 @@ export default function StudentAdmitCardScreen() {
   });
 
   const load = useCallback(async (isRefresh = false) => {
-    if (isRefresh) setRefreshing(true);
-    else {
-      const cached = await readStudentCache('/student/admit-cards');
-      if (cached?.data && Array.isArray(cached.data.admitCards)) { setAdmitCards(cached.data.admitCards); setLoading(false); }
-      else setLoading(true);
+    const requestStudentId = user?.id;
+    if (!requestStudentId) return;
+    if (isRefresh) {
+      setRefreshing(true);
+    } else {
+      const cached = await readStudentCache('/student/admit-cards', requestStudentId);
+      if (activeIdRef.current !== requestStudentId) return;
+      if (cached?.data && Array.isArray(cached.data.admitCards)) {
+        setAdmitCards(cached.data.admitCards);
+        setLoading(false);
+      } else {
+        setAdmitCards([]);
+        setLoading(true);
+      }
     }
     setBlockedMsg(null);
-    const res = await studentApiFetch(authenticatedFetch, '/student/admit-cards');
+    const res = await studentApiFetch(authenticatedFetch, '/student/admit-cards', undefined, {
+      studentId: requestStudentId,
+    });
+    if (activeIdRef.current !== requestStudentId) return;
     if (res.ok && res.data) {
       setAdmitCards(Array.isArray(res.data.admitCards) ? res.data.admitCards : []);
       setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
@@ -54,9 +68,12 @@ export default function StudentAdmitCardScreen() {
     }
     setLoading(false);
     setRefreshing(false);
-  }, [authenticatedFetch]);
+  }, [authenticatedFetch, user?.id]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    setAdmitCards([]);
+    void load();
+  }, [user?.id, load]);
 
   const handleDownload = async (examId: string, examName: string) => {
     setDownloadingId(examId);
@@ -114,6 +131,8 @@ export default function StudentAdmitCardScreen() {
           admitCards.map((card) => {
             const cond = card.conditions || {};
             const fee = card.feeSummary || {};
+            const requiredItems: Array<{ label: string; required: number; paid: number; pending: number; cleared: boolean }> =
+              Array.isArray(fee.requiredItems) ? fee.requiredItems : [];
             const history: any[] = Array.isArray(fee.confirmedPayments) ? fee.confirmedPayments : (Array.isArray(fee.paymentHistory) ? fee.paymentHistory : []);
             const isFeeBlocked = !cond.feeCleared && card.requireFeeClearance;
 
@@ -177,16 +196,32 @@ export default function StudentAdmitCardScreen() {
                       color={cond.feeCleared ? '#059669' : '#D97706'}
                     />
                     <Text style={[styles.checkText, { color: colors.text }]}>
-                      Fee Clearance:{' '}
+                      Exam Payment Clearance:{' '}
                       {!card.requireFeeClearance
                         ? 'Not Required'
                         : cond.exceptionGranted && !fee.isCleared
                           ? `Special Admin Approval (${cond.exceptionApprovedBy || 'Admin'})`
                           : fee.isCleared
-                            ? 'Fully Paid'
+                            ? 'Payment Cleared'
                             : `Pending ${formatRupees(fee.pendingAmount)}`}
                     </Text>
                   </View>
+                  {card.requireFeeClearance && requiredItems.length > 0 && (
+                    <View style={styles.reqItemsWrap}>
+                      {requiredItems.map((item) => (
+                        <View key={item.label} style={styles.reqItemRow}>
+                          <Text style={styles.reqItemLabel} numberOfLines={1}>
+                            • {item.label}
+                          </Text>
+                          <Text style={[styles.reqItemVal, { color: item.cleared ? '#047857' : '#B45309' }]}>
+                            {item.cleared
+                              ? `${formatRupees(item.paid)} / ${formatRupees(item.required)} Paid`
+                              : `Paid ${formatRupees(item.paid)} • Due ${formatRupees(item.pending)}`}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  )}
                 </View>
 
                 {/* Status Banner */}
@@ -303,6 +338,16 @@ const styles = StyleSheet.create({
   checkList: { gap: 6, backgroundColor: '#F8FAFC', borderRadius: 14, padding: 12 },
   checkRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   checkText: { fontSize: 12.5, fontWeight: '700', flex: 1 },
+  reqItemsWrap: {
+    marginTop: 4,
+    paddingTop: 6,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: '#CBD5E1',
+    gap: 4,
+  },
+  reqItemRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  reqItemLabel: { fontSize: 11.5, fontWeight: '700', color: '#475569', flex: 1 },
+  reqItemVal: { fontSize: 11.5, fontWeight: '800' },
   readyBanner: {
     flexDirection: 'row',
     alignItems: 'center',

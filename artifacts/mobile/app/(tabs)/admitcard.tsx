@@ -17,6 +17,7 @@ import {
 import PDFSavedModal from "@/components/PDFSavedModal";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Feather } from "@expo/vector-icons";
+import { router } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import * as Haptics from "expo-haptics";
 import {
@@ -1136,6 +1137,29 @@ export default function AdmitCardScreen() {
                 </TouchableOpacity>
               </View>
             )}
+
+            {/* Quick link to Student Portal Per-Exam Publishing & Fee Clearance */}
+            <TouchableOpacity
+              style={st.portalRulesBtn}
+              onPress={() =>
+                router.push({
+                  pathname: "/admin-student-portal" as any,
+                  params: {
+                    tab: "admit",
+                    ...(selectedExam?.id ? { examId: String(selectedExam.id) } : {}),
+                  },
+                })
+              }
+              activeOpacity={0.82}
+            >
+              <Feather name="shield" size={15} color="#4338CA" />
+              <Text style={st.portalRulesTxt} numberOfLines={1}>
+                {selectedExam
+                  ? `Student Portal Publish & Fee Rules (${selectedExam.name})`
+                  : "Student Portal Admit Card Publish & Fee Rules"}
+              </Text>
+              <Feather name="chevron-right" size={15} color="#4338CA" />
+            </TouchableOpacity>
           </View>
 
           {/* ── Template Picker ──────────────────────────────────────────────── */}
@@ -1725,6 +1749,19 @@ const st = StyleSheet.create({
   },
   examInfoName: { fontSize: 13, fontWeight: "700", color: "#1e3a8a" },
   examInfoMeta: { fontSize: 11, color: "#64748B", marginTop: 2 },
+  portalRulesBtn: {
+    marginTop: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "#EEF2FF",
+    borderWidth: 1,
+    borderColor: "#C7D2FE",
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  portalRulesTxt: { flex: 1, fontSize: 12.5, fontWeight: "700", color: "#3730A3" },
   clearBtn: {
     width: 28,
     height: 28,
