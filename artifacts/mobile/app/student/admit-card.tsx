@@ -63,6 +63,7 @@ export default function StudentAdmitCardScreen() {
     try {
       const res = await studentApiFetch(authenticatedFetch, '/student/admit-cards', undefined, {
         studentId: requestStudentId,
+        allowCache: !isRefresh,
       });
       if (activeIdRef.current !== requestStudentId) return;
       if (res.ok && res.data) {

@@ -758,18 +758,13 @@ router.get("/student/admit-cards", async (req, res) => {
     return;
   }
 
-  const studentClassKey = normalizeClassKey(ctx.student.class);
   const myExams = examsAll
     .filter((e: any) => {
       if (examAppliesToClass(e, ctx.student.class)) return true;
-      // Also include any exam where Admin explicitly published an admit card for this student's class
-      const explicitClassSetting = admitSettings.find(
-        (s) =>
-          String(s.examId) === String(e.id) &&
-          normalizeClassKey(s.className) !== "all" &&
-          normalizeClassKey(s.className) === studentClassKey,
-      );
-      return Boolean(explicitClassSetting?.published);
+      // Also include any exam where Admin explicitly published an admit card
+      // for ALL classes or for this student's specific class.
+      const setting = findAdmitCardSetting(admitSettings, String(e.id), String(ctx.student.class));
+      return Boolean(setting?.published);
     })
     .sort((a: any, b: any) => String(b.date ?? "").localeCompare(String(a.date ?? "")));
 
@@ -870,14 +865,9 @@ router.get("/student/admit-cards/:examId/download", async (req, res) => {
   }
 
   const setting = findAdmitCardSetting(admitSettings, examId, String(ctx.student.class));
-  const exam = examsAll.find((e: any) => String(e.id) === examId);
-  const classExplicitlyPublished = Boolean(
-    setting &&
-      setting.published &&
-      normalizeClassKey(setting.className) !== "all" &&
-      normalizeClassKey(setting.className) === normalizeClassKey(ctx.student.class),
-  );
-  if (!exam || (!examAppliesToClass(exam, ctx.student.class) && !classExplicitlyPublished)) {
+  const exam = examsAll.find((e: any) => String(e.id).trim() === examId.trim());
+  const publishedForStudent = Boolean(setting && setting.published);
+  if (!exam || (!examAppliesToClass(exam, ctx.student.class) && !publishedForStudent)) {
     res.status(404).json({ error: "EXAM_NOT_FOUND", message: "Examination not found." });
     return;
   }
