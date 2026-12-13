@@ -1,16 +1,19 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Image,
   KeyboardAvoidingView,
   Modal,
+  NativeModules,
   Platform,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
+  TurboModuleRegistry,
   View,
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
@@ -43,6 +46,69 @@ function parseQueryParamsSafe(url: string): Record<string, string> {
     }
   }
   return out;
+}
+
+async function copyTextToClipboard(value: string): Promise<boolean> {
+  const clean = value.trim();
+  if (!clean) return false;
+
+  if (Platform.OS === 'web') {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(clean);
+        return true;
+      }
+      if (typeof document !== 'undefined') {
+        const el = document.createElement('textarea');
+        el.value = clean;
+        el.setAttribute('readonly', '');
+        el.style.position = 'fixed';
+        el.style.opacity = '0';
+        document.body.appendChild(el);
+        el.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(el);
+        return Boolean(ok);
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+  // Native (Android / iOS): try built-in React Native Clipboard TurboModule / NativeModule
+  try {
+    const turboClip: any =
+      typeof TurboModuleRegistry?.get === 'function'
+        ? TurboModuleRegistry.get('Clipboard')
+        : null;
+    if (typeof turboClip?.setString === 'function') {
+      turboClip.setString(clean);
+      return true;
+    }
+  } catch {
+    // try next fallback
+  }
+
+  try {
+    const nm: any = NativeModules;
+    if (typeof nm?.Clipboard?.setString === 'function') {
+      nm.Clipboard.setString(clean);
+      return true;
+    }
+    if (typeof nm?.RNCClipboard?.setString === 'function') {
+      nm.RNCClipboard.setString(clean);
+      return true;
+    }
+    if (typeof nm?.ExpoClipboard?.setStringAsync === 'function') {
+      await nm.ExpoClipboard.setStringAsync(clean);
+      return true;
+    }
+  } catch {
+    // fall through
+  }
+
+  return false;
 }
 
 export interface PayableFeeItem {
@@ -160,6 +226,14 @@ export default function StudentPayFeeModal({
   const [transactionId, setTransactionId] = useState('');
   const [payerNote, setPayerNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [copiedUpi, setCopiedUpi] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!visible) return;
@@ -177,7 +251,28 @@ export default function StudentPayFeeModal({
     else if (manualAvailable) setMethod('manual');
     setTransactionId('');
     setPayerNote('');
+    setCopiedUpi(false);
   }, [visible, payableItems, razorpayAvailable, manualAvailable]);
+
+  const handleCopyUpiId = async () => {
+    const upi = paymentConfig?.manualUpiId?.trim() ?? '';
+    if (!upi) return;
+    const copied = await copyTextToClipboard(upi);
+    if (copied) {
+      if (Platform.OS !== 'web') {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      }
+      setCopiedUpi(true);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedUpi(false), 2500);
+      return;
+    }
+    try {
+      await Share.share({ message: upi, title: 'School UPI ID' });
+    } catch {
+      Alert.alert('UPI ID', upi);
+    }
+  };
 
   const selectedItem = useMemo(
     () => payableItems.find((i) => i.key === selectedKey) || payableItems[0] || null,
@@ -519,9 +614,30 @@ export default function StudentPayFeeModal({
                       ) : upiFallbackUri ? (
                         <GeneratedUpiQr uri={upiFallbackUri} size={196} />
                       ) : null}
-                      {paymentConfig.manualUpiId ? (
-                        <View style={styles.upiBadge}>
-                          <Text style={styles.upiText} selectable>UPI ID: {paymentConfig.manualUpiId}</Text>
+                      {paymentConfig.manualUpiId?.trim() ? (
+                        <View style={styles.upiBox}>
+                          <View style={styles.upiInfoCol}>
+                            <Text style={styles.upiLabel}>UPI ID</Text>
+                            <Text style={styles.upiText} selectable>
+                              {paymentConfig.manualUpiId.trim()}
+                            </Text>
+                          </View>
+                          <TouchableOpacity
+                            style={[styles.copyUpiBtn, copiedUpi && styles.copyUpiBtnDone]}
+                            onPress={() => void handleCopyUpiId()}
+                            activeOpacity={0.8}
+                            accessibilityRole="button"
+                            accessibilityLabel="Copy UPI ID"
+                          >
+                            <Feather
+                              name={copiedUpi ? 'check' : 'copy'}
+                              size={14}
+                              color={copiedUpi ? '#FFFFFF' : '#15803D'}
+                            />
+                            <Text style={[styles.copyUpiBtnText, copiedUpi && styles.copyUpiBtnTextDone]}>
+                              {copiedUpi ? 'Copied' : 'Copy'}
+                            </Text>
+                          </TouchableOpacity>
                         </View>
                       ) : null}
                       {paymentConfig.manualInstructions ? (
@@ -644,8 +760,63 @@ const styles = StyleSheet.create({
   },
   payeeTitle: { fontSize: 13.5, fontWeight: '900', color: '#0F172A', textAlign: 'center' },
   qrImage: { width: 210, height: 210, borderRadius: 12 },
-  upiBadge: { backgroundColor: '#F0FDF4', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999 },
-  upiText: { fontSize: 12.5, fontWeight: '800', color: '#166534' },
+  upiBox: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    backgroundColor: '#F0FDF4',
+    borderColor: '#BBF7D0',
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+  },
+  upiInfoCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  upiLabel: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#15803D',
+    letterSpacing: 0.6,
+  },
+  upiText: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: '#14532D',
+    lineHeight: 19,
+    includeFontPadding: false,
+  },
+  copyUpiBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    backgroundColor: '#FFFFFF',
+    borderColor: '#86EFAC',
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    minHeight: 38,
+    flexShrink: 0,
+  },
+  copyUpiBtnDone: {
+    backgroundColor: '#15803D',
+    borderColor: '#15803D',
+  },
+  copyUpiBtnText: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#15803D',
+  },
+  copyUpiBtnTextDone: {
+    color: '#FFFFFF',
+  },
   qrInstructions: { fontSize: 12, color: '#475569', textAlign: 'center', lineHeight: 17 },
   primaryPayBtn: {
     flexDirection: 'row',
