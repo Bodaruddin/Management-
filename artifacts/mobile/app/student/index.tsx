@@ -19,7 +19,7 @@ import StudentBottomNav from '@/components/StudentBottomNav';
 import StudentOfflineBanner from '@/components/StudentOfflineBanner';
 import { StudentAvatar } from '@/components/StudentAvatar';
 import { StudentAccountSwitcherModal } from '@/components/StudentAccountSwitcherModal';
-import { formatClassLabel, readStudentCache, studentApiFetch } from '@/utils/studentApi';
+import { formatClassLabel, getStudentCacheAgeMs, peekStudentCache, readStudentCache, studentApiFetch } from '@/utils/studentApi';
 
 interface FeatureTile {
   key: string;
@@ -58,33 +58,43 @@ export default function StudentDashboardScreen() {
   const insets = useSafeAreaInsets();
   const { user, authenticatedFetch, savedStudentAccounts, syncActiveStudentMeta } = useAuth();
 
-  const [loading, setLoading] = useState(true);
+  const initialCachedDash = peekStudentCache('/student/dashboard', user?.id);
+  const [loading, setLoading] = useState(!initialCachedDash?.data);
   const [refreshing, setRefreshing] = useState(false);
-  const [dashboard, setDashboard] = useState<any>(null);
+  const [dashboard, setDashboard] = useState<any>(initialCachedDash?.data ?? null);
   const [offlineMeta, setOfflineMeta] = useState<{ offline: boolean; cachedAt?: string | null }>({ offline: false });
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const activeIdRef = useRef<string | undefined>(user?.id);
   activeIdRef.current = user?.id;
 
-  const loadDashboard = useCallback(async (isRefresh = false) => {
+  const loadDashboard = useCallback(async (mode: 'initial' | 'refresh' | 'silent' = 'initial') => {
     const requestStudentId = user?.id;
     if (!requestStudentId) return;
     let hasCachedData = false;
 
-    if (isRefresh) {
+    if (mode === 'refresh') {
       setRefreshing(true);
-    } else {
-      const cached = await readStudentCache('/student/dashboard', requestStudentId);
-      if (activeIdRef.current !== requestStudentId) return;
-      if (cached?.data) {
+    } else if (mode === 'initial') {
+      const mem = peekStudentCache('/student/dashboard', requestStudentId);
+      if (mem?.data) {
         hasCachedData = true;
-        setDashboard(cached.data);
+        setDashboard(mem.data);
         setLoading(false);
       } else {
-        setDashboard(null);
-        setLoading(true);
+        const cached = await readStudentCache('/student/dashboard', requestStudentId);
+        if (activeIdRef.current !== requestStudentId) return;
+        if (cached?.data) {
+          hasCachedData = true;
+          setDashboard(cached.data);
+          setLoading(false);
+        } else {
+          setDashboard(null);
+          setLoading(true);
+        }
       }
+    } else {
+      hasCachedData = true;
     }
     setErrorMsg(null);
     const res = await studentApiFetch(authenticatedFetch, '/student/dashboard', undefined, { studentId: requestStudentId });
@@ -106,7 +116,7 @@ export default function StudentDashboardScreen() {
       }
     } else {
       setOfflineMeta({ offline: true, cachedAt: null });
-      if (!hasCachedData && !isRefresh) {
+      if (!hasCachedData && mode === 'initial') {
         setErrorMsg(res.message || 'Unable to load dashboard right now.');
       }
     }
@@ -120,17 +130,25 @@ export default function StudentDashboardScreen() {
   useEffect(() => {
     if (user?.role === 'student') {
       initialDashDoneRef.current = false;
-      setDashboard(null);
-      void loadDashboard();
+      const mem = peekStudentCache('/student/dashboard', user?.id);
+      if (mem?.data) {
+        setDashboard(mem.data);
+        setLoading(false);
+      } else {
+        setDashboard(null);
+      }
+      void loadDashboard('initial');
     }
   }, [user?.role, user?.id, loadDashboard]);
 
   useFocusEffect(
     useCallback(() => {
       if (user?.role === 'student' && initialDashDoneRef.current) {
-        void loadDashboard(true);
+        if (getStudentCacheAgeMs('/student/dashboard', user?.id) > 12_000) {
+          void loadDashboard('silent');
+        }
       }
-    }, [user?.role, loadDashboard]),
+    }, [user?.role, user?.id, loadDashboard]),
   );
 
   const student = dashboard?.student ?? {
@@ -180,7 +198,7 @@ export default function StudentDashboardScreen() {
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ paddingBottom: 24 }}
         refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={() => void loadDashboard(true)} tintColor="#FFFFFF" />
+          <RefreshControl refreshing={refreshing} onRefresh={() => void loadDashboard('refresh')} tintColor="#FFFFFF" />
         }
       >
         <LinearGradient

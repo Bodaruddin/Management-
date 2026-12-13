@@ -16,6 +16,7 @@ import crypto from "node:crypto";
 import { logger } from "./logger.js";
 import { createPgAdapter } from "./pgAdapter.js";
 import { createFirebaseAdapter } from "./firebaseAdapter.js";
+import { withAdapterCache } from "./adapterCache.js";
 import { initPostgresSchema, initFirebaseSchema } from "./schemaInit.js";
 import type { DataAdapter } from "./adapter.js";
 
@@ -353,7 +354,7 @@ export async function initDbManager(): Promise<void> {
         managerStoreUrl = envUrl;
       }
       await pool.query("SELECT 1");
-      _activeAdapter = createPgAdapter(buildDrizzle(pool));
+      _activeAdapter = withAdapterCache(createPgAdapter(buildDrizzle(pool)));
       _activeId = "env";
       _activeName = getEnvironmentDatabaseName();
       _activeDbType = "postgresql";
@@ -391,7 +392,7 @@ async function activateConnectionInternal(
     const config: FirebaseConfig = JSON.parse(decrypt(conn.encryptedConfig));
     const firestore = await getOrCreateFirestore(conn.id, config);
     await initFirebaseSchema(firestore);
-    _activeAdapter = createFirebaseAdapter(firestore);
+    _activeAdapter = withAdapterCache(createFirebaseAdapter(firestore));
     _activeId = conn.id;
     _activeName = conn.name;
     _activeDbType = "firebase";
@@ -407,7 +408,7 @@ async function activateConnectionInternal(
     }
     await pool.query("SELECT 1");
     await initPostgresSchema(pool);
-    _activeAdapter = createPgAdapter(buildDrizzle(pool));
+    _activeAdapter = withAdapterCache(createPgAdapter(buildDrizzle(pool)));
     _activeId = conn.id;
     _activeName = conn.name;
     _activeDbType = "postgresql";

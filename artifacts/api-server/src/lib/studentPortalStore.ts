@@ -545,8 +545,12 @@ export async function saveStudyMaterialPdf(
   for (let i = 0; i < payload.cleanBase64.length; i += STUDY_MATERIAL_PDF_CHUNK_CHARS) {
     chunks.push(payload.cleanBase64.slice(i, i + STUDY_MATERIAL_PDF_CHUNK_CHARS));
   }
-  for (let i = 0; i < chunks.length; i++) {
-    await writeSetting(pdfChunkKey(materialId, i), { data: chunks[i] });
+  const BATCH = 6;
+  for (let start = 0; start < chunks.length; start += BATCH) {
+    const slice = chunks.slice(start, start + BATCH);
+    await Promise.all(
+      slice.map((data, offset) => writeSetting(pdfChunkKey(materialId, start + offset), { data })),
+    );
   }
   await writeSetting(pdfManifestKey(materialId), {
     materialId,
@@ -565,9 +569,12 @@ export async function getStudyMaterialPdf(materialId: string): Promise<StudyMate
   if (!manifest || manifest.deleted || !Number.isInteger(manifest.chunkCount) || manifest.chunkCount <= 0) {
     return null;
   }
+  const indices = Array.from({ length: manifest.chunkCount }, (_, i) => i);
+  const chunks = await Promise.all(
+    indices.map((i) => readSetting<any>(pdfChunkKey(materialId, i), null)),
+  );
   const parts: string[] = [];
-  for (let i = 0; i < manifest.chunkCount; i++) {
-    const chunk = await readSetting<any>(pdfChunkKey(materialId, i), null);
+  for (const chunk of chunks) {
     if (!chunk || typeof chunk.data !== "string") return null;
     parts.push(chunk.data);
   }
@@ -590,8 +597,11 @@ export async function deleteStudyMaterialPdf(materialId: string): Promise<void> 
   if (!isSafeMaterialId(materialId)) return;
   const manifest = await readSetting<any>(pdfManifestKey(materialId), null);
   const chunkCount = Number.isInteger(manifest?.chunkCount) ? manifest.chunkCount : 0;
-  for (let i = 0; i < chunkCount; i++) {
-    await writeSetting(pdfChunkKey(materialId, i), { deleted: true });
+  if (chunkCount > 0) {
+    const indices = Array.from({ length: chunkCount }, (_, i) => i);
+    await Promise.all(
+      indices.map((i) => writeSetting(pdfChunkKey(materialId, i), { deleted: true }).catch(() => undefined)),
+    );
   }
   if (manifest) {
     await writeSetting(pdfManifestKey(materialId), { deleted: true, chunkCount: 0 });

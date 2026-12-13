@@ -213,12 +213,40 @@ function formatScopeLabel(scope?: RequiredFeeScope, feeTypeCount = 0): string {
   return 'Annual Fee';
 }
 
+type AdminPortalSnapshot = {
+  adminId: string;
+  overview: OverviewData;
+};
+
+let cachedAdminPortalSnapshot: AdminPortalSnapshot | null = null;
+
+const EMPTY_OVERVIEW: OverviewData = {
+  permissions: DEFAULT_PERMS,
+  credentials: [],
+  examPublishing: {},
+  admitCardSettings: [],
+  admitCardExceptions: [],
+  auditLog: [],
+  materials: [],
+  homework: [],
+  notices: [],
+  routine: [],
+  holidays: [],
+  exams: [],
+  feeTypes: [],
+  classes: [],
+  teachers: [],
+};
+
 export default function AdminStudentPortalScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{ tab?: string; examId?: string }>();
   const { user, authenticatedFetch } = useAuth();
   const { students, exams: appExams, classes: appClasses, feeTypes: appFeeTypes } = useApp();
+  const adminId = user?.role === 'admin' ? String(user.id ?? '') : '';
+  const warmSnapshot =
+    adminId && cachedAdminPortalSnapshot?.adminId === adminId ? cachedAdminPortalSnapshot : null;
 
   const initialTab: TabKey =
     params.tab === 'admit' ||
@@ -229,26 +257,10 @@ export default function AdminStudentPortalScreen() {
       : 'permissions';
   const [tab, setTab] = useState<TabKey>(initialTab);
   const [contentTab, setContentTab] = useState<ContentSubTab>('notices');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!warmSnapshot);
   const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [overview, setOverview] = useState<OverviewData>({
-    permissions: DEFAULT_PERMS,
-    credentials: [],
-    examPublishing: {},
-    admitCardSettings: [],
-    admitCardExceptions: [],
-    auditLog: [],
-    materials: [],
-    homework: [],
-    notices: [],
-    routine: [],
-    holidays: [],
-    exams: [],
-    feeTypes: [],
-    classes: [],
-    teachers: [],
-  });
+  const [overview, setOverview] = useState<OverviewData>(warmSnapshot?.overview ?? EMPTY_OVERVIEW);
 
   // Accounts tab state
   const [studentSearch, setStudentSearch] = useState('');
@@ -333,14 +345,14 @@ export default function AdminStudentPortalScreen() {
     return Array.from(set);
   }, [appClasses, overview.classes, students, exams]);
 
-  const loadOverview = useCallback(async (isRefresh = false) => {
+  const loadOverview = useCallback(async (isRefresh = false, silent = false) => {
     if (isRefresh) setRefreshing(true);
-    else setLoading(true);
+    else if (!silent) setLoading(true);
     try {
       const res = await authenticatedFetch('/admin/student-portal/overview');
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || 'Could not load Student Portal settings');
-      setOverview({
+      const nextOverview: OverviewData = {
         permissions: { ...DEFAULT_PERMS, ...(data.permissions || {}) },
         credentials: Array.isArray(data.credentials) ? data.credentials : [],
         examPublishing: data.examPublishing || {},
@@ -356,18 +368,29 @@ export default function AdminStudentPortalScreen() {
         feeTypes: Array.isArray(data.feeTypes) ? data.feeTypes : [],
         classes: Array.isArray(data.classes) ? data.classes : [],
         teachers: Array.isArray(data.teachers) ? data.teachers : [],
-      });
+      };
+      setOverview(nextOverview);
+      if (adminId) {
+        cachedAdminPortalSnapshot = { adminId, overview: nextOverview };
+      }
     } catch (err: any) {
-      Alert.alert('Load Error', err?.message || 'Unable to load Student Portal controls.');
+      if (!silent) {
+        Alert.alert('Load Error', err?.message || 'Unable to load Student Portal controls.');
+      }
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [authenticatedFetch]);
+  }, [adminId, authenticatedFetch]);
 
   useEffect(() => {
-    void loadOverview();
-  }, [loadOverview]);
+    if (user?.role === 'admin') {
+      void loadOverview(false, Boolean(warmSnapshot));
+    } else {
+      cachedAdminPortalSnapshot = null;
+      setLoading(false);
+    }
+  }, [loadOverview, user?.role]);
 
   useEffect(() => {
     if (params.tab === 'payments') {

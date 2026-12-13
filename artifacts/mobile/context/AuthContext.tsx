@@ -93,7 +93,7 @@ const ADMIN_SESSION_KEY = '@school_admin_session';
 const LINKED_TEACHER_CACHE_KEY = '@school_linked_teacher_cache';
 export const AUTH_TOKEN_KEY = '@school_auth_session_token';
 const SAVED_STUDENT_ACCOUNTS_KEY = '@school_saved_student_accounts_v1';
-const SESSION_CHECK_INTERVAL_MS = 20_000;
+const SESSION_CHECK_INTERVAL_MS = 45_000;
 const SWITCH_REQUEST_TIMEOUT_MS = 4_500;
 const UPGRADE_REQUEST_TIMEOUT_MS = 6_000;
 

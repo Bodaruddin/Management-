@@ -22,7 +22,7 @@ import StudentPayFeeModal, {
   type PayableFeeItem,
   type StudentPaymentConfig,
 } from '@/components/StudentPayFeeModal';
-import { formatRupees, readStudentCache, studentApiFetch } from '@/utils/studentApi';
+import { formatRupees, getStudentCacheAgeMs, peekStudentCache, readStudentCache, studentApiFetch } from '@/utils/studentApi';
 import { buildStudentFeeReceiptHtml } from '@/utils/studentDocumentPdf';
 import { downloadHtmlAsPdf } from '@/utils/pdfExport';
 
@@ -56,13 +56,14 @@ export default function StudentFeesScreen() {
   const studentId = user?.id ? String(user.id) : undefined;
   const activeIdRef = useRef<string | undefined>(studentId);
   activeIdRef.current = studentId;
-  const hasDataRef = useRef(false);
+  const initialCached = peekStudentCache('/student/fees', studentId);
+  const hasDataRef = useRef(Boolean(initialCached?.data));
   const initialLoadDoneRef = useRef(false);
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialCached?.data);
   const [refreshing, setRefreshing] = useState(false);
   const [offlineMeta, setOfflineMeta] = useState<{ offline: boolean; cachedAt?: string | null }>({ offline: false });
-  const [data, setData] = useState<any>(null);
+  const [data, setData] = useState<any>(initialCached?.data ?? null);
   const [blockedMsg, setBlockedMsg] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [payModalOpen, setPayModalOpen] = useState(false);
@@ -72,26 +73,33 @@ export default function StudentFeesScreen() {
   });
 
   const load = useCallback(
-    async (isRefresh = false) => {
+    async (isRefresh = false, silent = false) => {
       const reqId = studentId;
       if (!reqId) {
         setLoading(false);
         setRefreshing(false);
         return;
       }
-      if (isRefresh) {
+      if (isRefresh && !silent) {
         setRefreshing(true);
-      } else {
-        const cached = await readStudentCache('/student/fees', reqId);
-        if (activeIdRef.current !== reqId) return;
-        if (cached?.data) {
-          setData(cached.data);
+      } else if (!isRefresh) {
+        const mem = peekStudentCache('/student/fees', reqId);
+        if (mem?.data) {
+          setData(mem.data);
           hasDataRef.current = true;
           setLoading(false);
         } else {
-          setData(null);
-          hasDataRef.current = false;
-          setLoading(true);
+          const cached = await readStudentCache('/student/fees', reqId);
+          if (activeIdRef.current !== reqId) return;
+          if (cached?.data) {
+            setData(cached.data);
+            hasDataRef.current = true;
+            setLoading(false);
+          } else {
+            setData(null);
+            hasDataRef.current = false;
+            setLoading(true);
+          }
         }
       }
       setBlockedMsg(null);
@@ -132,10 +140,10 @@ export default function StudentFeesScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      if (initialLoadDoneRef.current) {
-        void load(true);
+      if (initialLoadDoneRef.current && getStudentCacheAgeMs('/student/fees', studentId) > 2_000) {
+        void load(true, true);
       }
-    }, [load]),
+    }, [load, studentId]),
   );
 
   const handleReceipt = async (payment: any) => {

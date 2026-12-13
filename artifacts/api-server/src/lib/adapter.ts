@@ -18,6 +18,9 @@ export interface DataAdapter {
   };
   students: {
     list(includeGraduated?: boolean): Promise<any[]>;
+    getById(id: string): Promise<any | null>;
+    listByClassLite(className: string, includeGraduated?: boolean): Promise<any[]>;
+    findByAdmissionNo(admissionNo: string): Promise<any | null>;
     create(data: any): Promise<any>;
     update(id: string, data: any): Promise<any | null>;
     delete(id: string): Promise<void>;
@@ -25,6 +28,8 @@ export interface DataAdapter {
   };
   teachers: {
     list(): Promise<any[]>;
+    getById(id: string): Promise<any | null>;
+    listLite(): Promise<any[]>;
     create(data: any): Promise<any>;
     update(id: string, data: any): Promise<any | null>;
     delete(id: string): Promise<void>;
@@ -40,6 +45,7 @@ export interface DataAdapter {
   };
   attendance: {
     list(): Promise<any[]>;
+    listByStudent(studentId: string): Promise<any[]>;
     bulkUpsert(date: string, cls: string, records: any[]): Promise<any[]>;
     /** Replace only system-generated holiday rows for one date, preserving manual attendance. */
     reconcileGeneratedHolidays(date: string, records: any[]): Promise<void>;
@@ -70,6 +76,7 @@ export interface DataAdapter {
   };
   feeRecords: {
     list(): Promise<any[]>;
+    listByStudent(studentId: string): Promise<any[]>;
     create(data: any): Promise<any>;
     update(id: string, data: any): Promise<any | null>;
     delete(id: string): Promise<void>;
@@ -166,6 +173,8 @@ export interface DataAdapter {
   };
   examResults: {
     list(): Promise<any[]>;
+    listByStudent(studentId: string): Promise<any[]>;
+    listByExam(examId: string): Promise<any[]>;
     create(data: any): Promise<any>;
     bulkUpsert(results: any[]): Promise<any[]>;
     /** Replace marks for a single subject without touching other subjects' marks. */
