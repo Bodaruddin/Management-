@@ -1463,7 +1463,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const updateStudent = useCallback(async (id: string, s: Partial<Student>) => {
     setState(prev => ({ ...prev, students: prev.students.map(x => x.id === id ? { ...x, ...s } : x) }));
-    await queuedPut(`/students/${id}`, s);
+    const result = await queuedPut<any>(`/students/${id}`, s);
+    if (!result.queued && result.data) {
+      const saved = mapStudent(result.data);
+      setState(prev => ({
+        ...prev,
+        students: prev.students.map(x => x.id === id ? saved : x),
+      }));
+    }
   }, [queuedPut]);
 
   const deleteStudent = useCallback((id: string) => {

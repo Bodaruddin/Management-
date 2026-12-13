@@ -558,6 +558,8 @@ router.get("/student/profile", async (req, res) => {
   if (!ctx) return;
   const { student, credential } = ctx;
   const avatarId = await getStudentAvatarId(String(student.id));
+  const rawGender = typeof student.gender === "string" ? student.gender.trim() : "";
+  const rawCaste = typeof student.caste === "string" ? student.caste.trim() : "";
   const profilePayload = {
     id: String(student.id),
     studentLoginId: credential.studentLoginId,
@@ -569,7 +571,8 @@ router.get("/student/profile", async (req, res) => {
     rollNumber: String(student.rollNumber ?? ""),
     admissionNo: String(student.admissionNo ?? ""),
     dateOfBirth: String(student.dateOfBirth ?? ""),
-    gender: String(student.gender ?? ""),
+    gender: rawGender,
+    caste: rawCaste,
     mobileNumber: String(student.mobileNumber ?? ""),
     phone: String(student.mobileNumber ?? ""),
     address: String(student.address ?? ""),
@@ -578,6 +581,7 @@ router.get("/student/profile", async (req, res) => {
     status: String(student.status ?? "active"),
     academicSession: getCurrentAcademicSession(),
   };
+  res.setHeader("Cache-Control", "no-store");
   res.json({
     student: profilePayload,
     profile: profilePayload,

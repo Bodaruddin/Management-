@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS students (
   date_of_birth TEXT NOT NULL DEFAULT '',
   address       TEXT,
   photo         TEXT,
+  gender        TEXT,
+  caste         TEXT,
   annual_fee    INTEGER,
   discount_type TEXT,
   discount_value INTEGER,
@@ -39,10 +41,12 @@ CREATE TABLE IF NOT EXISTS students (
   created_at    TIMESTAMPTZ DEFAULT NOW() NOT NULL
 );
 
--- Idempotent column additions for databases created before sections/admission_no/status were added
+-- Idempotent column additions for databases created before sections/admission_no/status/gender/caste were added
 ALTER TABLE students ADD COLUMN IF NOT EXISTS section TEXT;
 ALTER TABLE students ADD COLUMN IF NOT EXISTS admission_no TEXT;
 ALTER TABLE students ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
+ALTER TABLE students ADD COLUMN IF NOT EXISTS gender TEXT;
+ALTER TABLE students ADD COLUMN IF NOT EXISTS caste TEXT;
 
 CREATE TABLE IF NOT EXISTS alumni (
   id             TEXT PRIMARY KEY DEFAULT gen_random_uuid(),
