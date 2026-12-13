@@ -14,6 +14,7 @@ const KEYS = {
   HOMEWORK_SUBMISSIONS: "student_homework_submissions",
   CLASS_ROUTINES: "student_class_routines",
   NOTICES: "student_school_notices",
+  NOTICE_READ_STATE: "student_notice_read_state",
   HOLIDAYS: "student_school_holidays",
   DOCUMENT_BRANDING: "document_branding",
   AVATARS: "student_portal_avatars",
@@ -654,6 +655,71 @@ export async function addSystemNotice(notice: Omit<SchoolNotice, "id" | "created
   notices.unshift(created);
   await saveSchoolNotices(notices.slice(0, 200));
   return created;
+}
+
+export interface StudentNoticeReadRecord {
+  seenIds: string[];
+  lastSeenAt: string;
+}
+
+const MAX_SEEN_NOTICE_IDS_PER_STUDENT = 250;
+
+async function getStudentNoticeReadMap(): Promise<Record<string, StudentNoticeReadRecord>> {
+  const raw = await readSetting<unknown>(KEYS.NOTICE_READ_STATE, {});
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  return raw as Record<string, StudentNoticeReadRecord>;
+}
+
+export async function getStudentSeenNoticeIds(studentId: string): Promise<Set<string>> {
+  const key = String(studentId || "").trim();
+  if (!key) return new Set();
+  const map = await getStudentNoticeReadMap();
+  const rec = map[key];
+  if (!rec || !Array.isArray(rec.seenIds)) return new Set();
+  return new Set(
+    rec.seenIds
+      .map((id) => String(id || "").trim())
+      .filter(Boolean),
+  );
+}
+
+export async function markStudentNoticesSeen(
+  studentId: string,
+  noticeIds: string[],
+): Promise<StudentNoticeReadRecord> {
+  const key = String(studentId || "").trim();
+  const now = new Date().toISOString();
+  if (!key) return { seenIds: [], lastSeenAt: now };
+
+  const incoming = noticeIds
+    .map((id) => String(id || "").trim())
+    .filter(Boolean);
+
+  const map = await getStudentNoticeReadMap();
+  const existing = Array.isArray(map[key]?.seenIds)
+    ? map[key].seenIds.map((id) => String(id || "").trim()).filter(Boolean)
+    : [];
+
+  const mergedSet = new Set(existing);
+  let changed = !map[key];
+  for (const id of incoming) {
+    if (!mergedSet.has(id)) {
+      mergedSet.add(id);
+      changed = true;
+    }
+  }
+
+  const mergedList = Array.from(mergedSet).slice(-MAX_SEEN_NOTICE_IDS_PER_STUDENT);
+  const record: StudentNoticeReadRecord = {
+    seenIds: mergedList,
+    lastSeenAt: now,
+  };
+
+  if (changed) {
+    map[key] = record;
+    await writeSetting(KEYS.NOTICE_READ_STATE, map);
+  }
+  return record;
 }
 
 export async function getSchoolHolidays(): Promise<SchoolHoliday[]> {

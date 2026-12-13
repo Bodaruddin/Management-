@@ -20,6 +20,11 @@ import StudentOfflineBanner from '@/components/StudentOfflineBanner';
 import { StudentAvatar } from '@/components/StudentAvatar';
 import { StudentAccountSwitcherModal } from '@/components/StudentAccountSwitcherModal';
 import { formatClassLabel, getStudentCacheAgeMs, peekStudentCache, readStudentCache, studentApiFetch } from '@/utils/studentApi';
+import {
+  loadLocalStudentSeenNoticeIds,
+  peekLocalStudentSeenNoticeIds,
+  subscribeStudentSeenNotices,
+} from '@/utils/studentNoticeReadState';
 
 interface FeatureTile {
   key: string;
@@ -65,8 +70,10 @@ export default function StudentDashboardScreen() {
   const [offlineMeta, setOfflineMeta] = useState<{ offline: boolean; cachedAt?: string | null }>({ offline: false });
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [seenNoticeIds, setSeenNoticeIds] = useState<Set<string>>(() => peekLocalStudentSeenNoticeIds(user?.id));
   const activeIdRef = useRef<string | undefined>(user?.id);
   activeIdRef.current = user?.id;
+  const syncedOfflineSeenRef = useRef<string>('');
 
   const loadDashboard = useCallback(async (mode: 'initial' | 'refresh' | 'silent' = 'initial') => {
     const requestStudentId = user?.id;
@@ -128,6 +135,28 @@ export default function StudentDashboardScreen() {
   const initialDashDoneRef = useRef(false);
 
   useEffect(() => {
+    const sid = user?.id;
+    setSeenNoticeIds(peekLocalStudentSeenNoticeIds(sid));
+    let cancelled = false;
+    if (sid) {
+      void loadLocalStudentSeenNoticeIds(sid).then((loaded) => {
+        if (!cancelled && activeIdRef.current === sid) {
+          setSeenNoticeIds(loaded);
+        }
+      });
+    }
+    const unsubscribe = subscribeStudentSeenNotices((updatedStudentId) => {
+      if (updatedStudentId === activeIdRef.current) {
+        setSeenNoticeIds(peekLocalStudentSeenNoticeIds(updatedStudentId));
+      }
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [user?.id]);
+
+  useEffect(() => {
     if (user?.role === 'student') {
       initialDashDoneRef.current = false;
       const mem = peekStudentCache('/student/dashboard', user?.id);
@@ -143,13 +172,50 @@ export default function StudentDashboardScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      if (user?.role === 'student' && initialDashDoneRef.current) {
-        if (getStudentCacheAgeMs('/student/dashboard', user?.id) > 12_000) {
+      if (user?.role === 'student') {
+        const sid = user?.id;
+        setSeenNoticeIds(peekLocalStudentSeenNoticeIds(sid));
+        const mem = peekStudentCache('/student/dashboard', sid);
+        if (mem?.data) {
+          setDashboard(mem.data);
+        }
+        if (sid) {
+          void loadLocalStudentSeenNoticeIds(sid).then((loaded) => {
+            if (activeIdRef.current === sid) {
+              setSeenNoticeIds(loaded);
+            }
+          });
+        }
+        if (initialDashDoneRef.current && getStudentCacheAgeMs('/student/dashboard', sid) > 12_000) {
           void loadDashboard('silent');
         }
       }
     }, [user?.role, user?.id, loadDashboard]),
   );
+
+  // If the student viewed notices while offline, silently sync those seen IDs to the server
+  useEffect(() => {
+    const sid = user?.id;
+    if (!sid || offlineMeta.offline) return;
+    const serverUnread: string[] = Array.isArray(dashboard?.summary?.unreadNoticeIds)
+      ? dashboard.summary.unreadNoticeIds.map((id: any) => String(id))
+      : [];
+    const locallySeenButServerUnread = serverUnread.filter((id) => seenNoticeIds.has(id));
+    if (locallySeenButServerUnread.length === 0) return;
+    const syncKey = `${sid}:${locallySeenButServerUnread.join(',')}`;
+    if (syncedOfflineSeenRef.current === syncKey) return;
+    syncedOfflineSeenRef.current = syncKey;
+    void studentApiFetch(
+      authenticatedFetch,
+      '/student/notices/mark-seen',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ noticeIds: locallySeenButServerUnread }),
+      },
+      { studentId: sid, allowCache: false },
+    );
+  }, [user?.id, offlineMeta.offline, dashboard?.summary?.unreadNoticeIds, seenNoticeIds, authenticatedFetch]);
 
   const student = dashboard?.student ?? {
     name: user?.name ?? 'Student',
@@ -170,7 +236,17 @@ export default function StudentDashboardScreen() {
   const attendancePct = typeof summary.attendancePercentage === 'number' ? summary.attendancePercentage : null;
   const totalClasses = typeof summary.totalClasses === 'number' ? summary.totalClasses : null;
   const performancePct = typeof summary.overallPerformance === 'number' ? summary.overallPerformance : null;
-  const unreadNotices = Number(summary.noticesCount ?? 0);
+  const unreadNotices = (() => {
+    const serverUnreadIds: string[] | null = Array.isArray(summary.unreadNoticeIds)
+      ? summary.unreadNoticeIds.map((id: any) => String(id))
+      : Array.isArray(summary.activeNoticeIds)
+        ? summary.activeNoticeIds.map((id: any) => String(id))
+        : null;
+    if (serverUnreadIds !== null) {
+      return serverUnreadIds.filter((id) => !seenNoticeIds.has(id)).length;
+    }
+    return Math.max(0, Number(summary.unreadNoticesCount ?? summary.noticesCount ?? 0));
+  })();
 
   const features: FeatureTile[] = [
     { key: 'attendance', label: 'My\nAttendance', icon: 'users', gradient: ['#38BDF8', '#1D4ED8'], tint: '#2563EB', route: '/student/attendance', locked: perms.allowViewAttendance === false },

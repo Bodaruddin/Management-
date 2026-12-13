@@ -195,6 +195,61 @@ export async function patchStudentAvatarInCache(
   );
 }
 
+export async function patchStudentNoticesSeenInCache(
+  studentId: string,
+  seenNoticeIds: string[],
+  markAllClear = false,
+): Promise<void> {
+  if (!studentId) return;
+  const seenSet = new Set(seenNoticeIds.map((id) => String(id || '').trim()).filter(Boolean));
+  const applyPatch = (data: any) => {
+    if (!data || typeof data !== 'object' || !data.summary || typeof data.summary !== 'object') {
+      return data;
+    }
+    const prevSummary = data.summary;
+    let nextUnreadIds: string[];
+    if (markAllClear) {
+      nextUnreadIds = [];
+    } else if (Array.isArray(prevSummary.unreadNoticeIds)) {
+      nextUnreadIds = prevSummary.unreadNoticeIds
+        .map((id: any) => String(id))
+        .filter((id: string) => !seenSet.has(id));
+    } else if (Array.isArray(prevSummary.activeNoticeIds)) {
+      nextUnreadIds = prevSummary.activeNoticeIds
+        .map((id: any) => String(id))
+        .filter((id: string) => !seenSet.has(id));
+    } else {
+      nextUnreadIds = [];
+    }
+
+    return {
+      ...data,
+      summary: {
+        ...prevSummary,
+        noticesCount: nextUnreadIds.length,
+        unreadNoticesCount: nextUnreadIds.length,
+        unreadNoticeIds: nextUnreadIds,
+      },
+    };
+  };
+
+  try {
+    const key = buildCacheKey(studentId, '/student/dashboard');
+    const memHit = memoryCache.get(key);
+    if (memHit?.data) {
+      memoryCache.set(key, { ...memHit, data: applyPatch(memHit.data) });
+    }
+    const raw = await AsyncStorage.getItem(key);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (!parsed?.data) return;
+    parsed.data = applyPatch(parsed.data);
+    await AsyncStorage.setItem(key, JSON.stringify(parsed));
+  } catch {
+    // ignore best-effort cache patch
+  }
+}
+
 export async function clearAllStudentCaches(): Promise<void> {
   memoryCache.clear();
   inflightGets.clear();

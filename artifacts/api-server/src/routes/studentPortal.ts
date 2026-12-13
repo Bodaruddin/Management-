@@ -33,8 +33,10 @@ import {
   getSchoolNotices,
   getStudentAvatarId,
   getStudentCredentials,
+  getStudentSeenNoticeIds,
   isValidStudentAvatarId,
   getStudentPermissions,
+  markStudentNoticesSeen,
   deleteStudyMaterialPdf,
   getStudyMaterialPdf,
   getStudyMaterials,
@@ -410,6 +412,52 @@ router.post("/student/auth/change-password", async (req, res) => {
   res.json({ success: true });
 });
 
+function filterNoticesForStudent<T extends { targetClass: string }>(notices: T[], studentClass: unknown): T[] {
+  const cls = String(studentClass ?? "").toLowerCase();
+  return notices.filter((n) => n.targetClass === "ALL" || n.targetClass.toLowerCase() === cls);
+}
+
+function buildStudentDynamicFeeNotices(
+  student: any,
+  feeSummary: ReturnType<typeof calculateStudentFeeClearance> | null,
+): Array<{
+  id: string;
+  title: string;
+  body: string;
+  category: string;
+  targetClass: string;
+  createdBy: string;
+  createdAt: string;
+}> {
+  if (!feeSummary || feeSummary.totalApplicableFees <= 0) return [];
+  if (feeSummary.pendingAmount > 0) {
+    const pendingRounded = Math.round(feeSummary.pendingAmount);
+    return [
+      {
+        id: `live_fee_pending_${pendingRounded}`,
+        title: "Fee Payment Pending",
+        body: `You have ₹${feeSummary.pendingAmount.toLocaleString("en-IN")} pending out of ₹${feeSummary.totalApplicableFees.toLocaleString("en-IN")}. Clear dues to keep admit card downloads unlocked.`,
+        category: "fee",
+        targetClass: String(student.class ?? ""),
+        createdBy: "Fee Department",
+        createdAt: new Date().toISOString(),
+      },
+    ];
+  }
+  const totalRounded = Math.round(feeSummary.totalApplicableFees);
+  return [
+    {
+      id: `live_fee_paid_${totalRounded}`,
+      title: "Fees Fully Paid",
+      body: `All applicable fees (₹${feeSummary.totalApplicableFees.toLocaleString("en-IN")}) are fully cleared. Thank you!`,
+      category: "fee",
+      targetClass: String(student.class ?? ""),
+      createdBy: "Fee Department",
+      createdAt: new Date().toISOString(),
+    },
+  ];
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // 2. STUDENT PORTAL ENDPOINTS (STRICT SELF-DATA ISOLATION + BACKEND PERMISSIONS)
 // ═════════════════════════════════════════════════════════════════════════════
@@ -434,6 +482,7 @@ router.get("/student/dashboard", async (req, res) => {
     holidays,
     branding,
     avatarId,
+    seenNoticeIds,
   ] = await Promise.all([
     permissions.allowViewAttendance ? getAdapter().attendance.listByStudent(studentId) : Promise.resolve([]),
     getAdapter().exams.list(),
@@ -447,6 +496,7 @@ router.get("/student/dashboard", async (req, res) => {
     getSchoolHolidays(),
     getDocumentBranding(),
     getStudentAvatarId(studentId),
+    getStudentSeenNoticeIds(studentId),
   ]);
 
   // Attendance summary (only if allowed)
@@ -505,9 +555,13 @@ router.get("/student/dashboard", async (req, res) => {
     ? calculateStudentFeeClearance(student, feeRecordsAll, feeTypesAll)
     : null;
 
-  const classNotices = notices.filter(
-    (n) => n.targetClass === "ALL" || n.targetClass.toLowerCase() === String(student.class).toLowerCase(),
-  );
+  const classNotices = filterNoticesForStudent(notices, student.class);
+  const dynamicFeeNotices = buildStudentDynamicFeeNotices(student, feeSummary);
+  const activeNoticeIds = [
+    ...dynamicFeeNotices.map((n) => String(n.id)),
+    ...classNotices.map((n) => String(n.id)),
+  ];
+  const unreadNoticeIds = activeNoticeIds.filter((id) => !seenNoticeIds.has(id));
   const classHomework = homework.filter(
     (h) => h.className === "ALL" || h.className.toLowerCase() === String(student.class).toLowerCase(),
   );
@@ -541,7 +595,11 @@ router.get("/student/dashboard", async (req, res) => {
       overallPerformance,
       publishedResultsCount,
       upcomingExamsCount: upcomingExams.length,
-      noticesCount: classNotices.length + (feeSummary && feeSummary.pendingAmount > 0 ? 1 : 0),
+      noticesCount: unreadNoticeIds.length,
+      unreadNoticesCount: unreadNoticeIds.length,
+      totalNoticesCount: activeNoticeIds.length,
+      activeNoticeIds,
+      unreadNoticeIds,
       homeworkCount: classHomework.length,
       materialsCount: classMaterials.length,
       holidaysCount: holidays.length,
@@ -1875,47 +1933,77 @@ router.get("/student/notices", async (req, res) => {
   const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
   if (!ctx) return;
 
+  const studentId = String(ctx.student.id);
   const permissions = await getStudentPermissions();
-  const [notices, feeRecordsAll, feeTypesAll] = await Promise.all([
+  const [notices, feeRecordsAll, feeTypesAll, seenNoticeIds] = await Promise.all([
     getSchoolNotices(),
-    permissions.allowViewFees ? getAdapter().feeRecords.listByStudent(String(ctx.student.id)) : Promise.resolve([]),
+    permissions.allowViewFees ? getAdapter().feeRecords.listByStudent(studentId) : Promise.resolve([]),
     permissions.allowViewFees ? getAdapter().feeTypes.list() : Promise.resolve([]),
+    getStudentSeenNoticeIds(studentId),
   ]);
 
-  const classNotices = notices.filter(
-    (n) => n.targetClass === "ALL" || n.targetClass.toLowerCase() === String(ctx.student.class).toLowerCase(),
-  );
+  const classNotices = filterNoticesForStudent(notices, ctx.student.class);
+  const feeSummary = permissions.allowViewFees
+    ? calculateStudentFeeClearance(ctx.student, feeRecordsAll, feeTypesAll)
+    : null;
+  const dynamicAlerts = buildStudentDynamicFeeNotices(ctx.student, feeSummary);
 
-  // Add live smart fee notification based on real fee status
-  const dynamicAlerts: any[] = [];
-  if (permissions.allowViewFees) {
-    const feeSummary = calculateStudentFeeClearance(ctx.student, feeRecordsAll, feeTypesAll);
-    if (feeSummary.totalApplicableFees > 0) {
-      if (feeSummary.pendingAmount > 0) {
-        dynamicAlerts.push({
-          id: "live_fee_pending",
-          title: "Fee Payment Pending",
-          body: `You have ₹${feeSummary.pendingAmount.toLocaleString("en-IN")} pending out of ₹${feeSummary.totalApplicableFees.toLocaleString("en-IN")}. Clear dues to keep admit card downloads unlocked.`,
-          category: "fee",
-          targetClass: ctx.student.class,
-          createdBy: "Fee Department",
-          createdAt: new Date().toISOString(),
-        });
-      } else {
-        dynamicAlerts.push({
-          id: "live_fee_paid",
-          title: "Fees Fully Paid",
-          body: `All applicable fees (₹${feeSummary.totalApplicableFees.toLocaleString("en-IN")}) are fully cleared. Thank you!`,
-          category: "fee",
-          targetClass: ctx.student.class,
-          createdBy: "Fee Department",
-          createdAt: new Date().toISOString(),
-        });
-      }
-    }
+  const allNotices = [...dynamicAlerts, ...classNotices];
+  const allNoticeIds = allNotices.map((n) => String(n.id));
+  const unreadBeforeView = allNoticeIds.filter((id) => !seenNoticeIds.has(id)).length;
+  const isPeek = String(req.query.peek ?? "") === "1";
+
+  const enrichedNotices = allNotices.map((n) => ({
+    ...n,
+    isRead: seenNoticeIds.has(String(n.id)),
+  }));
+
+  if (!isPeek && allNoticeIds.length > 0) {
+    await markStudentNoticesSeen(studentId, allNoticeIds);
   }
 
-  res.json({ notices: [...dynamicAlerts, ...classNotices] });
+  res.json({
+    notices: enrichedNotices,
+    unreadBeforeView,
+    unreadCount: isPeek ? unreadBeforeView : 0,
+  });
+});
+
+router.post("/student/notices/mark-seen", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const studentId = String(ctx.student.id);
+  const rawIds = Array.isArray(req.body?.noticeIds)
+    ? req.body.noticeIds.map((id: unknown) => String(id ?? "").trim()).filter(Boolean)
+    : [];
+
+  let idsToMark = rawIds;
+  if (idsToMark.length === 0) {
+    const permissions = await getStudentPermissions();
+    const [notices, feeRecordsAll, feeTypesAll] = await Promise.all([
+      getSchoolNotices(),
+      permissions.allowViewFees ? getAdapter().feeRecords.listByStudent(studentId) : Promise.resolve([]),
+      permissions.allowViewFees ? getAdapter().feeTypes.list() : Promise.resolve([]),
+    ]);
+    const classNotices = filterNoticesForStudent(notices, ctx.student.class);
+    const feeSummary = permissions.allowViewFees
+      ? calculateStudentFeeClearance(ctx.student, feeRecordsAll, feeTypesAll)
+      : null;
+    const dynamicAlerts = buildStudentDynamicFeeNotices(ctx.student, feeSummary);
+    idsToMark = [
+      ...dynamicAlerts.map((n) => String(n.id)),
+      ...classNotices.map((n) => String(n.id)),
+    ];
+  }
+
+  const record = await markStudentNoticesSeen(studentId, idsToMark);
+  res.json({
+    success: true,
+    unreadNoticesCount: 0,
+    seenCount: record.seenIds.length,
+    lastSeenAt: record.lastSeenAt,
+  });
 });
 
 router.get("/student/leaderboard", async (req, res) => {
