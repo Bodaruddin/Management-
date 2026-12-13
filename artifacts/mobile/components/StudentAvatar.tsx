@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
+  type ImageSourcePropType,
   Modal,
   ScrollView,
   StyleSheet,
@@ -9,32 +10,34 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import Svg, {
-  Circle,
-  Defs,
-  Ellipse,
-  G,
-  LinearGradient as SvgLinearGradient,
-  Path,
-  Polygon,
-  Rect,
-  Stop,
-} from 'react-native-svg';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 
+const AVATAR_GIRL_BLOSSOM = require('../assets/avatars/girl_blossom.jpg');
+const AVATAR_GIRL_VIBE = require('../assets/avatars/girl_vibe.jpg');
+const AVATAR_GIRL_SCHOLAR = require('../assets/avatars/girl_scholar.jpg');
+const AVATAR_GIRL_RIBBON = require('../assets/avatars/girl_ribbon.jpg');
+const AVATAR_GIRL_MUSIC = require('../assets/avatars/girl_music.jpg');
+const AVATAR_BOY_CROWN = require('../assets/avatars/boy_crown.jpg');
+const AVATAR_BOY_SHADES = require('../assets/avatars/boy_shades.jpg');
+const AVATAR_BOY_CHEERFUL = require('../assets/avatars/boy_cheerful.jpg');
+const AVATAR_BOY_STAR = require('../assets/avatars/boy_star.jpg');
+const AVATAR_BOY_SCHOLAR = require('../assets/avatars/boy_scholar.jpg');
+
+// Keep all backend-accepted IDs in the union for seamless compatibility with
+// already-saved student avatars while exposing the 10 new illustrated avatars.
 export const STUDENT_AVATAR_IDS = [
-  'boy_scholar',
-  'girl_scholar',
-  'boy_glasses',
-  'girl_glasses',
-  'boy_cap',
-  'girl_hijab',
-  'boy_topi',
-  'girl_artist',
-  'boy_science',
   'girl_star',
+  'girl_artist',
+  'girl_glasses',
+  'girl_hijab',
+  'girl_scholar',
+  'boy_cap',
+  'boy_topi',
+  'boy_scholar',
+  'boy_science',
+  'boy_glasses',
   'owl_wisdom',
   'rocket_dreamer',
 ] as const;
@@ -44,25 +47,41 @@ export type StudentAvatarId = (typeof STUDENT_AVATAR_IDS)[number];
 export interface StudentAvatarOption {
   id: StudentAvatarId;
   label: string;
-  bgStart: string;
-  bgEnd: string;
+  group: 'girls' | 'boys';
   accent: string;
+  source: ImageSourcePropType;
 }
 
 export const STUDENT_AVATAR_OPTIONS: StudentAvatarOption[] = [
-  { id: 'boy_scholar', label: 'Scholar Boy', bgStart: '#60A5FA', bgEnd: '#2563EB', accent: '#1D4ED8' },
-  { id: 'girl_scholar', label: 'Scholar Girl', bgStart: '#C084FC', bgEnd: '#7C3AED', accent: '#6D28D9' },
-  { id: 'boy_glasses', label: 'Smart Boy', bgStart: '#34D399', bgEnd: '#059669', accent: '#047857' },
-  { id: 'girl_glasses', label: 'Smart Girl', bgStart: '#FB923C', bgEnd: '#EA580C', accent: '#C2410C' },
-  { id: 'boy_cap', label: 'Sporty Boy', bgStart: '#FBBF24', bgEnd: '#D97706', accent: '#B45309' },
-  { id: 'girl_hijab', label: 'Graceful Girl', bgStart: '#F472B6', bgEnd: '#DB2777', accent: '#BE185D' },
-  { id: 'boy_topi', label: 'Classic Boy', bgStart: '#818CF8', bgEnd: '#4338CA', accent: '#3730A3' },
-  { id: 'girl_artist', label: 'Creative Girl', bgStart: '#FACC15', bgEnd: '#EAB308', accent: '#A16207' },
-  { id: 'boy_science', label: 'Science Whiz', bgStart: '#22D3EE', bgEnd: '#0891B2', accent: '#0E7490' },
-  { id: 'girl_star', label: 'Star Student', bgStart: '#E879F9', bgEnd: '#A21CAF', accent: '#86198F' },
-  { id: 'owl_wisdom', label: 'Scholar Owl', bgStart: '#A78BFA', bgEnd: '#4C1D95', accent: '#5B21B6' },
-  { id: 'rocket_dreamer', label: 'Space Dreamer', bgStart: '#38BDF8', bgEnd: '#1E3A8A', accent: '#1E40AF' },
+  // Top row — 5 Girls
+  { id: 'girl_star',    label: 'Pink Blossom',  group: 'girls', accent: '#EC4899', source: AVATAR_GIRL_BLOSSOM },
+  { id: 'girl_artist',  label: 'Violet Vibe',   group: 'girls', accent: '#9333EA', source: AVATAR_GIRL_VIBE },
+  { id: 'girl_glasses', label: 'Smart Scholar', group: 'girls', accent: '#0284C7', source: AVATAR_GIRL_SCHOLAR },
+  { id: 'girl_hijab',   label: 'Mint Ribbon',   group: 'girls', accent: '#06B6D4', source: AVATAR_GIRL_RIBBON },
+  { id: 'girl_scholar', label: 'Music Lover',   group: 'girls', accent: '#A855F7', source: AVATAR_GIRL_MUSIC },
+  // Bottom row — 5 Boys
+  { id: 'boy_cap',      label: 'Royal King',    group: 'boys',  accent: '#2563EB', source: AVATAR_BOY_CROWN },
+  { id: 'boy_topi',     label: 'Cool Shades',   group: 'boys',  accent: '#7C3AED', source: AVATAR_BOY_SHADES },
+  { id: 'boy_scholar',  label: 'Cheerful Star', group: 'boys',  accent: '#16A34A', source: AVATAR_BOY_CHEERFUL },
+  { id: 'boy_science',  label: 'Golden Hero',   group: 'boys',  accent: '#EA580C', source: AVATAR_BOY_STAR },
+  { id: 'boy_glasses',  label: 'Tech Scholar',  group: 'boys',  accent: '#0891B2', source: AVATAR_BOY_SCHOLAR },
 ];
+
+const AVATAR_SOURCE_MAP: Record<StudentAvatarId, ImageSourcePropType> = {
+  girl_star: AVATAR_GIRL_BLOSSOM,
+  girl_artist: AVATAR_GIRL_VIBE,
+  girl_glasses: AVATAR_GIRL_SCHOLAR,
+  girl_hijab: AVATAR_GIRL_RIBBON,
+  girl_scholar: AVATAR_GIRL_MUSIC,
+  boy_cap: AVATAR_BOY_CROWN,
+  boy_topi: AVATAR_BOY_SHADES,
+  boy_scholar: AVATAR_BOY_CHEERFUL,
+  boy_science: AVATAR_BOY_STAR,
+  boy_glasses: AVATAR_BOY_SCHOLAR,
+  // Graceful fallbacks if a student had a legacy ID saved earlier
+  owl_wisdom: AVATAR_BOY_SCHOLAR,
+  rocket_dreamer: AVATAR_GIRL_MUSIC,
+};
 
 export function isValidStudentAvatarId(value: unknown): value is StudentAvatarId {
   return typeof value === 'string' && (STUDENT_AVATAR_IDS as readonly string[]).includes(value);
@@ -70,249 +89,17 @@ export function isValidStudentAvatarId(value: unknown): value is StudentAvatarId
 
 export function getStudentAvatarOption(avatarId?: string | null): StudentAvatarOption | null {
   if (!isValidStudentAvatarId(avatarId)) return null;
-  return STUDENT_AVATAR_OPTIONS.find((item) => item.id === avatarId) ?? null;
+  const direct = STUDENT_AVATAR_OPTIONS.find((item) => item.id === avatarId);
+  if (direct) return direct;
+  if (avatarId === 'owl_wisdom') return STUDENT_AVATAR_OPTIONS.find((item) => item.id === 'boy_glasses') ?? null;
+  if (avatarId === 'rocket_dreamer') return STUDENT_AVATAR_OPTIONS.find((item) => item.id === 'girl_scholar') ?? null;
+  return null;
 }
 
 function getInitials(name?: string | null): string {
   const parts = String(name || 'S').trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return 'S';
   return parts.slice(0, 2).map((p) => p[0]?.toUpperCase() || '').join('') || 'S';
-}
-
-function renderAvatarArtwork(avatarId: StudentAvatarId, gradId: string) {
-  const opt = STUDENT_AVATAR_OPTIONS.find((o) => o.id === avatarId) ?? STUDENT_AVATAR_OPTIONS[0];
-
-  const renderEyes = (y = 49, glasses = false) => (
-    <G>
-      <Circle cx={40} cy={y} r={3.6} fill="#1E293B" />
-      <Circle cx={60} cy={y} r={3.6} fill="#1E293B" />
-      <Circle cx={41.3} cy={y - 1.2} r={1.2} fill="#FFFFFF" />
-      <Circle cx={61.3} cy={y - 1.2} r={1.2} fill="#FFFFFF" />
-      <Ellipse cx={34} cy={y + 6.5} rx={3.8} ry={2.2} fill="#FDA4AF" opacity={0.65} />
-      <Ellipse cx={66} cy={y + 6.5} rx={3.8} ry={2.2} fill="#FDA4AF" opacity={0.65} />
-      {glasses && (
-        <G>
-          <Circle cx={40} cy={y} r={7.4} fill="rgba(255,255,255,0.22)" stroke="#1E293B" strokeWidth={2.2} />
-          <Circle cx={60} cy={y} r={7.4} fill="rgba(255,255,255,0.22)" stroke="#1E293B" strokeWidth={2.2} />
-          <Path d={`M47.4 ${y} L52.6 ${y}`} stroke="#1E293B" strokeWidth={2.2} />
-        </G>
-      )}
-    </G>
-  );
-
-  const renderSmile = (y = 58.5) => (
-    <Path
-      d={`M43 ${y} Q50 ${y + 6.2} 57 ${y}`}
-      fill="none"
-      stroke="#9F1239"
-      strokeWidth={2.4}
-      strokeLinecap="round"
-    />
-  );
-
-  const renderUniformTorso = (shirtColor = '#FFFFFF', tieColor = '#1D4ED8', blazerColor?: string) => (
-    <G>
-      <Path d="M20 98 C22 76 34 70 50 70 C66 70 78 76 80 98 Z" fill={blazerColor || shirtColor} />
-      {blazerColor && (
-        <Polygon points="41,71 50,89 59,71" fill={shirtColor} />
-      )}
-      <Rect x={44.5} y={64} width={11} height={10} rx={4} fill="#F8C8A0" />
-      <Polygon points="44,71 50,79 41,77" fill="#E2E8F0" />
-      <Polygon points="56,71 50,79 59,77" fill="#E2E8F0" />
-      <Polygon points="48,77 52,77 53.5,93 50,97 46.5,93" fill={tieColor} />
-    </G>
-  );
-
-  return (
-    <Svg width="100%" height="100%" viewBox="0 0 100 100">
-      <Defs>
-        <SvgLinearGradient id={gradId} x1="0" y1="0" x2="1" y2="1">
-          <Stop offset="0%" stopColor={opt.bgStart} />
-          <Stop offset="100%" stopColor={opt.bgEnd} />
-        </SvgLinearGradient>
-      </Defs>
-      <Circle cx={50} cy={50} r={50} fill={`url(#${gradId})`} />
-      <Circle cx={24} cy={22} r={14} fill="#FFFFFF" opacity={0.14} />
-      <Circle cx={82} cy={76} r={18} fill="#FFFFFF" opacity={0.08} />
-
-      {avatarId === 'boy_scholar' && (
-        <G>
-          {renderUniformTorso('#FFFFFF', '#1D4ED8', '#1E3A8A')}
-          <Circle cx={29} cy={50} r={4.5} fill="#F5BC91" />
-          <Circle cx={71} cy={50} r={4.5} fill="#F5BC91" />
-          <Circle cx={50} cy={48} r={21} fill="#FCD5B5" />
-          <Path d="M28 45 C29 24 44 20 56 22 C67 24 72 34 72 45 C66 37 59 35 48 35 C38 35 33 38 28 45 Z" fill="#1E293B" />
-          <Path d="M35 28 C44 22 57 22 65 28" fill="none" stroke="#334155" strokeWidth={2} strokeLinecap="round" />
-          {renderEyes(49, false)}
-          {renderSmile(58.5)}
-        </G>
-      )}
-
-      {avatarId === 'girl_scholar' && (
-        <G>
-          <Circle cx={24} cy={54} r={10} fill="#27191C" />
-          <Circle cx={76} cy={54} r={10} fill="#27191C" />
-          <Circle cx={27} cy={44} r={3.6} fill="#F472B6" />
-          <Circle cx={73} cy={44} r={3.6} fill="#F472B6" />
-          {renderUniformTorso('#FFFFFF', '#7C3AED', '#4C1D95')}
-          <Circle cx={50} cy={48} r={20.5} fill="#FCD5B5" />
-          <Path d="M29 47 C29 24 71 24 71 47 C64 38 56 35 50 35 C44 35 36 38 29 47 Z" fill="#27191C" />
-          {renderEyes(49.5, false)}
-          {renderSmile(58.5)}
-        </G>
-      )}
-
-      {avatarId === 'boy_glasses' && (
-        <G>
-          {renderUniformTorso('#FFFFFF', '#059669', '#065F46')}
-          <Circle cx={29} cy={50} r={4.2} fill="#F2B88C" />
-          <Circle cx={71} cy={50} r={4.2} fill="#F2B88C" />
-          <Circle cx={50} cy={48} r={20.5} fill="#F9CBA7" />
-          <Path d="M29 44 C29 24 71 24 71 44 C66 35 61 36 55 33 C49 36 43 32 37 36 C33 37 31 40 29 44 Z" fill="#3B2314" />
-          {renderEyes(49, true)}
-          {renderSmile(59)}
-        </G>
-      )}
-
-      {avatarId === 'girl_glasses' && (
-        <G>
-          <Path d="M25 50 C25 25 75 25 75 50 L75 68 C67 72 33 72 25 68 Z" fill="#3B1D14" />
-          {renderUniformTorso('#FFFFFF', '#EA580C', '#0F766E')}
-          <Circle cx={50} cy={48} r={20} fill="#FCD5B5" />
-          <Path d="M30 43 C32 27 68 27 70 43 C62 36 38 36 30 43 Z" fill="#3B1D14" />
-          {renderEyes(49.5, true)}
-          {renderSmile(59)}
-        </G>
-      )}
-
-      {avatarId === 'boy_cap' && (
-        <G>
-          <Path d="M20 98 C22 76 34 70 50 70 C66 70 78 76 80 98 Z" fill="#DC2626" />
-          <Path d="M40 70 L50 82 L60 70 Z" fill="#FEF3C7" />
-          <Rect x={44.5} y={64} width={11} height={10} rx={4} fill="#F5BC91" />
-          <Circle cx={29} cy={51} r={4.2} fill="#F5BC91" />
-          <Circle cx={71} cy={51} r={4.2} fill="#F5BC91" />
-          <Circle cx={50} cy={50} r={20.5} fill="#FCD5B5" />
-          <Path d="M28 41 C28 22 72 22 72 41 Z" fill="#1E3A8A" />
-          <Path d="M24 41 Q50 34 78 41 Q50 45 24 41 Z" fill="#EF4444" />
-          <Circle cx={50} cy={31} r={3.5} fill="#FACC15" />
-          {renderEyes(51, false)}
-          {renderSmile(60.5)}
-        </G>
-      )}
-
-      {avatarId === 'girl_hijab' && (
-        <G>
-          <Path d="M22 98 C23 73 34 66 50 66 C66 66 77 73 78 98 Z" fill="#0D9488" />
-          <Path d="M25 50 C25 22 75 22 75 50 C75 68 65 78 50 78 C35 78 25 68 25 50 Z" fill="#14B8A6" />
-          <Path d="M30 49 C30 29 70 29 70 49 C70 64 62 72 50 72 C38 72 30 64 30 49 Z" fill="#0F766E" />
-          <Ellipse cx={50} cy={50} rx={17.5} ry={19} fill="#FCD5B5" />
-          <Path d="M32 45 C36 33 64 33 68 45 C61 38 39 38 32 45 Z" fill="#F0FDFA" opacity={0.9} />
-          <Circle cx={50} cy={71} r={2.5} fill="#FACC15" />
-          {renderEyes(50.5, false)}
-          {renderSmile(59.5)}
-        </G>
-      )}
-
-      {avatarId === 'boy_topi' && (
-        <G>
-          <Path d="M20 98 C22 76 34 70 50 70 C66 70 78 76 80 98 Z" fill="#E0E7FF" />
-          <Path d="M44 70 L50 86 L56 70" fill="none" stroke="#4F46E5" strokeWidth={2.2} />
-          <Circle cx={50} cy={76} r={1.6} fill="#4F46E5" />
-          <Circle cx={50} cy={81} r={1.6} fill="#4F46E5" />
-          <Rect x={44.5} y={64} width={11} height={10} rx={4} fill="#F2B88C" />
-          <Circle cx={29} cy={50} r={4.2} fill="#F2B88C" />
-          <Circle cx={71} cy={50} r={4.2} fill="#F2B88C" />
-          <Circle cx={50} cy={49} r={20.5} fill="#F9CBA7" />
-          <Path d="M30 39 C30 22 70 22 70 39 Z" fill="#FFFFFF" stroke="#C7D2FE" strokeWidth={1.5} />
-          <Path d="M32 36 Q50 33 68 36" fill="none" stroke="#6366F1" strokeWidth={1.8} strokeDasharray="3,2" />
-          {renderEyes(50, false)}
-          {renderSmile(59.5)}
-        </G>
-      )}
-
-      {avatarId === 'girl_artist' && (
-        <G>
-          <Path d="M25 50 C25 27 75 27 75 50 L78 70 C68 74 32 74 22 70 Z" fill="#451A03" />
-          <Path d="M20 98 C22 76 34 70 50 70 C66 70 78 76 80 98 Z" fill="#EC4899" />
-          <Circle cx={42} cy={83} r={3.5} fill="#FDE047" />
-          <Circle cx={58} cy={86} r={3} fill="#38BDF8" />
-          <Rect x={44.5} y={64} width={11} height={10} rx={4} fill="#F5BC91" />
-          <Circle cx={50} cy={49} r={19.5} fill="#FCD5B5" />
-          <Ellipse cx={52} cy={29} rx={22} ry={10} fill="#BE185D" />
-          <Path d="M51 19 L55 24" stroke="#BE185D" strokeWidth={3} strokeLinecap="round" />
-          {renderEyes(50, false)}
-          {renderSmile(59)}
-        </G>
-      )}
-
-      {avatarId === 'boy_science' && (
-        <G>
-          <Path d="M20 98 C22 76 34 70 50 70 C66 70 78 76 80 98 Z" fill="#F8FAFC" />
-          <Polygon points="42,71 50,92 58,71" fill="#0EA5E9" />
-          <Circle cx={64} cy={83} r={4.5} fill="#FACC15" />
-          <Rect x={44.5} y={64} width={11} height={10} rx={4} fill="#F5BC91" />
-          <Circle cx={29} cy={50} r={4.2} fill="#F5BC91" />
-          <Circle cx={71} cy={50} r={4.2} fill="#F5BC91" />
-          <Circle cx={50} cy={49} r={20} fill="#FCD5B5" />
-          <Polygon points="29,43 32,26 42,32 50,20 58,31 68,26 71,43 62,36 50,35 38,36" fill="#0F172A" />
-          {renderEyes(50, true)}
-          {renderSmile(59.5)}
-        </G>
-      )}
-
-      {avatarId === 'girl_star' && (
-        <G>
-          <Path d="M24 52 C24 24 76 24 76 52 L77 72 C68 77 32 77 23 72 Z" fill="#1F172A" />
-          {renderUniformTorso('#FFFFFF', '#DB2777', '#701A75')}
-          <Circle cx={50} cy={49} r={20} fill="#FCD5B5" />
-          <Path d="M30 43 C32 25 68 25 70 43 C62 35 38 35 30 43 Z" fill="#1F172A" />
-          <Path d="M31 37 Q50 23 69 37" fill="none" stroke="#F472B6" strokeWidth={4} strokeLinecap="round" />
-          <Polygon points="62,25 64,29 68,29.5 65,32 66,36 62,34 58,36 59,32 56,29.5 60,29" fill="#FACC15" />
-          {renderEyes(50, false)}
-          {renderSmile(59)}
-        </G>
-      )}
-
-      {avatarId === 'owl_wisdom' && (
-        <G>
-          <Ellipse cx={50} cy={62} rx={27} ry={28} fill="#78350F" />
-          <Ellipse cx={50} cy={70} rx={18} ry={17} fill="#FDE68A" />
-          <Circle cx={39} cy={52} r={10.5} fill="#FEF3C7" stroke="#1E293B" strokeWidth={2.2} />
-          <Circle cx={61} cy={52} r={10.5} fill="#FEF3C7" stroke="#1E293B" strokeWidth={2.2} />
-          <Path d="M49.5 52 L50.5 52" stroke="#1E293B" strokeWidth={2.2} />
-          <Circle cx={39} cy={52} r={4.8} fill="#0F172A" />
-          <Circle cx={61} cy={52} r={4.8} fill="#0F172A" />
-          <Circle cx={40.6} cy={50.4} r={1.6} fill="#FFFFFF" />
-          <Circle cx={62.6} cy={50.4} r={1.6} fill="#FFFFFF" />
-          <Polygon points="45,59 55,59 50,67" fill="#F59E0B" />
-          <Polygon points="50,18 76,28 50,37 24,28" fill="#1E293B" />
-          <Rect x={37} y={31} width={26} height={7} rx={2} fill="#334155" />
-          <Path d="M72 29 L72 41" stroke="#FACC15" strokeWidth={2.2} />
-          <Circle cx={72} cy={42} r={2.6} fill="#FACC15" />
-        </G>
-      )}
-
-      {avatarId === 'rocket_dreamer' && (
-        <G>
-          <Circle cx={19} cy={28} r={1.8} fill="#FEF08A" />
-          <Circle cx={80} cy={22} r={2.2} fill="#FEF08A" />
-          <Circle cx={83} cy={46} r={1.5} fill="#FFFFFF" />
-          <Circle cx={17} cy={62} r={1.4} fill="#FFFFFF" />
-          <Path d="M22 98 C24 76 35 71 50 71 C65 71 76 76 78 98 Z" fill="#F8FAFC" />
-          <Rect x={39} y={77} width={22} height={11} rx={4} fill="#2563EB" />
-          <Circle cx={45} cy={82.5} r={2.2} fill="#FACC15" />
-          <Circle cx={55} cy={82.5} r={2.2} fill="#34D399" />
-          <Circle cx={50} cy={49} r={25} fill="#F8FAFC" stroke="#CBD5E1" strokeWidth={2} />
-          <Circle cx={50} cy={50} r={18.5} fill="#0F172A" />
-          <Path d="M37 42 Q44 35 54 37" fill="none" stroke="#38BDF8" strokeWidth={2.5} strokeLinecap="round" opacity={0.7} />
-          <Circle cx={43} cy={50} r={3} fill="#38BDF8" />
-          <Circle cx={57} cy={50} r={3} fill="#38BDF8" />
-          <Path d="M44 57.5 Q50 63 56 57.5" fill="none" stroke="#38BDF8" strokeWidth={2.4} strokeLinecap="round" />
-        </G>
-      )}
-    </Svg>
-  );
 }
 
 interface StudentAvatarProps {
@@ -324,14 +111,29 @@ interface StudentAvatarProps {
 
 export function StudentAvatar({ avatarId, photo, name, size = 64 }: StudentAvatarProps) {
   const validId = isValidStudentAvatarId(avatarId) ? avatarId : null;
-  const gradId = `av_grad_${validId || 'default'}_${size}`;
+  const source = validId ? AVATAR_SOURCE_MAP[validId] : null;
+  // Slight 4% optical bleed inside the circular mask ensures vibrant edge-to-edge fill with zero white seam.
+  const imgSize = Math.ceil(size * 1.04);
 
   return (
-    <View style={{ width: size, height: size, borderRadius: size / 2, overflow: 'hidden' }}>
-      {validId ? (
-        renderAvatarArtwork(validId, gradId)
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        overflow: 'hidden',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      {source ? (
+        <Image
+          source={source}
+          style={{ width: imgSize, height: imgSize }}
+          resizeMode="cover"
+        />
       ) : photo ? (
-        <Image source={{ uri: photo }} style={{ width: size, height: size }} />
+        <Image source={{ uri: photo }} style={{ width: size, height: size }} resizeMode="cover" />
       ) : (
         <LinearGradient
           colors={['#60A5FA', '#4F46E5']}
@@ -378,11 +180,48 @@ export function StudentAvatarPickerModal({
     }
   }, [visible, currentAvatarId]);
 
-  const selectedLabel = selected
-    ? (getStudentAvatarOption(selected)?.label ?? 'Avatar')
+  const selectedOpt = selected ? getStudentAvatarOption(selected) : null;
+  const selectedLabel = selectedOpt
+    ? selectedOpt.label
     : photo
       ? 'School Photo'
       : 'Initials Badge';
+
+  const girlAvatars = STUDENT_AVATAR_OPTIONS.filter((o) => o.group === 'girls');
+  const boyAvatars = STUDENT_AVATAR_OPTIONS.filter((o) => o.group === 'boys');
+
+  const renderTile = (opt: StudentAvatarOption) => {
+    const active = selected === opt.id;
+    return (
+      <TouchableOpacity
+        key={opt.id}
+        style={[
+          styles.tile,
+          {
+            borderColor: active ? opt.accent : colors.border,
+            backgroundColor: active ? `${opt.accent}14` : colors.background,
+          },
+        ]}
+        onPress={() => setSelected(opt.id)}
+        activeOpacity={0.82}
+      >
+        <View style={styles.tileAvatarWrap}>
+          <StudentAvatar avatarId={opt.id} name={studentName} size={60} />
+          {active && (
+            <View style={[styles.checkBadge, { backgroundColor: opt.accent }]}>
+              <Feather name="check" size={11} color="#FFFFFF" />
+            </View>
+          )}
+        </View>
+        <Text
+          style={[styles.tileLabel, { color: active ? opt.accent : colors.text }]}
+          numberOfLines={1}
+        >
+          {opt.label}
+        </Text>
+      </TouchableOpacity>
+    );
+  };
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
@@ -405,7 +244,7 @@ export function StudentAvatarPickerModal({
           </View>
 
           <View style={[styles.previewBanner, { backgroundColor: colors.muted, borderColor: colors.border }]}>
-            <View style={styles.previewRing}>
+            <View style={[styles.previewRing, selectedOpt ? { borderColor: selectedOpt.accent } : null]}>
               <StudentAvatar avatarId={selected} photo={photo} name={studentName} size={74} />
             </View>
             <View style={{ flex: 1 }}>
@@ -417,70 +256,34 @@ export function StudentAvatarPickerModal({
                 <Text style={styles.previewPillText}>{selectedLabel}</Text>
               </View>
             </View>
-          </View>
-
-          <ScrollView
-            style={styles.gridScroll}
-            contentContainerStyle={styles.grid}
-            showsVerticalScrollIndicator={false}
-          >
-            {/* Default / School Photo option */}
             <TouchableOpacity
               style={[
-                styles.tile,
+                styles.resetPhotoBtn,
                 {
                   borderColor: selected === null ? '#4F46E5' : colors.border,
-                  backgroundColor: selected === null ? '#EEF2FF' : colors.background,
+                  backgroundColor: selected === null ? '#EEF2FF' : colors.card,
                 },
               ]}
               onPress={() => setSelected(null)}
               activeOpacity={0.82}
             >
-              <View style={styles.tileAvatarWrap}>
-                <StudentAvatar avatarId={null} photo={photo} name={studentName} size={56} />
-                {selected === null && (
-                  <View style={styles.checkBadge}>
-                    <Feather name="check" size={11} color="#FFFFFF" />
-                  </View>
-                )}
-              </View>
-              <Text style={[styles.tileLabel, { color: selected === null ? '#3730A3' : colors.text }]} numberOfLines={1}>
-                {photo ? 'School Photo' : 'Initials'}
+              <Feather name={photo ? 'image' : 'user'} size={13} color={selected === null ? '#4338CA' : colors.mutedForeground} />
+              <Text style={[styles.resetPhotoText, { color: selected === null ? '#4338CA' : colors.text }]}>
+                {photo ? 'Photo' : 'Initials'}
               </Text>
             </TouchableOpacity>
+          </View>
 
-            {STUDENT_AVATAR_OPTIONS.map((opt) => {
-              const active = selected === opt.id;
-              return (
-                <TouchableOpacity
-                  key={opt.id}
-                  style={[
-                    styles.tile,
-                    {
-                      borderColor: active ? '#4F46E5' : colors.border,
-                      backgroundColor: active ? '#EEF2FF' : colors.background,
-                    },
-                  ]}
-                  onPress={() => setSelected(opt.id)}
-                  activeOpacity={0.82}
-                >
-                  <View style={styles.tileAvatarWrap}>
-                    <StudentAvatar avatarId={opt.id} name={studentName} size={56} />
-                    {active && (
-                      <View style={styles.checkBadge}>
-                        <Feather name="check" size={11} color="#FFFFFF" />
-                      </View>
-                    )}
-                  </View>
-                  <Text
-                    style={[styles.tileLabel, { color: active ? '#3730A3' : colors.text }]}
-                    numberOfLines={1}
-                  >
-                    {opt.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
+          <ScrollView
+            style={styles.gridScroll}
+            contentContainerStyle={styles.sectionsWrap}
+            showsVerticalScrollIndicator={false}
+          >
+            <Text style={[styles.groupLabel, { color: colors.mutedForeground }]}>Girls</Text>
+            <View style={styles.grid}>{girlAvatars.map(renderTile)}</View>
+
+            <Text style={[styles.groupLabel, { color: colors.mutedForeground, marginTop: 10 }]}>Boys</Text>
+            <View style={styles.grid}>{boyAvatars.map(renderTile)}</View>
           </ScrollView>
 
           <View style={styles.footer}>
@@ -524,7 +327,7 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     borderWidth: 1,
     padding: 18,
-    maxHeight: '86%',
+    maxHeight: '88%',
     width: '100%',
     maxWidth: 460,
     alignSelf: 'center',
@@ -547,11 +350,11 @@ const styles = StyleSheet.create({
   previewBanner: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
+    gap: 12,
     borderRadius: 18,
     borderWidth: 1,
     padding: 12,
-    marginBottom: 14,
+    marginBottom: 12,
   },
   previewRing: {
     width: 80,
@@ -563,7 +366,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: '#FFFFFF',
   },
-  previewName: { fontSize: 16, fontWeight: '900' },
+  previewName: { fontSize: 15.5, fontWeight: '900' },
   previewPill: {
     marginTop: 6,
     alignSelf: 'flex-start',
@@ -575,14 +378,30 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     borderRadius: 999,
   },
-  previewPillText: { color: '#4338CA', fontSize: 12, fontWeight: '800' },
-  gridScroll: { maxHeight: 340 },
+  previewPillText: { color: '#4338CA', fontSize: 11.5, fontWeight: '800' },
+  resetPhotoBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderWidth: 1.25,
+  },
+  resetPhotoText: { fontSize: 11.5, fontWeight: '800' },
+  gridScroll: { maxHeight: 370 },
+  sectionsWrap: { paddingBottom: 8 },
+  groupLabel: {
+    fontSize: 12,
+    fontWeight: '800',
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+    marginBottom: 8,
+  },
   grid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 10,
-    paddingBottom: 6,
-    justifyContent: 'space-between',
+    gap: 9,
   },
   tile: {
     width: '31%',
@@ -600,9 +419,9 @@ const styles = StyleSheet.create({
     position: 'absolute',
     right: -2,
     bottom: -2,
-    width: 20,
-    height: 20,
-    borderRadius: 10,
+    width: 21,
+    height: 21,
+    borderRadius: 10.5,
     backgroundColor: '#4F46E5',
     borderWidth: 2,
     borderColor: '#FFFFFF',
