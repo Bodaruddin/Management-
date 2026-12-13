@@ -1448,6 +1448,10 @@ export default function AdminDashboard() {
                 icon="book-open" label="Student Portal" gradient={['#4338CA', '#7C3AED']}
                 onPress={async () => { await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); router.push('/admin-student-portal' as any); }}
               />
+              <QuickActionItem
+                icon="dollar-sign" label="Payment Gateway" gradient={['#0F766E', '#10B981']}
+                onPress={async () => { await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); router.push('/admin-payment-gateway' as any); }}
+              />
             </View>
           </View>
         </FadeSlide>
