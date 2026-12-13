@@ -22,6 +22,9 @@ import StudentPayFeeModal, {
   type PayableFeeItem,
   type StudentPaymentConfig,
 } from '@/components/StudentPayFeeModal';
+import PaymentVerificationModal, {
+  type PaymentFeedbackPayload,
+} from '@/components/PaymentVerificationModal';
 import { formatRupees, getStudentCacheAgeMs, peekStudentCache, readStudentCache, studentApiFetch } from '@/utils/studentApi';
 import { buildStudentFeeReceiptHtml } from '@/utils/studentDocumentPdf';
 import { downloadHtmlAsPdf } from '@/utils/pdfExport';
@@ -67,10 +70,25 @@ export default function StudentFeesScreen() {
   const [blockedMsg, setBlockedMsg] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [payModalOpen, setPayModalOpen] = useState(false);
+  const [paymentFeedback, setPaymentFeedback] = useState<PaymentFeedbackPayload | null>(null);
   const [savedPdf, setSavedPdf] = useState<{ visible: boolean; filename: string; fileUri?: string | null }>({
     visible: false,
     filename: '',
   });
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    };
+  }, []);
+
+  const showPaymentFeedback = useCallback((payload: PaymentFeedbackPayload) => {
+    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    feedbackTimerRef.current = setTimeout(() => {
+      setPaymentFeedback(payload);
+    }, 80);
+  }, []);
 
   const load = useCallback(
     async (isRefresh = false, silent = false) => {
@@ -360,8 +378,15 @@ export default function StudentFeesScreen() {
           paymentConfig={paymentConfig}
           authenticatedFetch={authenticatedFetch}
           onPaymentUpdated={() => load(true)}
+          onPaymentFeedback={showPaymentFeedback}
         />
       ) : null}
+
+      <PaymentVerificationModal
+        visible={Boolean(paymentFeedback)}
+        payload={paymentFeedback}
+        onDismiss={() => setPaymentFeedback(null)}
+      />
 
       <PDFSavedModal
         visible={savedPdf.visible}

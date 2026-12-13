@@ -21,6 +21,7 @@ import Svg, { Path, Rect } from 'react-native-svg';
 import { useColors } from '@/hooks/useColors';
 import { getApiBase } from '@/constants/api';
 import { formatRupees } from '@/utils/studentApi';
+import type { PaymentFeedbackPayload } from './PaymentVerificationModal';
 
 function parseQueryParamsSafe(url: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -71,6 +72,7 @@ interface Props {
   paymentConfig: StudentPaymentConfig | null;
   authenticatedFetch: (path: string, init?: RequestInit) => Promise<Response>;
   onPaymentUpdated: () => Promise<void> | void;
+  onPaymentFeedback?: (payload: PaymentFeedbackPayload) => void;
 }
 
 type PaymentMethod = 'razorpay' | 'manual';
@@ -142,6 +144,7 @@ export default function StudentPayFeeModal({
   paymentConfig,
   authenticatedFetch,
   onPaymentUpdated,
+  onPaymentFeedback,
 }: Props) {
   const colors = useColors();
   const payableItems = useMemo(
@@ -282,12 +285,24 @@ export default function StudentPayFeeModal({
         if (Platform.OS !== 'web') {
           void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         }
-        Alert.alert(
-          'Payment Successful',
-          receiptNumber
-            ? `Your fee payment of ${formatRupees(numericAmount)} has been verified.\nReceipt No: ${receiptNumber}`
-            : `Your fee payment of ${formatRupees(numericAmount)} has been verified and recorded.`,
-        );
+        if (onPaymentFeedback) {
+          onPaymentFeedback({
+            title: 'Payment Successful',
+            prefixText: 'Your fee payment of ',
+            amountLabel: formatRupees(numericAmount),
+            suffixText: receiptNumber
+              ? ` has been verified.\nReceipt No: ${receiptNumber}`
+              : ' has been verified and recorded.',
+            buttonLabel: 'OK',
+          });
+        } else {
+          Alert.alert(
+            'Payment Successful',
+            receiptNumber
+              ? `Your fee payment of ${formatRupees(numericAmount)} has been verified.\nReceipt No: ${receiptNumber}`
+              : `Your fee payment of ${formatRupees(numericAmount)} has been verified and recorded.`,
+          );
+        }
       }
     } catch (err: any) {
       Alert.alert('Payment Error', err?.message || 'Could not launch Razorpay checkout.');
@@ -327,10 +342,20 @@ export default function StudentPayFeeModal({
       if (Platform.OS !== 'web') void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       await onPaymentUpdated();
       onClose();
-      Alert.alert(
-        'Submitted for Verification',
-        `Your payment of ${formatRupees(numericAmount)} (UTR: ${cleanTxn}) has been sent to school administration for verification.`,
-      );
+      if (onPaymentFeedback) {
+        onPaymentFeedback({
+          title: 'Submitted for Verification',
+          prefixText: 'Your payment of ',
+          amountLabel: formatRupees(numericAmount),
+          suffixText: `\n(UTR: ${cleanTxn}) has been sent to school administration for verification.`,
+          buttonLabel: 'OK',
+        });
+      } else {
+        Alert.alert(
+          'Submitted for Verification',
+          `Your payment of ${formatRupees(numericAmount)} (UTR: ${cleanTxn}) has been sent to school administration for verification.`,
+        );
+      }
     } catch (err: any) {
       Alert.alert('Submission Failed', err?.message || 'Could not submit payment details.');
     } finally {
