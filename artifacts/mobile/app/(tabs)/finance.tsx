@@ -716,7 +716,7 @@ export default function FinanceScreen() {
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
             <TouchableOpacity
               style={[s.headerBadge, { backgroundColor: 'rgba(255,255,255,0.16)', borderColor: 'rgba(255,255,255,0.34)' }]}
-              onPress={() => router.push('/admin-student-portal?tab=payments')}
+              onPress={() => router.push('/admin-payment-gateway' as any)}
               activeOpacity={0.82}
               accessibilityRole="button"
               accessibilityLabel="Manage Razorpay Gateway and Manual QR Payments"

@@ -199,6 +199,7 @@ function RootLayoutNav() {
         <Stack.Screen name="teacher" />
         <Stack.Screen name="student" />
         <Stack.Screen name="admin-student-portal" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="admin-payment-gateway" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="messaging" options={{ animation: 'slide_from_bottom' }} />
         <Stack.Screen name="db-manager" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="notifications" options={{ animation: 'slide_from_right' }} />
