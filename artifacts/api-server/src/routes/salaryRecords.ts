@@ -3,8 +3,26 @@ import { getAdapter } from "../lib/dbManager.js";
 
 const router = Router();
 
-router.get("/salary-records", async (_req, res) => {
-  const rows = await getAdapter().salaryRecords.list();
+router.get("/salary-records", async (req, res) => {
+  const teacherId = typeof req.query.teacherId === "string" ? req.query.teacherId : undefined;
+  const month = typeof req.query.month === "string" ? req.query.month : undefined;
+  const year = req.query.year !== undefined ? Number(req.query.year) : undefined;
+  const updatedSince = typeof req.query.since === "string" ? req.query.since : undefined;
+  const limit = req.query.limit !== undefined ? Number(req.query.limit) : undefined;
+  const offset = req.query.offset !== undefined ? Number(req.query.offset) : undefined;
+  const hasFilters = Boolean(teacherId || month || Number.isFinite(year) || updatedSince || Number.isFinite(limit) || Number.isFinite(offset));
+  const rows = await getAdapter().salaryRecords.list(
+    hasFilters
+      ? {
+          teacherId,
+          month,
+          year: Number.isFinite(year) ? year : undefined,
+          updatedSince,
+          limit: Number.isFinite(limit) ? limit : undefined,
+          offset: Number.isFinite(offset) ? offset : undefined,
+        }
+      : undefined,
+  );
   res.json(rows);
 });
 

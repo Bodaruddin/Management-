@@ -1314,8 +1314,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     let disposed = false;
+    let lastForegroundRefreshAt = 0;
+    const FOREGROUND_REFRESH_COOLDOWN_MS = 3 * 60_000;
 
     const refreshIfNeeded = () => {
+      const now = Date.now();
+      if (
+        loadedRef.current &&
+        !isOfflineRef.current &&
+        pendingSyncCountRef.current === 0 &&
+        now - lastForegroundRefreshAt < FOREGROUND_REFRESH_COOLDOWN_MS
+      ) {
+        return;
+      }
+      lastForegroundRefreshAt = now;
       void refreshAllData().then(success => {
         if (!success && !disposed) loadedRef.current = false;
       });
@@ -1349,6 +1361,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (disposed) return;
 
       if (!loadedRef.current) {
+        lastForegroundRefreshAt = Date.now();
         const success = await refreshAllData();
         if (!disposed) {
           loadedRef.current = success;
@@ -1409,7 +1422,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    const intervalMs = isOffline || pendingSyncCount > 0 ? 6_000 : 20_000;
+    const intervalMs = isOffline || pendingSyncCount > 0 ? 6_000 : 45_000;
     const pollInterval = setInterval(() => {
       void checkConnectivity();
     }, intervalMs);

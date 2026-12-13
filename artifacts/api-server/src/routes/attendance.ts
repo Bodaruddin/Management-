@@ -8,13 +8,37 @@ import { logger } from "../lib/logger.js";
 
 const router = Router();
 
-router.get("/attendance", async (_req, res) => {
+router.get("/attendance", async (req, res) => {
   const adapter = getAdapter();
-  const rows = await adapter.attendance.list();
+  const date = typeof req.query.date === "string" ? req.query.date : undefined;
+  const className = typeof req.query.class === "string" ? req.query.class : undefined;
+  const studentId = typeof req.query.studentId === "string" ? req.query.studentId : undefined;
+  const fromDate = typeof req.query.fromDate === "string" ? req.query.fromDate : undefined;
+  const toDate = typeof req.query.toDate === "string" ? req.query.toDate : undefined;
+  const updatedSince = typeof req.query.since === "string" ? req.query.since : undefined;
+  const limit = req.query.limit !== undefined ? Number(req.query.limit) : undefined;
+  const offset = req.query.offset !== undefined ? Number(req.query.offset) : undefined;
+  const hasFilters = Boolean(date || className || studentId || fromDate || toDate || updatedSince || Number.isFinite(limit) || Number.isFinite(offset));
+  const rows = await adapter.attendance.list(
+    hasFilters
+      ? {
+          date,
+          className,
+          studentId,
+          fromDate,
+          toDate,
+          updatedSince,
+          limit: Number.isFinite(limit) ? limit : undefined,
+          offset: Number.isFinite(offset) ? offset : undefined,
+        }
+      : undefined,
+  );
   res.json(rows);
-  void syncStudentHolidayAttendance(adapter).catch((error) => {
-    logger.warn({ error }, "Background student holiday attendance sync failed");
-  });
+  if (!hasFilters) {
+    void syncStudentHolidayAttendance(adapter).catch((error) => {
+      logger.warn({ error }, "Background student holiday attendance sync failed");
+    });
+  }
 });
 
 router.post("/attendance", async (req, res) => {
@@ -32,8 +56,8 @@ router.post("/attendance", async (req, res) => {
   // Keep an attendance row for every currently inactive student whenever a
   // class attendance day is submitted. Without this, inactive students
   // disappear from reports after their last active attendance record.
-  const inactiveStudents = (await adapter.students.list())
-    .filter((student: any) => student.class === cls && student.status === "inactive");
+  const inactiveStudents = (await adapter.students.listByClassLite(cls))
+    .filter((student: any) => student.status === "inactive");
   const submittedStudentIds = new Set(submittedRecords.map((record: any) => record.studentId));
   const inactiveRecords = inactiveStudents
     .filter((student: any) => !submittedStudentIds.has(student.id))
@@ -65,8 +89,7 @@ router.post("/attendance", async (req, res) => {
   // inactive row. Return the final rows so the client does not briefly show
   // the old absent status until the next full refresh.
   if (inactivated.length > 0) {
-    inserted = (await adapter.attendance.list())
-      .filter((record: any) => record.class === cls && record.date === date);
+    inserted = await adapter.attendance.list({ className: cls, date });
   }
 
   res.status(201).json({ records: inserted, inactivated });

@@ -23,16 +23,24 @@ const ReviewSchema = z.object({
 // List all inactivation requests
 router.get("/inactivation-requests", async (req, res) => {
   res.set("Cache-Control", "no-store");
-  const rows = await getAdapter().inactivationRequests.list();
   const includeDocument = req.query.includeDocument === "true";
+  const status = typeof req.query.status === "string" ? req.query.status : undefined;
+  const updatedSince = typeof req.query.since === "string" ? req.query.since : undefined;
+  const limit = req.query.limit !== undefined ? Number(req.query.limit) : undefined;
+  const offset = req.query.offset !== undefined ? Number(req.query.offset) : undefined;
+  const opts = {
+    status,
+    updatedSince,
+    limit: Number.isFinite(limit) ? limit : undefined,
+    offset: Number.isFinite(offset) ? offset : undefined,
+  };
   if (includeDocument) {
+    const rows = await getAdapter().inactivationRequests.list();
     res.json(rows);
     return;
   }
-  res.json(rows.map((row: any) => {
-    const { documentBase64: _documentBase64, ...summary } = row;
-    return { ...summary, hasDocument: Boolean(row.documentBase64) };
-  }));
+  const rows = await getAdapter().inactivationRequests.listLite(opts);
+  res.json(rows);
 });
 
 // List requests for a specific student
@@ -60,8 +68,7 @@ router.post("/inactivation-requests", async (req, res) => {
   }
 
   // Check that the student is currently inactive
-  const students = await getAdapter().students.list();
-  const student = students.find((s: any) => s.id === parsed.data.studentId);
+  const student = await getAdapter().students.getById(parsed.data.studentId);
   if (!student) {
     res.status(404).json({ error: "Student not found" });
     return;
@@ -116,8 +123,8 @@ router.delete("/inactivation-requests/:id", async (req, res) => {
 
   // Confirm against the active database adapter before acknowledging the
   // delete. This prevents a stale/local-only success from looking permanent.
-  const remaining = await adapter.inactivationRequests.list();
-  if (remaining.some((row: any) => row.id === req.params.id)) {
+  const remaining = await adapter.inactivationRequests.get(req.params.id);
+  if (remaining) {
     res.status(500).json({ error: "Request was not removed from the database" });
     return;
   }

@@ -9,8 +9,26 @@ import {
 
 const router = Router();
 
-router.get("/teachers", async (_req, res) => {
-  const rows = await getAdapter().teachers.list();
+router.get("/teachers", async (req, res) => {
+  const lite = req.query.lite === "true";
+  const updatedSince = typeof req.query.since === "string" ? req.query.since : undefined;
+  const limit = req.query.limit !== undefined ? Number(req.query.limit) : undefined;
+  const offset = req.query.offset !== undefined ? Number(req.query.offset) : undefined;
+  if (lite) {
+    const rows = await getAdapter().teachers.listLite();
+    res.json(rows);
+    return;
+  }
+  const hasOpts = Boolean(updatedSince || Number.isFinite(limit) || Number.isFinite(offset));
+  const rows = await getAdapter().teachers.list(
+    hasOpts
+      ? {
+          updatedSince,
+          limit: Number.isFinite(limit) ? limit : undefined,
+          offset: Number.isFinite(offset) ? offset : undefined,
+        }
+      : undefined,
+  );
   res.json(rows);
 });
 
@@ -21,9 +39,9 @@ router.post("/teachers/login", async (req, res) => {
     res.status(400).json({ error: "username and password are required" });
     return;
   }
-  let teachers: any[];
+  let candidate: any;
   try {
-    teachers = await getAdapter().teachers.list() as any[];
+    candidate = await getAdapter().teachers.findByUsername(String(username));
   } catch (error: any) {
     if (error?.code === "NO_DB_CONNECTION") {
       res.status(503).json({ error: "DATABASE_NOT_READY" });
@@ -31,10 +49,7 @@ router.post("/teachers/login", async (req, res) => {
     }
     throw error;
   }
-  const normalizedUsername = String(username).trim().toLowerCase();
-  const teacher = teachers.find(
-    (t) => String(t.username ?? "").trim().toLowerCase() === normalizedUsername && t.password === password,
-  );
+  const teacher = candidate && candidate.password === password ? candidate : null;
   if (!teacher) {
     res.status(401).json({ error: "Invalid credentials" });
     return;
@@ -57,9 +72,7 @@ router.post("/teachers/:id/force-logout", async (req, res) => {
   }
 
   const teacherId = req.params.id;
-  const teacher = (await getAdapter().teachers.list()).find(
-    (row: any) => String(row.id) === teacherId,
-  );
+  const teacher = await getAdapter().teachers.getById(teacherId);
   if (!teacher) {
     res.status(404).json({ error: "Teacher not found" });
     return;
@@ -164,15 +177,14 @@ router.put("/teachers/:id/faceless-attendance-permission", async (req, res) => {
     return;
   }
   const adapter = getAdapter();
-  const teacher = (await adapter.teachers.list()).find(
-    (row: any) => String(row.id) === req.params.id,
-  );
+  const teacher = await adapter.teachers.getById(req.params.id);
   if (!teacher) {
     res.status(404).json({ error: "Teacher not found" });
     return;
   }
-  await adapter.teachers.update(req.params.id, {
-    permissions: { ...(teacher.permissions ?? {}), facelessAttendance: enabled },
+  await adapter.teachers.updatePermissions(req.params.id, {
+    ...(teacher.permissions ?? {}),
+    facelessAttendance: enabled,
   });
   res.json({ teacherId: req.params.id, enabled });
 });
@@ -193,15 +205,14 @@ router.put("/teachers/:id/study-material-permission", async (req, res) => {
     return;
   }
   const adapter = getAdapter();
-  const teacher = (await adapter.teachers.list()).find(
-    (row: any) => String(row.id) === req.params.id,
-  );
+  const teacher = await adapter.teachers.getById(req.params.id);
   if (!teacher) {
     res.status(404).json({ error: "Teacher not found" });
     return;
   }
-  await adapter.teachers.update(req.params.id, {
-    permissions: { ...(teacher.permissions ?? {}), uploadStudyMaterial: enabled },
+  await adapter.teachers.updatePermissions(req.params.id, {
+    ...(teacher.permissions ?? {}),
+    uploadStudyMaterial: enabled,
   });
   res.json({ teacherId: req.params.id, enabled });
 });
@@ -222,15 +233,14 @@ router.put("/teachers/:id/assignment-permission", async (req, res) => {
     return;
   }
   const adapter = getAdapter();
-  const teacher = (await adapter.teachers.list()).find(
-    (row: any) => String(row.id) === req.params.id,
-  );
+  const teacher = await adapter.teachers.getById(req.params.id);
   if (!teacher) {
     res.status(404).json({ error: "Teacher not found" });
     return;
   }
-  await adapter.teachers.update(req.params.id, {
-    permissions: { ...(teacher.permissions ?? {}), giveAssignment: enabled },
+  await adapter.teachers.updatePermissions(req.params.id, {
+    ...(teacher.permissions ?? {}),
+    giveAssignment: enabled,
   });
   res.json({ teacherId: req.params.id, enabled });
 });
@@ -256,8 +266,9 @@ router.put("/teachers/:id/class-routine-permission", async (req, res) => {
     res.status(404).json({ error: "Teacher not found" });
     return;
   }
-  await adapter.teachers.update(req.params.id, {
-    permissions: { ...(teacher.permissions ?? {}), manageClassRoutine: enabled },
+  await adapter.teachers.updatePermissions(req.params.id, {
+    ...(teacher.permissions ?? {}),
+    manageClassRoutine: enabled,
   });
   res.json({ teacherId: req.params.id, enabled });
 });

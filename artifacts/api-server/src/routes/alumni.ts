@@ -32,10 +32,28 @@ function normalizeImportRecord(data: any) {
   };
 }
 
-router.get("/alumni", async (_req, res) => {
+router.get("/alumni", async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
-  await getAdapter().alumni.syncGraduatedStudents();
-  const rows = await getAdapter().alumni.list();
+  const batch = typeof req.query.batch === "string" ? req.query.batch : undefined;
+  const lite = req.query.lite === "true";
+  const updatedSince = typeof req.query.since === "string" ? req.query.since : undefined;
+  const limit = req.query.limit !== undefined ? Number(req.query.limit) : undefined;
+  const offset = req.query.offset !== undefined ? Number(req.query.offset) : undefined;
+  if (!updatedSince) {
+    await getAdapter().alumni.syncGraduatedStudents();
+  }
+  const hasFilters = Boolean(batch || lite || updatedSince || Number.isFinite(limit) || Number.isFinite(offset));
+  const rows = await getAdapter().alumni.list(
+    hasFilters
+      ? {
+          batch,
+          lite,
+          updatedSince,
+          limit: Number.isFinite(limit) ? limit : undefined,
+          offset: Number.isFinite(offset) ? offset : undefined,
+        }
+      : undefined,
+  );
   res.json(rows);
 });
 

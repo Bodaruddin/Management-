@@ -65,7 +65,7 @@ function useDbStatus(reportConnectivity?: (online: boolean) => void) {
         });
     };
     refresh();
-    const id = setInterval(refresh, 10_000);
+    const id = setInterval(refresh, 30_000);
     return () => {
       active = false;
       clearInterval(id);
@@ -125,14 +125,16 @@ function AppHeader({ onAvatarPress, userName }: { onAvatarPress: () => void; use
     query: {
       queryKey: getGetAdminNotificationsQueryKey(),
       enabled: user?.role === 'admin',
-      refetchInterval: 20_000,
+      refetchInterval: 60_000,
+      staleTime: 45_000,
     },
   });
   const inboxQuery = useGetTeacherNotificationInbox({
     query: {
       queryKey: getGetTeacherNotificationInboxQueryKey(),
       enabled: user?.role === 'teacher',
-      refetchInterval: 20_000,
+      refetchInterval: 60_000,
+      staleTime: 45_000,
     },
   });
   const adminUnreadCount = Number((adminNotificationQuery.data as any)?.unreadAdminAlertCount ?? 0);

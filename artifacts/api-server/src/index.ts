@@ -44,17 +44,17 @@ const runAutomaticCheckoutSweep = async () => {
 };
 
 await runAbsenceSweep();
-const absenceSweepTimer = setInterval(runAbsenceSweep, 60_000);
+const absenceSweepTimer = setInterval(runAbsenceSweep, 5 * 60_000);
 absenceSweepTimer.unref?.();
 
 void runDailyNotificationScheduler();
 const notificationTimer = setInterval(() => {
   void runDailyNotificationScheduler();
-}, 30_000);
+}, 60_000);
 notificationTimer.unref?.();
 
 await runAutomaticCheckoutSweep();
-const automaticCheckoutSweepTimer = setInterval(runAutomaticCheckoutSweep, 60_000);
+const automaticCheckoutSweepTimer = setInterval(runAutomaticCheckoutSweep, 5 * 60_000);
 automaticCheckoutSweepTimer.unref?.();
 
 app.listen(port, (err) => {

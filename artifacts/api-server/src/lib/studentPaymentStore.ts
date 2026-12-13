@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import type { DataAdapter } from "./adapter.js";
 import { getAdapter } from "./dbManager.js";
 
 const PAYMENT_SETTINGS_KEY = "student_payment_gateway_settings";
@@ -526,6 +527,50 @@ export async function pruneOrphanApprovedManualPayments(
     // that no longer exists in feeRecords (admin deleted it), remove it everywhere.
     if (fid && feeIdSet.has(fid)) return true;
     if (rcpt && receiptSet.has(rcpt)) return true;
+    if (!fid && !rcpt) return true;
+
+    changed = true;
+    return false;
+  });
+
+  if (changed) {
+    await saveManualPaymentSubmissions(cleaned);
+  }
+  return cleaned;
+}
+
+export async function pruneOrphanApprovedManualPaymentsUsingAdapter(
+  adapter: DataAdapter,
+): Promise<ManualPaymentSubmission[]> {
+  const list = await getManualPaymentSubmissions();
+  if (list.length === 0) return list;
+
+  const approvedIds: string[] = [];
+  const approvedReceipts: string[] = [];
+  for (const m of list) {
+    if (String(m.status ?? "pending").trim().toLowerCase() !== "approved") continue;
+    const fid = String(m.feeRecordId ?? "").trim();
+    const rcpt = String(m.receiptNumber ?? "").trim();
+    if (fid) approvedIds.push(fid);
+    if (rcpt) approvedReceipts.push(rcpt);
+  }
+
+  if (approvedIds.length === 0 && approvedReceipts.length === 0) {
+    return list;
+  }
+
+  const { ids: existingIds, receipts: existingReceipts } =
+    await adapter.feeRecords.findExistingRefs(approvedIds, approvedReceipts);
+
+  let changed = false;
+  const cleaned = list.filter((m) => {
+    const status = String(m.status ?? "pending").trim().toLowerCase();
+    if (status !== "approved") return true;
+
+    const fid = String(m.feeRecordId ?? "").trim();
+    const rcpt = String(m.receiptNumber ?? "").trim().toLowerCase();
+    if (fid && existingIds.has(fid)) return true;
+    if (rcpt && existingReceipts.has(rcpt)) return true;
     if (!fid && !rcpt) return true;
 
     changed = true;

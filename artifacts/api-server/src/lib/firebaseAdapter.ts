@@ -102,14 +102,29 @@ export function createFirebaseAdapter(fs: Firestore): DataAdapter {
 
     // ── Students ──────────────────────────────────────────────────────────────
     students: {
-      async list(includeGraduated = false) {
+      async list(includeGraduated = false, opts: any = {}) {
         const snap = await col("students").orderBy("createdAt").get();
-        const students = snap.docs.map(mapDoc);
-        return includeGraduated ? students : students.filter((student) => student.status !== "graduated");
+        let students = snap.docs.map(mapDoc);
+        if (!includeGraduated) students = students.filter((student) => student.status !== "graduated");
+        if (opts.className) {
+          const target = String(opts.className).trim().toLowerCase();
+          students = students.filter((s) => String(s.class ?? "").trim().toLowerCase() === target);
+        }
+        const offset = typeof opts.offset === "number" && opts.offset > 0 ? Math.floor(opts.offset) : 0;
+        const limit = typeof opts.limit === "number" && opts.limit > 0 ? Math.floor(opts.limit) : undefined;
+        return limit !== undefined ? students.slice(offset, offset + limit) : offset > 0 ? students.slice(offset) : students;
+      },
+      async listLite(includeGraduated = false, opts: any = {}) {
+        const students = await this.list(includeGraduated, opts);
+        return students.map(({ photo: _photo, ...rest }: any) => rest);
       },
       async getById(id: string) {
         const snap = await col("students").doc(String(id)).get();
         return snap.exists ? mapDoc(snap) : null;
+      },
+      async getPhoto(id: string) {
+        const snap = await col("students").doc(String(id)).get();
+        return snap.exists ? (snap.data()?.photo ?? null) : null;
       },
       async listByClassLite(className: string, includeGraduated = false) {
         const target = String(className ?? "").trim().toLowerCase();
@@ -341,9 +356,16 @@ export function createFirebaseAdapter(fs: Firestore): DataAdapter {
         const snap = await col("teachers").doc(String(id)).get();
         return snap.exists ? mapDoc(snap) : null;
       },
+      async findByUsername(username: string) {
+        const target = String(username ?? "").trim().toLowerCase();
+        if (!target) return null;
+        const snap = await col("teachers").get();
+        const match = snap.docs.find((d) => String(d.data()?.username ?? "").trim().toLowerCase() === target);
+        return match ? mapDoc(match) : null;
+      },
       async listLite() {
         const snap = await col("teachers")
-          .select("name", "subject", "username", "permissions")
+          .select("name", "subject", "mobileNumber", "salary", "username", "joinDate", "permissions")
           .get();
         return snap.docs.map(mapDoc);
       },
@@ -379,6 +401,13 @@ export function createFirebaseAdapter(fs: Firestore): DataAdapter {
         if (Object.keys(updates).length === 0) return { id, ...existing.data() };
         await ref.update(updates);
         return { id, ...existing.data(), ...updates };
+      },
+      async updatePermissions(id, permissions) {
+        const ref = col("teachers").doc(id);
+        const existing = await ref.get();
+        if (!existing.exists) return false;
+        await ref.update({ permissions });
+        return true;
       },
       async delete(id) {
         await col("teachers").doc(id).delete();
@@ -566,6 +595,12 @@ export function createFirebaseAdapter(fs: Firestore): DataAdapter {
       async list() {
         const snap = await col("inactivation_requests").orderBy("createdAt", "desc").get();
         return snap.docs.map(mapDoc);
+      },
+      async listLite(filters: any = {}) {
+        const rows = await this.list();
+        return rows
+          .filter((r: any) => !filters.status || r.status === filters.status)
+          .map(({ documentBase64, ...rest }: any) => ({ ...rest, hasDocument: Boolean(documentBase64) }));
       },
       async get(id) {
         const snap = await col("inactivation_requests").doc(id).get();
@@ -834,9 +869,30 @@ export function createFirebaseAdapter(fs: Firestore): DataAdapter {
 
     // ── Fee Records ───────────────────────────────────────────────────────────
     feeRecords: {
-      async list() {
+      async list(filters: any = {}) {
         const snap = await col("fee_records").orderBy("date").get();
-        return snap.docs.map(mapDoc);
+        let rows = snap.docs.map(mapDoc);
+        if (filters.fromDate) rows = rows.filter((r: any) => String(r.date ?? "") >= filters.fromDate);
+        if (filters.toDate) rows = rows.filter((r: any) => String(r.date ?? "") <= filters.toDate);
+        return rows;
+      },
+      async getById(id: string) {
+        const snap = await col("fee_records").doc(String(id)).get();
+        return snap.exists ? mapDoc(snap) : null;
+      },
+      async findExistingRefs(ids: string[], receiptNumbers: string[]) {
+        const rows = await this.list();
+        const idTarget = new Set(ids.map((v) => String(v ?? "").trim()).filter(Boolean));
+        const rcptTarget = new Set(receiptNumbers.map((v) => String(v ?? "").trim().toLowerCase()).filter(Boolean));
+        const foundIds = new Set<string>();
+        const foundReceipts = new Set<string>();
+        for (const r of rows) {
+          const rid = String(r.id ?? "").trim();
+          const rcpt = String(r.receiptNumber ?? "").trim().toLowerCase();
+          if (rid && idTarget.has(rid)) foundIds.add(rid);
+          if (rcpt && rcptTarget.has(rcpt)) foundReceipts.add(rcpt);
+        }
+        return { ids: foundIds, receipts: foundReceipts };
       },
       async listByStudent(studentId: string) {
         const snap = await col("fee_records")

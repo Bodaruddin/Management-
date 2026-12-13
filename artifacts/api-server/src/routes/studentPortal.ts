@@ -77,7 +77,7 @@ import {
   getPaymentSettings,
   getRazorpayOrders,
   hashCheckoutToken,
-  pruneOrphanApprovedManualPayments,
+  pruneOrphanApprovedManualPaymentsUsingAdapter,
   resolveEffectiveRazorpayCredentials,
   safeJsonForScript,
   saveManualPaymentSubmissions,
@@ -2145,10 +2145,16 @@ router.get("/admin/student-portal/payment-settings", async (req, res) => {
   if (!session) return;
 
   try {
-    const [settings, qrImageDataUrl] = await Promise.all([
-      getPaymentSettings(),
-      getManualQrImageDataUrl(),
-    ]);
+    const settings = await getPaymentSettings();
+    const versionTag = `${settings.updatedAt ?? "0"}:${settings.manualQrUpdatedAt ?? "0"}:${settings.hasManualQrImage ? 1 : 0}`;
+    const etag = `W/"paycfg-${versionTag}"`;
+    res.set("ETag", etag);
+    res.set("Cache-Control", "private, max-age=60");
+    if (req.get("if-none-match") === etag) {
+      res.status(304).end();
+      return;
+    }
+    const qrImageDataUrl = await getManualQrImageDataUrl();
     res.json({ paymentConfig: buildAdminPaymentConfig(settings, qrImageDataUrl) });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "Could not load payment gateway settings." });
@@ -2255,8 +2261,7 @@ router.get("/admin/student-portal/manual-payments", async (req, res) => {
   const statusFilter = String(req.query?.status ?? "all").trim().toLowerCase();
   let list: ManualPaymentSubmission[];
   try {
-    const allFeeRecords = await getAdapter().feeRecords.list();
-    list = await pruneOrphanApprovedManualPayments(allFeeRecords);
+    list = await pruneOrphanApprovedManualPaymentsUsingAdapter(getAdapter());
   } catch {
     list = await getManualPaymentSubmissions();
   }
@@ -2537,7 +2542,7 @@ router.post("/admin/student-portal/credentials/bulk-generate", async (req, res) 
   }
 
   const [students, credentials] = await Promise.all([
-    getAdapter().students.list(false),
+    getAdapter().students.listLite(false),
     getStudentCredentials(),
   ]);
 

@@ -47,29 +47,47 @@ export default function AdminPaymentGatewayScreen() {
     warmSnapshot?.manualPayments ?? [],
   );
 
+  const parseJsonSafe = useCallback(async (res: Response) => {
+    const text = await res.text();
+    try {
+      return text ? JSON.parse(text) : {};
+    } catch {
+      return {};
+    }
+  }, []);
+
+  const loadManualPaymentsOnly = useCallback(async () => {
+    try {
+      const manualRes = await authenticatedFetch('/admin/student-portal/manual-payments');
+      if (!manualRes.ok) return;
+      const manualData = await parseJsonSafe(manualRes);
+      const nextManual = Array.isArray(manualData?.manualPayments) ? manualData.manualPayments : [];
+      setManualPayments(nextManual);
+      if (adminId) {
+        cachedAdminPaymentSnapshot = {
+          adminId,
+          paymentConfig: cachedAdminPaymentSnapshot?.paymentConfig ?? paymentConfig,
+          manualPayments: nextManual,
+        };
+      }
+    } catch {
+      // Silent poll error
+    }
+  }, [adminId, authenticatedFetch, parseJsonSafe, paymentConfig]);
+
   const loadPaymentData = useCallback(
     async (isRefresh = false, silent = false) => {
       if (isRefresh) setRefreshing(true);
       else if (!silent) setLoading(true);
       try {
-        const ts = Date.now();
         const [settingsRes, manualRes] = await Promise.all([
-          authenticatedFetch(`/admin/student-portal/payment-settings?t=${ts}`),
-          authenticatedFetch(`/admin/student-portal/manual-payments?t=${ts}`),
+          authenticatedFetch('/admin/student-portal/payment-settings'),
+          authenticatedFetch('/admin/student-portal/manual-payments'),
         ]);
 
-        const parseJson = async (res: Response) => {
-          const text = await res.text();
-          try {
-            return text ? JSON.parse(text) : {};
-          } catch {
-            return {};
-          }
-        };
-
         const [settingsData, manualData] = await Promise.all([
-          parseJson(settingsRes),
-          parseJson(manualRes),
+          parseJsonSafe(settingsRes),
+          parseJsonSafe(manualRes),
         ]);
 
         if (!settingsRes.ok) {
@@ -103,7 +121,7 @@ export default function AdminPaymentGatewayScreen() {
         setRefreshing(false);
       }
     },
-    [adminId, authenticatedFetch],
+    [adminId, authenticatedFetch, parseJsonSafe],
   );
 
   useEffect(() => {
@@ -118,10 +136,10 @@ export default function AdminPaymentGatewayScreen() {
       if (user?.role !== 'admin') return;
       void loadPaymentData(false, Boolean(warmSnapshot));
       const pollId = setInterval(() => {
-        void loadPaymentData(false, true);
-      }, 12_000);
+        void loadManualPaymentsOnly();
+      }, 60_000);
       return () => clearInterval(pollId);
-    }, [loadPaymentData, user?.role]),
+    }, [loadManualPaymentsOnly, loadPaymentData, user?.role]),
   );
 
   const handleUpdated = useCallback(async () => {

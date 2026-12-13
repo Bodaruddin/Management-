@@ -18,7 +18,16 @@ export function getPool(): pg.Pool {
         "RENDER_DATABASE_URL must be set. Add the hosted PostgreSQL connection string.",
       );
     }
-    _pool = new Pool({ connectionString: databaseUrl });
+    _pool = new Pool({
+      connectionString: databaseUrl,
+      max: 5,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 10_000,
+      statement_timeout: 15_000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10_000,
+      maxLifetimeSeconds: 60 * 60,
+    });
   }
   return _pool;
 }
