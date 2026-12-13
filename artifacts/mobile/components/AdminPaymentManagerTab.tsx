@@ -296,7 +296,11 @@ export default function AdminPaymentManagerTab({
           throw new Error(data?.error || 'Could not complete payment review.');
         }
         if (Platform.OS !== 'web') void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        await onUpdated();
+        try {
+          await onUpdated();
+        } catch {
+          // Payment review already succeeded on the server; ignore non-fatal UI refresh errors
+        }
         Alert.alert(
           decision === 'approved' ? 'Payment Approved' : 'Payment Rejected',
           decision === 'approved'
