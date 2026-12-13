@@ -33,6 +33,7 @@ export interface AuthUser {
     facelessAttendance: boolean;
     uploadStudyMaterial: boolean;
     giveAssignment: boolean;
+    manageClassRoutine: boolean;
   };
 }
 
@@ -110,6 +111,7 @@ const DEFAULT_TEACHER_PERMISSIONS: NonNullable<AuthUser['permissions']> = {
   facelessAttendance: false,
   uploadStudyMaterial: false,
   giveAssignment: false,
+  manageClassRoutine: false,
 };
 
 function buildTeacherUser(
@@ -264,6 +266,7 @@ async function loginTeacher(
         facelessAttendance: false,
         uploadStudyMaterial: false,
         giveAssignment: false,
+        manageClassRoutine: false,
         ...(t.permissions ?? {}),
       },
     };

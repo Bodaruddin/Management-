@@ -180,7 +180,7 @@ export default function StudentDashboardScreen() {
     { key: 'notices', label: 'Notices &\nAlerts', icon: 'volume-2', gradient: ['#22D3EE', '#0284C7'], tint: '#0891B2', route: '/student/notices' },
     { key: 'schedule', label: 'Exam\nSchedule', icon: 'calendar', gradient: ['#FB7185', '#E11D48'], tint: '#E11D48', route: '/student/exam-schedule' },
     { key: 'materials', label: 'Study\nMaterials', icon: 'book-open', gradient: ['#2DD4BF', '#0D9488'], tint: '#0D9488', route: '/student/study-materials' },
-    { key: 'routine', label: 'Class\nRoutine', icon: 'home', gradient: ['#818CF8', '#4F46E5'], tint: '#4F46E5', route: '/student/routine' },
+    { key: 'routine', label: 'Class\nRoutine', icon: 'clock', gradient: ['#818CF8', '#4F46E5'], tint: '#4F46E5', route: '/student/routine' },
     { key: 'homework', label: 'Homework &\nAssignments', icon: 'clipboard', gradient: ['#FCD34D', '#D97706'], tint: '#D97706', route: '/student/homework' },
     { key: 'holidays', label: 'Holiday\nList', icon: 'sun', gradient: ['#A78BFA', '#7C3AED'], tint: '#7C3AED', route: '/student/holidays' },
     { key: 'leaderboard', label: 'Leaderboard', icon: 'star', gradient: ['#4ADE80', '#16A34A'], tint: '#16A34A', route: '/student/leaderboard', locked: perms.allowViewResults === false },

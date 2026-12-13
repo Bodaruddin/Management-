@@ -182,6 +182,7 @@ const ACTIONS: {
   { label: 'Fee Reminder', sub: 'Send Reminder',   grad: ['#F97316','#FB923C'], icon: 'send',            route: '/teacher/fees?tab=reminder', permKey: 'sendFeeReminder' },
   { label: 'Study Materials', sub: 'Upload PDFs',    grad: ['#0D9488','#14B8A6'], icon: 'file-text',       route: '/teacher/study-materials', permKey: 'uploadStudyMaterial' },
   { label: 'Assignments',     sub: 'Give Tasks',     grad: ['#4F46E5','#6366F1'], icon: 'clipboard',       route: '/teacher/assignments',     permKey: 'giveAssignment' },
+  { label: 'Class Routine',   sub: 'Add Timetable',  grad: ['#0891B2','#2563EB'], icon: 'clock',           route: '/teacher/class-routine',   permKey: 'manageClassRoutine' },
 ];
 
 const EMPTY_STUDENT = {

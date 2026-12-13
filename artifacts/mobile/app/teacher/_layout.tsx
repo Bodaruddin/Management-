@@ -18,6 +18,7 @@ export default function TeacherLayout() {
       <Stack.Screen name="exams" />
       <Stack.Screen name="study-materials" />
       <Stack.Screen name="assignments" />
+      <Stack.Screen name="class-routine" />
     </Stack>
   );
 }

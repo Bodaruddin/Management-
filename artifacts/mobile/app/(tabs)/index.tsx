@@ -1452,6 +1452,10 @@ export default function AdminDashboard() {
                 icon="dollar-sign" label="Payment Gateway" gradient={['#0F766E', '#10B981']}
                 onPress={async () => { await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); router.push('/admin-payment-gateway' as any); }}
               />
+              <QuickActionItem
+                icon="clock" label="Class Routine" gradient={['#0891B2', '#2563EB']}
+                onPress={async () => { await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); router.push('/class-routine' as any); }}
+              />
             </View>
           </View>
         </FadeSlide>
