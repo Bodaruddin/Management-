@@ -12,6 +12,9 @@ import {
   saveDailyNotificationSchedule,
   deleteDailyNotificationSchedule,
   sendTeacherNotification,
+  markAdminAlertRead,
+  markAllAdminAlertsRead,
+  deleteAdminAlert,
   TIME_PATTERN,
 } from "../lib/teacherNotifications.js";
 
@@ -41,12 +44,34 @@ function parseTarget(value: unknown): string | null | undefined {
 }
 
 router.get("/notifications/admin", async (req, res) => {
-  if (!await requireRole(req.get("authorization"), "admin", res)) return;
+  const session = await requireRole(req.get("authorization"), "admin", res);
+  if (!session) return;
   const [state, teachers] = await Promise.all([
     getNotificationState(),
     getAdapter().teachers.list(),
   ]);
   const tokenOwners = new Set(state.devices.map((device) => device.teacherId));
+  const adminAlerts = (state.adminAlerts ?? [])
+    .filter((alert) => !alert.hiddenFor?.includes(session.userId))
+    .slice(0, 60)
+    .map((alert) => ({
+      id: alert.id,
+      type: alert.type,
+      title: alert.title,
+      body: alert.body,
+      sentAt: alert.sentAt,
+      read: Boolean(alert.readAt?.[session.userId]),
+      paymentId: alert.paymentId ?? null,
+      studentId: alert.studentId ?? null,
+      studentName: alert.studentName ?? null,
+      className: alert.className ?? null,
+      amount: alert.amount ?? null,
+      transactionId: alert.transactionId ?? null,
+      feeTypeName: alert.feeTypeName ?? null,
+      screen: alert.screen ?? "admin-payment-gateway",
+    }));
+  const unreadAdminAlertCount = adminAlerts.filter((a) => !a.read).length;
+
   res.json({
     teachers: teachers
       .map((teacher) => ({
@@ -57,6 +82,8 @@ router.get("/notifications/admin", async (req, res) => {
       .sort((a, b) => a.name.localeCompare(b.name)),
     schedule: state.schedule,
     schedules: state.schedules,
+    adminAlerts,
+    unreadAdminAlertCount,
     history: state.notifications.slice(0, 30).map((notification) => ({
       id: notification.id,
       title: notification.title,
@@ -69,6 +96,64 @@ router.get("/notifications/admin", async (req, res) => {
       source: notification.source,
     })),
   });
+});
+
+router.get("/notifications/admin/alerts", async (req, res) => {
+  const session = await requireRole(req.get("authorization"), "admin", res);
+  if (!session) return;
+  const state = await getNotificationState();
+  const alerts = (state.adminAlerts ?? [])
+    .filter((alert) => !alert.hiddenFor?.includes(session.userId))
+    .slice(0, 60)
+    .map((alert) => ({
+      id: alert.id,
+      type: alert.type,
+      title: alert.title,
+      body: alert.body,
+      sentAt: alert.sentAt,
+      read: Boolean(alert.readAt?.[session.userId]),
+      paymentId: alert.paymentId ?? null,
+      studentId: alert.studentId ?? null,
+      studentName: alert.studentName ?? null,
+      className: alert.className ?? null,
+      amount: alert.amount ?? null,
+      transactionId: alert.transactionId ?? null,
+      feeTypeName: alert.feeTypeName ?? null,
+      screen: alert.screen ?? "admin-payment-gateway",
+    }));
+  res.json({
+    alerts,
+    unreadCount: alerts.filter((a) => !a.read).length,
+  });
+});
+
+router.patch("/notifications/admin/alerts/:id/read", async (req, res) => {
+  const session = await requireRole(req.get("authorization"), "admin", res);
+  if (!session) return;
+  const ok = await markAdminAlertRead(req.params.id, session.userId);
+  if (!ok) {
+    res.status(404).json({ error: "Alert not found" });
+    return;
+  }
+  res.json({ success: true });
+});
+
+router.post("/notifications/admin/alerts/read-all", async (req, res) => {
+  const session = await requireRole(req.get("authorization"), "admin", res);
+  if (!session) return;
+  const marked = await markAllAdminAlertsRead(session.userId);
+  res.json({ success: true, marked });
+});
+
+router.delete("/notifications/admin/alerts/:id", async (req, res) => {
+  const session = await requireRole(req.get("authorization"), "admin", res);
+  if (!session) return;
+  const ok = await deleteAdminAlert(req.params.id);
+  if (!ok) {
+    res.status(404).json({ error: "Alert not found" });
+    return;
+  }
+  res.json({ success: true });
 });
 
 router.post("/notifications/send", async (req, res) => {
@@ -248,7 +333,8 @@ router.post("/notifications/device", async (req, res) => {
     res.status(400).json({ error: "A valid Expo push token is required" });
     return;
   }
-  await registerNotificationDevice(session.userId, token);
+  const role = session.role === "admin" ? "admin" : session.role === "teacher" ? "teacher" : undefined;
+  await registerNotificationDevice(session.userId, token, role);
   res.json({ registered: true });
 });
 

@@ -21,8 +21,27 @@ export interface DailyNotificationSchedule {
 
 interface DeviceRegistration {
   teacherId: string;
+  role?: "admin" | "teacher";
   token: string;
   updatedAt: string;
+}
+
+export interface AdminAlertNotification {
+  id: string;
+  type: "manual_payment";
+  title: string;
+  body: string;
+  sentAt: string;
+  readAt: Record<string, string>;
+  hiddenFor?: string[];
+  paymentId?: string;
+  studentId?: string;
+  studentName?: string;
+  className?: string;
+  amount?: number;
+  transactionId?: string;
+  feeTypeName?: string;
+  screen?: string;
 }
 
 interface StoredNotification {
@@ -42,6 +61,7 @@ interface StoredNotification {
 interface NotificationState {
   devices: DeviceRegistration[];
   notifications: StoredNotification[];
+  adminAlerts: AdminAlertNotification[];
   schedule: DailyNotificationSchedule;
   schedules: DailyNotificationSchedule[];
 }
@@ -77,6 +97,7 @@ function emptyState(): NotificationState {
   return {
     devices: [],
     notifications: [],
+    adminAlerts: [],
     schedule: defaultSchedule,
     schedules: [],
   };
@@ -181,8 +202,21 @@ async function loadState(): Promise<NotificationState> {
     });
   }
 
+  const adminAlerts = Array.isArray(value.adminAlerts)
+    ? value.adminAlerts
+        .filter((item: unknown): item is AdminAlertNotification => (
+          isRecord(item)
+          && typeof item.id === "string"
+          && typeof item.title === "string"
+          && typeof item.body === "string"
+          && typeof item.sentAt === "string"
+          && isRecord(item.readAt)
+        ))
+        .slice(0, MAX_HISTORY)
+    : [];
+
   const primarySchedule = schedules[0] ?? schedule;
-  return { devices, notifications, schedule: primarySchedule, schedules };
+  return { devices, notifications, adminAlerts, schedule: primarySchedule, schedules };
 }
 
 let stateQueue: Promise<unknown> = Promise.resolve();
@@ -217,6 +251,7 @@ function chunk<T>(items: T[], size: number): T[][] {
 async function sendPushMessages(
   notification: Pick<StoredNotification, "id" | "title" | "body">,
   devices: DeviceRegistration[],
+  extraData?: Record<string, unknown>,
 ): Promise<PushResult> {
   const result: PushResult = { accepted: 0, failed: 0, invalidTokens: new Set() };
   for (const batch of chunk(devices, 100)) {
@@ -238,7 +273,7 @@ async function sendPushMessages(
           badge: 1,
           ttl: 86400,
           _displayInForeground: true,
-          data: { notificationId: notification.id, screen: "notifications" },
+          data: { notificationId: notification.id, screen: "notifications", ...(extraData ?? {}) },
         }))),
         signal: AbortSignal.timeout(12_000),
       });
@@ -417,11 +452,152 @@ export async function deleteDailyNotificationSchedule(id: string): Promise<boole
   });
 }
 
-export async function registerNotificationDevice(teacherId: string, token: string): Promise<void> {
+export async function registerNotificationDevice(
+  teacherId: string,
+  token: string,
+  role?: "admin" | "teacher",
+): Promise<void> {
   await updateState((state) => {
     state.devices = state.devices.filter((device) => device.token !== token);
-    state.devices.push({ teacherId, token, updatedAt: new Date().toISOString() });
+    state.devices.push({
+      teacherId,
+      ...(role ? { role } : {}),
+      token,
+      updatedAt: new Date().toISOString(),
+    });
   });
+}
+
+export async function sendAdminManualPaymentAlert(input: {
+  paymentId: string;
+  studentId: string;
+  studentName: string;
+  className: string;
+  rollNumber?: string;
+  feeTypeName: string;
+  amount: number;
+  transactionId: string;
+}): Promise<{ alert: AdminAlertNotification; pushAccepted: number; pushFailed: number }> {
+  const formattedAmt = `₹${Math.round(Number(input.amount || 0)).toLocaleString("en-IN")}`;
+  const classLabel = input.className ? ` (Class ${input.className})` : "";
+  const alert: AdminAlertNotification = {
+    id: randomUUID(),
+    type: "manual_payment",
+    title: `Manual Fee Payment: ${formattedAmt}`,
+    body: `${input.studentName}${classLabel} submitted ${formattedAmt} for ${input.feeTypeName}. UTR: ${input.transactionId}. Tap to verify & approve.`,
+    sentAt: new Date().toISOString(),
+    readAt: {},
+    paymentId: input.paymentId,
+    studentId: input.studentId,
+    studentName: input.studentName,
+    className: input.className,
+    amount: input.amount,
+    transactionId: input.transactionId,
+    feeTypeName: input.feeTypeName,
+    screen: "admin-payment-gateway",
+  };
+
+  let teacherIdSet = new Set<string>();
+  try {
+    const teachers = await getAdapter().teachers.listLite();
+    teacherIdSet = new Set(teachers.map((t: any) => String(t.id)));
+  } catch {
+    // ignore fallback error
+  }
+
+  const adminDevices = await updateState((state) => {
+    state.adminAlerts.unshift(alert);
+    state.adminAlerts = state.adminAlerts.slice(0, MAX_HISTORY);
+    return state.devices.filter(
+      (device) =>
+        device.role === "admin" ||
+        (!device.role && !teacherIdSet.has(String(device.teacherId))),
+    );
+  });
+
+  if (adminDevices.length === 0) {
+    return { alert, pushAccepted: 0, pushFailed: 0 };
+  }
+
+  void sendPushMessages(alert, adminDevices, {
+    screen: "admin-payment-gateway",
+    paymentId: input.paymentId,
+    type: "manual_payment",
+  })
+    .then(async (pushResult) => {
+      if (pushResult.invalidTokens.size > 0) {
+        await updateState((state) => {
+          state.devices = state.devices.filter((device) => !pushResult.invalidTokens.has(device.token));
+        });
+      }
+    })
+    .catch((err) => {
+      logger.warn({ err }, "Background admin manual payment push failed");
+    });
+
+  return { alert, pushAccepted: adminDevices.length, pushFailed: 0 };
+}
+
+export async function markAdminAlertRead(id: string, adminId: string): Promise<boolean> {
+  return updateState((state) => {
+    const alert = state.adminAlerts.find((item) => item.id === id);
+    if (!alert) return false;
+    alert.readAt[adminId] = new Date().toISOString();
+    return true;
+  }, (updated) => updated);
+}
+
+export async function markAllAdminAlertsRead(adminId: string): Promise<number> {
+  return updateState((state) => {
+    const now = new Date().toISOString();
+    let count = 0;
+    for (const alert of state.adminAlerts) {
+      if (!alert.readAt[adminId]) {
+        alert.readAt[adminId] = now;
+        count += 1;
+      }
+    }
+    return count;
+  }, (count) => count > 0);
+}
+
+export async function markAdminAlertsReadByPaymentId(
+  paymentId: string,
+  adminId: string,
+): Promise<void> {
+  if (!paymentId) return;
+  await updateState((state) => {
+    const now = new Date().toISOString();
+    let changed = false;
+    for (const alert of state.adminAlerts) {
+      if (alert.paymentId === paymentId && !alert.readAt[adminId]) {
+        alert.readAt[adminId] = now;
+        changed = true;
+      }
+    }
+    return changed;
+  }, (changed) => changed);
+}
+
+export async function deleteAdminAlert(id: string): Promise<boolean> {
+  return updateState((state) => {
+    const idx = state.adminAlerts.findIndex((item) => item.id === id);
+    if (idx === -1) return false;
+    state.adminAlerts.splice(idx, 1);
+    return true;
+  }, (deleted) => deleted);
+}
+
+export async function deleteAdminAlertsByPaymentIds(paymentIds: string[]): Promise<void> {
+  if (!paymentIds.length) return;
+  const idSet = new Set(paymentIds.map(String));
+  await updateState((state) => {
+    const before = state.adminAlerts.length;
+    state.adminAlerts = state.adminAlerts.filter(
+      (alert) => !alert.paymentId || !idSet.has(String(alert.paymentId)),
+    );
+    return state.adminAlerts.length !== before;
+  }, (changed) => changed);
 }
 
 export async function markNotificationRead(id: string, teacherId: string): Promise<boolean> {

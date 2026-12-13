@@ -65,16 +65,21 @@ function RootLayoutNav() {
     // Immediately configure Android notification channels on app startup
     void configureAndroidNotificationChannel();
 
-    const subscription = Notifications.addNotificationResponseReceivedListener(() => {
-      router.push('/notifications' as any);
+    const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
+      const data = response?.notification?.request?.content?.data as Record<string, unknown> | undefined;
+      if (data?.screen === 'admin-payment-gateway') {
+        router.push('/admin-payment-gateway' as any);
+      } else {
+        router.push('/notifications' as any);
+      }
     });
 
     return () => subscription.remove();
   }, []);
 
-  // Proactively check for new unread notifications and trigger mobile popup alert
+  // Proactively check for new unread notifications and trigger mobile popup alert (teachers & admins)
   useEffect(() => {
-    if (Platform.OS === 'web' || !user || user.role !== 'teacher') return;
+    if (Platform.OS === 'web' || !user || (user.role !== 'teacher' && user.role !== 'admin')) return;
 
     let isPolling = false;
     const checkInboxAndAlert = async () => {
@@ -85,6 +90,43 @@ function RootLayoutNav() {
         if (!apiBase) return;
         const authData = await AsyncStorage.getItem('@school_auth_session_token');
         if (!authData) return;
+
+        if (user.role === 'admin') {
+          const res = await fetch(`${apiBase}/api/notifications/admin/alerts`, {
+            headers: { Authorization: `Bearer ${authData}` },
+          });
+          if (!res.ok) return;
+
+          const data = await res.json() as {
+            alerts?: Array<{ id: string; title: string; body: string; read?: boolean; paymentId?: string | null; screen?: string }>;
+          };
+          const items = Array.isArray(data.alerts) ? data.alerts : [];
+          const unreadItems = items.filter((n) => !n.read);
+
+          await Notifications.setBadgeCountAsync(unreadItems.length).catch(() => undefined);
+
+          const rawAlerted = await AsyncStorage.getItem(ALERTED_NOTIFICATIONS_KEY);
+          const alertedIds = new Set<string>(rawAlerted ? JSON.parse(rawAlerted) : []);
+          let updated = false;
+
+          for (const item of unreadItems) {
+            if (!alertedIds.has(item.id)) {
+              alertedIds.add(item.id);
+              updated = true;
+              await showLocalPopupNotification(item.title, item.body, {
+                notificationId: item.id,
+                screen: item.screen || 'admin-payment-gateway',
+                paymentId: item.paymentId ?? undefined,
+              });
+            }
+          }
+
+          if (updated) {
+            const idsArray = Array.from(alertedIds).slice(-100);
+            await AsyncStorage.setItem(ALERTED_NOTIFICATIONS_KEY, JSON.stringify(idsArray));
+          }
+          return;
+        }
 
         const res = await fetch(`${apiBase}/api/notifications/inbox`, {
           headers: { Authorization: `Bearer ${authData}` },
@@ -133,7 +175,7 @@ function RootLayoutNav() {
     };
 
     void checkInboxAndAlert();
-    const interval = setInterval(checkInboxAndAlert, 20_000);
+    const interval = setInterval(checkInboxAndAlert, 15_000);
     const appStateSub = AppState.addEventListener('change', (state) => {
       if (state === 'active') void checkInboxAndAlert();
     });

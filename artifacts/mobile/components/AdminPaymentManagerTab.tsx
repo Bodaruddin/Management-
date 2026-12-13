@@ -110,21 +110,29 @@ export default function AdminPaymentManagerTab({
     setRemoveQrFlag(false);
   }, [paymentConfig]);
 
+  const normalizeStatus = (status?: string): 'pending' | 'approved' | 'rejected' => {
+    const s = String(status ?? 'pending').trim().toLowerCase();
+    if (s === 'approved') return 'approved';
+    if (s === 'rejected') return 'rejected';
+    return 'pending';
+  };
+
   const counts = useMemo(() => {
     let pending = 0;
     let approved = 0;
     let rejected = 0;
     for (const item of manualPayments) {
-      if (item.status === 'pending') pending++;
-      else if (item.status === 'approved') approved++;
-      else if (item.status === 'rejected') rejected++;
+      const st = normalizeStatus(item.status);
+      if (st === 'pending') pending++;
+      else if (st === 'approved') approved++;
+      else if (st === 'rejected') rejected++;
     }
     return { pending, approved, rejected, all: manualPayments.length };
   }, [manualPayments]);
 
   const filteredPayments = useMemo(() => {
     if (filter === 'all') return manualPayments;
-    return manualPayments.filter((m) => m.status === filter);
+    return manualPayments.filter((m) => normalizeStatus(m.status) === filter);
   }, [manualPayments, filter]);
 
   const handlePickQrImage = async () => {
@@ -321,7 +329,167 @@ export default function AdminPaymentManagerTab({
 
   return (
     <View style={styles.container}>
-      {/* ─── SECTION 1: RAZORPAY GATEWAY CONFIGURATION ─── */}
+      {/* ─── SECTION 1: MANUAL PAYMENT VERIFICATION QUEUE (TOP PRIORITY) ─── */}
+      <View
+        style={[
+          styles.card,
+          {
+            backgroundColor: colors.card,
+            borderColor: counts.pending > 0 ? '#F59E0B' : colors.border,
+            borderWidth: counts.pending > 0 ? 1.5 : 1,
+          },
+        ]}
+      >
+        <View style={styles.headerRow}>
+          <View style={[styles.iconBox, { backgroundColor: '#FEF3C7' }]}>
+            <Feather name="check-square" size={18} color="#B45309" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.cardTitle, { color: colors.text }]}>
+              Manual Payment Verification ({counts.pending} Pending)
+            </Text>
+            <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>
+              Verify student Transaction / UTR numbers against your bank statement, then Approve or Reject
+            </Text>
+          </View>
+          <TouchableOpacity
+            style={styles.refreshMiniBtn}
+            onPress={() => void onUpdated()}
+            accessibilityRole="button"
+            accessibilityLabel="Refresh manual payment submissions"
+          >
+            <Feather name="refresh-cw" size={15} color="#B45309" />
+          </TouchableOpacity>
+        </View>
+
+        <View style={styles.filterRow}>
+          {(
+            [
+              { key: 'pending', label: `Pending (${counts.pending})` },
+              { key: 'approved', label: `Approved (${counts.approved})` },
+              { key: 'rejected', label: `Rejected (${counts.rejected})` },
+              { key: 'all', label: `All (${counts.all})` },
+            ] as Array<{ key: QueueFilter; label: string }>
+          ).map((f) => {
+            const active = filter === f.key;
+            return (
+              <TouchableOpacity
+                key={f.key}
+                style={[styles.filterChip, active && styles.filterChipActive]}
+                onPress={() => setFilter(f.key)}
+              >
+                <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>{f.label}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+
+        {filteredPayments.length === 0 ? (
+          <View style={[styles.emptyBox, { backgroundColor: colors.muted }]}>
+            <Feather name="inbox" size={24} color={colors.mutedForeground} />
+            <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>
+              No {filter === 'all' ? '' : filter} manual fee payments found.
+            </Text>
+          </View>
+        ) : (
+          filteredPayments.map((item) => {
+            const itemStatus = normalizeStatus(item.status);
+            const badgeStyle =
+              itemStatus === 'approved'
+                ? { bg: '#DCFCE7', fg: '#166534', text: 'APPROVED' }
+                : itemStatus === 'rejected'
+                  ? { bg: '#FEE2E2', fg: '#991B1B', text: 'REJECTED' }
+                  : { bg: '#FEF3C7', fg: '#92400E', text: 'PENDING' };
+            const busy = reviewingId === item.id;
+
+            return (
+              <View
+                key={item.id}
+                style={[styles.submissionCard, { borderColor: colors.border, backgroundColor: colors.background }]}
+              >
+                <View style={styles.rowBetween}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.subName, { color: colors.text }]}>
+                      {item.studentName} • Class {item.className} (Roll {item.rollNumber || '-'})
+                    </Text>
+                    <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>
+                      {item.feeTypeName} • {new Date(item.submittedAt).toLocaleString()}
+                    </Text>
+                  </View>
+                  <View style={[styles.statusBadge, { backgroundColor: badgeStyle.bg }]}>
+                    <Text style={[styles.statusBadgeText, { color: badgeStyle.fg }]}>{badgeStyle.text}</Text>
+                  </View>
+                </View>
+
+                <View style={styles.txnHighlight}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.txnLabel}>UTR / Transaction No.</Text>
+                    <Text style={styles.txnValue} selectable>{item.transactionId}</Text>
+                  </View>
+                  <Text style={styles.amountValue}>{formatRupees(item.amount)}</Text>
+                </View>
+
+                {item.payerNote ? (
+                  <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>
+                    Student Note: {item.payerNote}
+                  </Text>
+                ) : null}
+
+                {itemStatus === 'pending' ? (
+                  <>
+                    <TextInput
+                      style={[
+                        styles.input,
+                        { color: colors.text, borderColor: colors.border, backgroundColor: colors.card, marginTop: 8 },
+                      ]}
+                      value={remarksById[item.id] ?? ''}
+                      onChangeText={(txt) => setRemarksById((prev) => ({ ...prev, [item.id]: txt }))}
+                      placeholder="Optional remarks / rejection reason..."
+                      placeholderTextColor={colors.mutedForeground}
+                    />
+                    <View style={styles.reviewBtnRow}>
+                      <TouchableOpacity
+                        style={[styles.approveBtn, busy && { opacity: 0.6 }]}
+                        onPress={() => handleReview(item, 'approved')}
+                        disabled={busy}
+                      >
+                        {busy ? (
+                          <ActivityIndicator size="small" color="#FFFFFF" />
+                        ) : (
+                          <>
+                            <Feather name="check-circle" size={15} color="#FFFFFF" />
+                            <Text style={styles.reviewBtnText}>Verify & Approve</Text>
+                          </>
+                        )}
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[styles.rejectBtn, busy && { opacity: 0.6 }]}
+                        onPress={() => handleReview(item, 'rejected')}
+                        disabled={busy}
+                      >
+                        <Feather name="x-circle" size={15} color="#DC2626" />
+                        <Text style={styles.rejectBtnText}>Reject</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </>
+                ) : (
+                  <View style={styles.reviewedMeta}>
+                    {item.receiptNumber ? (
+                      <Text style={styles.receiptTag}>Receipt No: {item.receiptNumber}</Text>
+                    ) : null}
+                    <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>
+                      {itemStatus === 'approved' ? 'Approved' : 'Rejected'} by {item.reviewedBy || 'Admin'}
+                      {item.adminRemarks ? ` — ${item.adminRemarks}` : ''}
+                    </Text>
+                  </View>
+                )}
+              </View>
+            );
+          })
+        )}
+      </View>
+
+      {/* ─── SECTION 2: RAZORPAY GATEWAY CONFIGURATION ─── */}
       <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
         <View style={styles.headerRow}>
           <View style={[styles.iconBox, { backgroundColor: '#DBEAFE' }]}>
@@ -397,7 +565,7 @@ export default function AdminPaymentManagerTab({
         </Text>
       </View>
 
-      {/* ─── SECTION 2: MANUAL QR / UPI PAYMENT CONFIGURATION ─── */}
+      {/* ─── SECTION 3: MANUAL QR / UPI PAYMENT CONFIGURATION ─── */}
       <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
         <View style={styles.headerRow}>
           <View style={[styles.iconBox, { backgroundColor: '#DCFCE7' }]}>
@@ -487,148 +655,6 @@ export default function AdminPaymentManagerTab({
           )}
         </TouchableOpacity>
       </View>
-
-      {/* ─── SECTION 3: MANUAL PAYMENT VERIFICATION QUEUE ─── */}
-      <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-        <View style={styles.headerRow}>
-          <View style={[styles.iconBox, { backgroundColor: '#FEF3C7' }]}>
-            <Feather name="check-square" size={18} color="#B45309" />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={[styles.cardTitle, { color: colors.text }]}>
-              Manual Payment Verification ({counts.pending} Pending)
-            </Text>
-            <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>
-              Verify student Transaction / UTR numbers against your bank statement, then Approve or Reject
-            </Text>
-          </View>
-        </View>
-
-        <View style={styles.filterRow}>
-          {(
-            [
-              { key: 'pending', label: `Pending (${counts.pending})` },
-              { key: 'approved', label: `Approved (${counts.approved})` },
-              { key: 'rejected', label: `Rejected (${counts.rejected})` },
-              { key: 'all', label: `All (${counts.all})` },
-            ] as Array<{ key: QueueFilter; label: string }>
-          ).map((f) => {
-            const active = filter === f.key;
-            return (
-              <TouchableOpacity
-                key={f.key}
-                style={[styles.filterChip, active && styles.filterChipActive]}
-                onPress={() => setFilter(f.key)}
-              >
-                <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>{f.label}</Text>
-              </TouchableOpacity>
-            );
-          })}
-        </View>
-
-        {filteredPayments.length === 0 ? (
-          <View style={[styles.emptyBox, { backgroundColor: colors.muted }]}>
-            <Feather name="inbox" size={24} color={colors.mutedForeground} />
-            <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>
-              No {filter === 'all' ? '' : filter} manual fee payments found.
-            </Text>
-          </View>
-        ) : (
-          filteredPayments.map((item) => {
-            const badgeStyle =
-              item.status === 'approved'
-                ? { bg: '#DCFCE7', fg: '#166534', text: 'APPROVED' }
-                : item.status === 'rejected'
-                  ? { bg: '#FEE2E2', fg: '#991B1B', text: 'REJECTED' }
-                  : { bg: '#FEF3C7', fg: '#92400E', text: 'PENDING' };
-            const busy = reviewingId === item.id;
-
-            return (
-              <View
-                key={item.id}
-                style={[styles.submissionCard, { borderColor: colors.border, backgroundColor: colors.background }]}
-              >
-                <View style={styles.rowBetween}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.subName, { color: colors.text }]}>
-                      {item.studentName} • Class {item.className} (Roll {item.rollNumber || '-'})
-                    </Text>
-                    <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>
-                      {item.feeTypeName} • {new Date(item.submittedAt).toLocaleString()}
-                    </Text>
-                  </View>
-                  <View style={[styles.statusBadge, { backgroundColor: badgeStyle.bg }]}>
-                    <Text style={[styles.statusBadgeText, { color: badgeStyle.fg }]}>{badgeStyle.text}</Text>
-                  </View>
-                </View>
-
-                <View style={styles.txnHighlight}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.txnLabel}>UTR / Transaction No.</Text>
-                    <Text style={styles.txnValue} selectable>{item.transactionId}</Text>
-                  </View>
-                  <Text style={styles.amountValue}>{formatRupees(item.amount)}</Text>
-                </View>
-
-                {item.payerNote ? (
-                  <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>
-                    Student Note: {item.payerNote}
-                  </Text>
-                ) : null}
-
-                {item.status === 'pending' ? (
-                  <>
-                    <TextInput
-                      style={[
-                        styles.input,
-                        { color: colors.text, borderColor: colors.border, backgroundColor: colors.card, marginTop: 8 },
-                      ]}
-                      value={remarksById[item.id] ?? ''}
-                      onChangeText={(txt) => setRemarksById((prev) => ({ ...prev, [item.id]: txt }))}
-                      placeholder="Optional remarks / rejection reason..."
-                      placeholderTextColor={colors.mutedForeground}
-                    />
-                    <View style={styles.reviewBtnRow}>
-                      <TouchableOpacity
-                        style={[styles.approveBtn, busy && { opacity: 0.6 }]}
-                        onPress={() => handleReview(item, 'approved')}
-                        disabled={busy}
-                      >
-                        {busy ? (
-                          <ActivityIndicator size="small" color="#FFFFFF" />
-                        ) : (
-                          <>
-                            <Feather name="check-circle" size={15} color="#FFFFFF" />
-                            <Text style={styles.reviewBtnText}>Verify & Approve</Text>
-                          </>
-                        )}
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={[styles.rejectBtn, busy && { opacity: 0.6 }]}
-                        onPress={() => handleReview(item, 'rejected')}
-                        disabled={busy}
-                      >
-                        <Feather name="x-circle" size={15} color="#DC2626" />
-                        <Text style={styles.rejectBtnText}>Reject</Text>
-                      </TouchableOpacity>
-                    </View>
-                  </>
-                ) : (
-                  <View style={styles.reviewedMeta}>
-                    {item.receiptNumber ? (
-                      <Text style={styles.receiptTag}>Receipt No: {item.receiptNumber}</Text>
-                    ) : null}
-                    <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>
-                      {item.status === 'approved' ? 'Approved' : 'Rejected'} by {item.reviewedBy || 'Admin'}
-                      {item.adminRemarks ? ` — ${item.adminRemarks}` : ''}
-                    </Text>
-                  </View>
-                )}
-              </View>
-            );
-          })
-        )}
-      </View>
     </View>
   );
 }
@@ -639,6 +665,14 @@ const styles = StyleSheet.create({
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   rowBetween: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 },
   iconBox: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  refreshMiniBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: '#FEF3C7',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   cardTitle: { fontSize: 15, fontWeight: '800' },
   cardSub: { fontSize: 12.5, lineHeight: 17, marginTop: 2 },
   modeRow: { flexDirection: 'row', gap: 8, marginTop: 4 },

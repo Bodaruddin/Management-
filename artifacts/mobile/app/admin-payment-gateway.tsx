@@ -11,9 +11,10 @@ import {
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Feather } from '@expo/vector-icons';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '@/context/AuthContext';
+import { useApp } from '@/context/AppContext';
 import { useColors } from '@/hooks/useColors';
 import AdminPaymentManagerTab, {
   type AdminManualPaymentItem,
@@ -32,6 +33,7 @@ export default function AdminPaymentGatewayScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { user, authenticatedFetch } = useAuth();
+  const { refreshAllData } = useApp();
   const adminId = user?.role === 'admin' ? String(user.id ?? '') : '';
   const warmSnapshot =
     adminId && cachedAdminPaymentSnapshot?.adminId === adminId ? cachedAdminPaymentSnapshot : null;
@@ -50,9 +52,10 @@ export default function AdminPaymentGatewayScreen() {
       if (isRefresh) setRefreshing(true);
       else if (!silent) setLoading(true);
       try {
+        const ts = Date.now();
         const [settingsRes, manualRes] = await Promise.all([
-          authenticatedFetch('/admin/student-portal/payment-settings'),
-          authenticatedFetch('/admin/student-portal/manual-payments'),
+          authenticatedFetch(`/admin/student-portal/payment-settings?t=${ts}`),
+          authenticatedFetch(`/admin/student-portal/manual-payments?t=${ts}`),
         ]);
 
         const parseJson = async (res: Response) => {
@@ -104,16 +107,33 @@ export default function AdminPaymentGatewayScreen() {
   );
 
   useEffect(() => {
-    if (user?.role === 'admin') {
-      void loadPaymentData(false, Boolean(warmSnapshot));
-    } else {
+    if (user?.role !== 'admin') {
       cachedAdminPaymentSnapshot = null;
       setLoading(false);
     }
-  }, [loadPaymentData, user?.role]);
+  }, [user?.role]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (user?.role !== 'admin') return;
+      void loadPaymentData(false, Boolean(warmSnapshot));
+      const pollId = setInterval(() => {
+        void loadPaymentData(false, true);
+      }, 12_000);
+      return () => clearInterval(pollId);
+    }, [loadPaymentData, user?.role]),
+  );
+
+  const handleUpdated = useCallback(async () => {
+    await loadPaymentData(true, true);
+    void refreshAllData();
+  }, [loadPaymentData, refreshAllData]);
 
   const pendingCount = useMemo(
-    () => manualPayments.filter((m) => m.status === 'pending').length,
+    () =>
+      manualPayments.filter(
+        (m) => String(m.status ?? 'pending').trim().toLowerCase() === 'pending',
+      ).length,
     [manualPayments],
   );
 
@@ -225,7 +245,7 @@ export default function AdminPaymentGatewayScreen() {
             paymentConfig={paymentConfig}
             manualPayments={manualPayments}
             authenticatedFetch={authenticatedFetch}
-            onUpdated={() => loadPaymentData(true)}
+            onUpdated={handleUpdated}
           />
         </ScrollView>
       )}

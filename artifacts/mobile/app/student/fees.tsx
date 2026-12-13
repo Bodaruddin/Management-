@@ -188,7 +188,10 @@ export default function StudentFeesScreen() {
   const summary = data?.summary ?? {};
   const paymentConfig: StudentPaymentConfig | null = data?.paymentConfig ?? null;
   const payableItems: PayableFeeItem[] = Array.isArray(data?.payableItems) ? data.payableItems : [];
-  const manualPayments: ManualPaymentRow[] = Array.isArray(data?.manualPayments) ? data.manualPayments : [];
+  // Approved manual payments appear only in Payment History (never as an "Approved" card here).
+  const manualPayments: ManualPaymentRow[] = (
+    Array.isArray(data?.manualPayments) ? data.manualPayments : []
+  ).filter((m: any) => String(m?.status ?? 'pending').trim().toLowerCase() !== 'approved');
   const canPayOnlineOrManual = Boolean(paymentConfig?.razorpayEnabled || paymentConfig?.manualEnabled);
 
   const history: any[] = Array.isArray(summary.confirmedPayments)
