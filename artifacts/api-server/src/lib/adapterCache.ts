@@ -16,13 +16,18 @@ interface CacheEntry<T> {
   expiresAt: number;
 }
 
-const SETTINGS_TTL_MS = 30_000;
-const ENTITY_LIST_TTL_MS = 20_000;
-const SINGLE_ROW_TTL_MS = 15_000;
-const MAX_SETTINGS_ENTRIES = 200;
+const SETTINGS_TTL_MS = 5 * 60_000;
+const VOLATILE_SETTINGS_TTL_MS = 60_000;
+const ENTITY_LIST_TTL_MS = 5 * 60_000;
+const SINGLE_ROW_TTL_MS = 2 * 60_000;
+const ALUMNI_SYNC_COOLDOWN_MS = 10 * 60_000;
+const MAX_SETTINGS_ENTRIES = 160;
 const MAX_ROW_ENTRIES = 400;
 
-const UNCACHEABLE_SETTING_KEYS = new Set([
+// Volatile settings still benefit from write-through caching (60s TTL) so
+// repeated scheduler ticks and client polls hit memory instead of Supabase,
+// while every write immediately updates the cache.
+const VOLATILE_SETTING_KEYS = new Set([
   "student_manual_fee_payments",
   "student_razorpay_fee_orders",
   "teacher_notifications_v1",
@@ -30,8 +35,16 @@ const UNCACHEABLE_SETTING_KEYS = new Set([
 ]);
 
 function isUncachedSettingKey(key: string): boolean {
-  if (UNCACHEABLE_SETTING_KEYS.has(key)) return true;
   return key.startsWith("student_portal_material_pdf_") && key.includes("_c");
+}
+
+function ttlForSettingKey(key: string): number {
+  return VOLATILE_SETTING_KEYS.has(key) ? VOLATILE_SETTINGS_TTL_MS : SETTINGS_TTL_MS;
+}
+
+function hasFilterOptions(opts?: Record<string, unknown>): boolean {
+  if (!opts) return false;
+  return Object.values(opts).some((value) => value !== undefined && value !== null && value !== "");
 }
 
 function setBounded<T>(map: Map<string, CacheEntry<T>>, key: string, value: T, ttlMs: number, maxSize: number) {
@@ -48,8 +61,12 @@ export function withAdapterCache(adapter: DataAdapter): DataAdapter {
 
   const studentByIdCache = new Map<string, CacheEntry<any | null>>();
   const studentByIdInFlight = new Map<string, Promise<any | null>>();
+  const studentsListCache = new Map<string, CacheEntry<any[]>>();
+  const studentsListInFlight = new Map<string, Promise<any[]>>();
 
   const teacherByIdCache = new Map<string, CacheEntry<any | null>>();
+  let teachersFullEntry: CacheEntry<any[]> | null = null;
+  let teachersFullInFlight: Promise<any[]> | null = null;
   let teachersLiteEntry: CacheEntry<any[]> | null = null;
   let teachersLiteInFlight: Promise<any[]> | null = null;
 
@@ -62,10 +79,21 @@ export function withAdapterCache(adapter: DataAdapter): DataAdapter {
   let classesEntry: CacheEntry<string[]> | null = null;
   let classesInFlight: Promise<string[]> | null = null;
 
+  let sectionsEntry: CacheEntry<string[]> | null = null;
+  let sectionsInFlight: Promise<string[]> | null = null;
+
   let subjectsEntry: CacheEntry<string[]> | null = null;
   let subjectsInFlight: Promise<string[]> | null = null;
 
+  let teacherHolidaysEntry: CacheEntry<any[]> | null = null;
+  let teacherHolidaysInFlight: Promise<any[]> | null = null;
+
+  let alumniSyncedAt = 0;
+  let alumniSyncInFlight: Promise<void> | null = null;
+
   const invalidateStudents = (id?: string) => {
+    studentsListCache.clear();
+    sectionsEntry = null;
     if (id) {
       studentByIdCache.delete(String(id));
     } else {
@@ -75,6 +103,7 @@ export function withAdapterCache(adapter: DataAdapter): DataAdapter {
 
   const invalidateTeachers = (id?: string) => {
     teachersLiteEntry = null;
+    teachersFullEntry = null;
     if (id) {
       teacherByIdCache.delete(String(id));
     } else {
@@ -101,7 +130,7 @@ export function withAdapterCache(adapter: DataAdapter): DataAdapter {
         const promise = adapter.appSettings
           .get(key)
           .then((row) => {
-            setBounded(settingsCache, key, row ?? null, SETTINGS_TTL_MS, MAX_SETTINGS_ENTRIES);
+            setBounded(settingsCache, key, row ?? null, ttlForSettingKey(key), MAX_SETTINGS_ENTRIES);
             return row ?? null;
           })
           .finally(() => {
@@ -117,7 +146,7 @@ export function withAdapterCache(adapter: DataAdapter): DataAdapter {
             settingsCache,
             key,
             row ?? { key, value, updatedAt: new Date().toISOString() },
-            SETTINGS_TTL_MS,
+            ttlForSettingKey(key),
             MAX_SETTINGS_ENTRIES,
           );
         } else {
@@ -129,6 +158,52 @@ export function withAdapterCache(adapter: DataAdapter): DataAdapter {
 
     students: {
       ...adapter.students,
+      async list(includeGraduated = false, opts) {
+        if (hasFilterOptions(opts as any)) {
+          return adapter.students.list(includeGraduated, opts);
+        }
+        const key = includeGraduated ? "full:all" : "full:active";
+        const now = Date.now();
+        const cached = studentsListCache.get(key);
+        if (cached && cached.expiresAt > now) return cached.value;
+        const existing = studentsListInFlight.get(key);
+        if (existing) return existing;
+
+        const promise = adapter.students
+          .list(includeGraduated)
+          .then((rows) => {
+            studentsListCache.set(key, { value: rows, expiresAt: Date.now() + ENTITY_LIST_TTL_MS });
+            return rows;
+          })
+          .finally(() => {
+            studentsListInFlight.delete(key);
+          });
+        studentsListInFlight.set(key, promise);
+        return promise;
+      },
+      async listLite(includeGraduated = false, opts) {
+        if (hasFilterOptions(opts as any)) {
+          return adapter.students.listLite(includeGraduated, opts);
+        }
+        const key = includeGraduated ? "lite:all" : "lite:active";
+        const now = Date.now();
+        const cached = studentsListCache.get(key);
+        if (cached && cached.expiresAt > now) return cached.value;
+        const existing = studentsListInFlight.get(key);
+        if (existing) return existing;
+
+        const promise = adapter.students
+          .listLite(includeGraduated)
+          .then((rows) => {
+            studentsListCache.set(key, { value: rows, expiresAt: Date.now() + ENTITY_LIST_TTL_MS });
+            return rows;
+          })
+          .finally(() => {
+            studentsListInFlight.delete(key);
+          });
+        studentsListInFlight.set(key, promise);
+        return promise;
+      },
       async getById(id: string) {
         const key = String(id);
         const now = Date.now();
@@ -153,6 +228,7 @@ export function withAdapterCache(adapter: DataAdapter): DataAdapter {
       },
       async create(data: any) {
         const created = await adapter.students.create(data);
+        invalidateStudents(created?.id ? String(created.id) : undefined);
         if (created?.id) {
           setBounded(studentByIdCache, String(created.id), created, SINGLE_ROW_TTL_MS, MAX_ROW_ENTRIES);
         }
@@ -160,10 +236,9 @@ export function withAdapterCache(adapter: DataAdapter): DataAdapter {
       },
       async update(id: string, data: any) {
         const updated = await adapter.students.update(id, data);
+        invalidateStudents(id);
         if (updated) {
           setBounded(studentByIdCache, String(id), updated, SINGLE_ROW_TTL_MS, MAX_ROW_ENTRIES);
-        } else {
-          invalidateStudents(id);
         }
         return updated;
       },
@@ -173,10 +248,9 @@ export function withAdapterCache(adapter: DataAdapter): DataAdapter {
       },
       async setStatus(id: string, status: "active" | "inactive" | "graduated") {
         const updated = await adapter.students.setStatus(id, status);
+        invalidateStudents(id);
         if (updated) {
           setBounded(studentByIdCache, String(id), updated, SINGLE_ROW_TTL_MS, MAX_ROW_ENTRIES);
-        } else {
-          invalidateStudents(id);
         }
         return updated;
       },
@@ -184,6 +258,26 @@ export function withAdapterCache(adapter: DataAdapter): DataAdapter {
 
     teachers: {
       ...adapter.teachers,
+      async list(opts) {
+        if (hasFilterOptions(opts as any)) {
+          return adapter.teachers.list(opts);
+        }
+        const now = Date.now();
+        if (teachersFullEntry && teachersFullEntry.expiresAt > now) {
+          return teachersFullEntry.value;
+        }
+        if (teachersFullInFlight) return teachersFullInFlight;
+        teachersFullInFlight = adapter.teachers
+          .list()
+          .then((rows) => {
+            teachersFullEntry = { value: rows, expiresAt: Date.now() + ENTITY_LIST_TTL_MS };
+            return rows;
+          })
+          .finally(() => {
+            teachersFullInFlight = null;
+          });
+        return teachersFullInFlight;
+      },
       async getById(id: string) {
         const key = String(id);
         const now = Date.now();
@@ -222,6 +316,11 @@ export function withAdapterCache(adapter: DataAdapter): DataAdapter {
         invalidateTeachers(id);
         return updated;
       },
+      async updatePermissions(id: string, permissions: Record<string, unknown>) {
+        const ok = await adapter.teachers.updatePermissions(id, permissions);
+        invalidateTeachers(id);
+        return ok;
+      },
       async delete(id: string) {
         await adapter.teachers.delete(id);
         invalidateTeachers(id);
@@ -230,7 +329,10 @@ export function withAdapterCache(adapter: DataAdapter): DataAdapter {
 
     exams: {
       ...adapter.exams,
-      async list() {
+      async list(opts) {
+        if (hasFilterOptions(opts as any)) {
+          return adapter.exams.list(opts);
+        }
         const now = Date.now();
         if (examsEntry && examsEntry.expiresAt > now) {
           return examsEntry.value;
@@ -265,7 +367,10 @@ export function withAdapterCache(adapter: DataAdapter): DataAdapter {
 
     feeTypes: {
       ...adapter.feeTypes,
-      async list() {
+      async list(opts) {
+        if (hasFilterOptions(opts as any)) {
+          return adapter.feeTypes.list(opts);
+        }
         const now = Date.now();
         if (feeTypesEntry && feeTypesEntry.expiresAt > now) {
           return feeTypesEntry.value;
@@ -335,6 +440,44 @@ export function withAdapterCache(adapter: DataAdapter): DataAdapter {
       },
     },
 
+    sections: {
+      ...adapter.sections,
+      async list() {
+        const now = Date.now();
+        if (sectionsEntry && sectionsEntry.expiresAt > now) {
+          return sectionsEntry.value;
+        }
+        if (sectionsInFlight) return sectionsInFlight;
+        sectionsInFlight = adapter.sections
+          .list()
+          .then((rows) => {
+            sectionsEntry = { value: rows, expiresAt: Date.now() + ENTITY_LIST_TTL_MS };
+            return rows;
+          })
+          .finally(() => {
+            sectionsInFlight = null;
+          });
+        return sectionsInFlight;
+      },
+      async create(name: string) {
+        const created = await adapter.sections.create(name);
+        sectionsEntry = null;
+        return created;
+      },
+      async rename(oldName: string, newName: string) {
+        const updated = await adapter.sections.rename(oldName, newName);
+        sectionsEntry = null;
+        invalidateStudents();
+        return updated;
+      },
+      async delete(name: string) {
+        const deleted = await adapter.sections.delete(name);
+        sectionsEntry = null;
+        invalidateStudents();
+        return deleted;
+      },
+    },
+
     subjects: {
       ...adapter.subjects,
       async list() {
@@ -365,6 +508,41 @@ export function withAdapterCache(adapter: DataAdapter): DataAdapter {
       },
     },
 
+    teacherHolidays: {
+      ...adapter.teacherHolidays,
+      async list() {
+        const now = Date.now();
+        if (teacherHolidaysEntry && teacherHolidaysEntry.expiresAt > now) {
+          return teacherHolidaysEntry.value;
+        }
+        if (teacherHolidaysInFlight) return teacherHolidaysInFlight;
+        teacherHolidaysInFlight = adapter.teacherHolidays
+          .list()
+          .then((rows) => {
+            teacherHolidaysEntry = { value: rows, expiresAt: Date.now() + ENTITY_LIST_TTL_MS };
+            return rows;
+          })
+          .finally(() => {
+            teacherHolidaysInFlight = null;
+          });
+        return teacherHolidaysInFlight;
+      },
+      async create(data: any) {
+        const created = await adapter.teacherHolidays.create(data);
+        teacherHolidaysEntry = null;
+        return created;
+      },
+      async update(id: string, data: any) {
+        const updated = await adapter.teacherHolidays.update(id, data);
+        teacherHolidaysEntry = null;
+        return updated;
+      },
+      async delete(id: string) {
+        await adapter.teacherHolidays.delete(id);
+        teacherHolidaysEntry = null;
+      },
+    },
+
     promotions: {
       ...adapter.promotions,
       async promoteStudent(studentId: string, toClass: string, record: any) {
@@ -390,19 +568,43 @@ export function withAdapterCache(adapter: DataAdapter): DataAdapter {
       },
     },
 
+    inactivationRequests: {
+      ...adapter.inactivationRequests,
+      async updateStatus(id: string, status: "approved" | "rejected", adminNote?: string) {
+        const updated = await adapter.inactivationRequests.updateStatus(id, status, adminNote);
+        if (status === "approved" && updated?.studentId) {
+          invalidateStudents(String(updated.studentId));
+        }
+        return updated;
+      },
+    },
+
     alumni: {
       ...adapter.alumni,
       async syncGraduatedStudents() {
-        await adapter.alumni.syncGraduatedStudents();
-        invalidateStudents();
+        const now = Date.now();
+        if (now - alumniSyncedAt < ALUMNI_SYNC_COOLDOWN_MS) return;
+        if (alumniSyncInFlight) return alumniSyncInFlight;
+        alumniSyncInFlight = adapter.alumni
+          .syncGraduatedStudents()
+          .then(() => {
+            alumniSyncedAt = Date.now();
+            invalidateStudents();
+          })
+          .finally(() => {
+            alumniSyncInFlight = null;
+          });
+        return alumniSyncInFlight;
       },
       async create(data: any) {
         const res = await adapter.alumni.create(data);
+        alumniSyncedAt = 0;
         if (data?.studentId) invalidateStudents(String(data.studentId));
         return res;
       },
       async bulkCreate(records: any[]) {
         const res = await adapter.alumni.bulkCreate(records);
+        alumniSyncedAt = 0;
         invalidateStudents();
         return res;
       },

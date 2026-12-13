@@ -201,7 +201,8 @@ export default function TeacherDashboard() {
     query: {
       queryKey: getGetTeacherNotificationInboxQueryKey(),
       enabled: Boolean(user?.role === 'teacher'),
-      refetchInterval: 15_000,
+      refetchInterval: 60_000,
+      staleTime: 45_000,
     },
   });
   const unreadCount = inboxQuery.data?.notifications?.filter((item) => !item.read).length ?? 0;

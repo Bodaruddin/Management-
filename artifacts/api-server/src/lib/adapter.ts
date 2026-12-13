@@ -3,6 +3,14 @@
  * Firebase (Firestore). All routes import getAdapter() and use this interface.
  */
 
+export interface ListQueryOptions {
+  fromDate?: string;
+  toDate?: string;
+  updatedSince?: string;
+  limit?: number;
+  offset?: number;
+}
+
 export interface DataAdapter {
   classes: {
     list(): Promise<string[]>;
@@ -17,8 +25,10 @@ export interface DataAdapter {
     delete(name: string): Promise<boolean>;
   };
   students: {
-    list(includeGraduated?: boolean): Promise<any[]>;
+    list(includeGraduated?: boolean, opts?: ListQueryOptions & { className?: string }): Promise<any[]>;
+    listLite(includeGraduated?: boolean, opts?: ListQueryOptions & { className?: string }): Promise<any[]>;
     getById(id: string): Promise<any | null>;
+    getPhoto(id: string): Promise<string | null>;
     listByClassLite(className: string, includeGraduated?: boolean): Promise<any[]>;
     findByAdmissionNo(admissionNo: string): Promise<any | null>;
     create(data: any): Promise<any>;
@@ -27,11 +37,13 @@ export interface DataAdapter {
     setStatus(id: string, status: "active" | "inactive" | "graduated"): Promise<any | null>;
   };
   teachers: {
-    list(): Promise<any[]>;
+    list(opts?: ListQueryOptions): Promise<any[]>;
     getById(id: string): Promise<any | null>;
+    findByUsername(username: string): Promise<any | null>;
     listLite(): Promise<any[]>;
     create(data: any): Promise<any>;
     update(id: string, data: any): Promise<any | null>;
+    updatePermissions(id: string, permissions: Record<string, unknown>): Promise<boolean>;
     delete(id: string): Promise<void>;
   };
   appSettings: {
@@ -44,7 +56,7 @@ export interface DataAdapter {
     delete(name: string): Promise<void>;
   };
   attendance: {
-    list(): Promise<any[]>;
+    list(filters?: ListQueryOptions & { date?: string; className?: string; studentId?: string }): Promise<any[]>;
     listByStudent(studentId: string): Promise<any[]>;
     bulkUpsert(date: string, cls: string, records: any[]): Promise<any[]>;
     /** Replace only system-generated holiday rows for one date, preserving manual attendance. */
@@ -55,6 +67,7 @@ export interface DataAdapter {
   };
   inactivationRequests: {
     list(): Promise<any[]>;
+    listLite(filters?: ListQueryOptions & { status?: string }): Promise<any[]>;
     get(id: string): Promise<any | null>;
     listByStudent(studentId: string): Promise<any[]>;
     create(data: any): Promise<any>;
@@ -63,26 +76,28 @@ export interface DataAdapter {
     delete(id: string): Promise<boolean>;
   };
   exams: {
-    list(): Promise<any[]>;
+    list(opts?: { updatedSince?: string }): Promise<any[]>;
     create(data: any): Promise<any>;
     update(id: string, data: any): Promise<any | null>;
     delete(id: string): Promise<void>;
   };
   feeTypes: {
-    list(): Promise<any[]>;
+    list(opts?: { updatedSince?: string }): Promise<any[]>;
     create(data: any): Promise<any>;
     update(id: string, data: any): Promise<any | null>;
     delete(id: string): Promise<void>;
   };
   feeRecords: {
-    list(): Promise<any[]>;
+    list(filters?: ListQueryOptions & { studentId?: string }): Promise<any[]>;
+    getById(id: string): Promise<any | null>;
+    findExistingRefs(ids: string[], receiptNumbers: string[]): Promise<{ ids: Set<string>; receipts: Set<string> }>;
     listByStudent(studentId: string): Promise<any[]>;
     create(data: any): Promise<any>;
     update(id: string, data: any): Promise<any | null>;
     delete(id: string): Promise<void>;
   };
   salaryRecords: {
-    list(): Promise<any[]>;
+    list(filters?: ListQueryOptions & { teacherId?: string; year?: number; month?: string }): Promise<any[]>;
     create(data: any): Promise<any>;
     update(id: string, data: any): Promise<any | null>;
     upsertByTeacher(
@@ -94,7 +109,7 @@ export interface DataAdapter {
     delete(id: string): Promise<void>;
   };
   teacherAttendance: {
-    list(filters?: { teacherId?: string; month?: string }): Promise<any[]>;
+    list(filters?: ListQueryOptions & { teacherId?: string; month?: string }): Promise<any[]>;
     getByTeacherDate(teacherId: string, date: string): Promise<any | null>;
     create(data: any): Promise<any>;
     createIfAbsent(teacherId: string, date: string, data: any): Promise<{ row: any; created: boolean }>;
@@ -121,7 +136,7 @@ export interface DataAdapter {
     reset(teacherId?: string): Promise<number>;
   };
   teacherLeaveApplications: {
-    list(filters?: { teacherId?: string; status?: string }): Promise<any[]>;
+    list(filters?: { teacherId?: string; status?: string; updatedSince?: string }): Promise<any[]>;
     create(data: any): Promise<any>;
     update(id: string, teacherId: string, data: any): Promise<any | null>;
     delete(id: string, teacherId: string): Promise<boolean>;
@@ -135,18 +150,18 @@ export interface DataAdapter {
     delete(id: string): Promise<void>;
   };
   expenses: {
-    list(): Promise<any[]>;
+    list(filters?: ListQueryOptions): Promise<any[]>;
     create(data: any): Promise<any>;
     update(id: string, data: any): Promise<any | null>;
     delete(id: string): Promise<void>;
   };
   promotions: {
-    list(): Promise<any[]>;
+    list(filters?: ListQueryOptions): Promise<any[]>;
     promoteStudent(studentId: string, toClass: string, record: any): Promise<any>;
     bulkPromote(fromClass: string, toClass: string, records: any[]): Promise<any[]>;
   };
   markSubmissions: {
-    list(): Promise<any[]>;
+    list(opts?: { updatedSince?: string }): Promise<any[]>;
     get(examId: string, cls: string, subject: string): Promise<any | null>;
     upsert(data: {
       examId: string; class: string; subject: string; status: string;
@@ -155,14 +170,14 @@ export interface DataAdapter {
     }): Promise<any>;
   };
   markAuditLog: {
-    list(): Promise<any[]>;
+    list(opts?: { updatedSince?: string; limit?: number }): Promise<any[]>;
     create(data: {
       examId: string; class: string; subject: string; action: string;
       actorId: string; actorName: string; actorRole: string; notes?: string;
     }): Promise<any>;
   };
   alumni: {
-    list(): Promise<any[]>;
+    list(filters?: ListQueryOptions & { batch?: string; lite?: boolean }): Promise<any[]>;
     /** Repair legacy Alumni imports so graduated students have no active placement. */
     syncGraduatedStudents(): Promise<void>;
     create(data: any): Promise<any>;
@@ -172,7 +187,7 @@ export interface DataAdapter {
     delete(id: string): Promise<void>;
   };
   examResults: {
-    list(): Promise<any[]>;
+    list(filters?: ListQueryOptions & { examId?: string; className?: string; studentId?: string }): Promise<any[]>;
     listByStudent(studentId: string): Promise<any[]>;
     listByExam(examId: string): Promise<any[]>;
     create(data: any): Promise<any>;

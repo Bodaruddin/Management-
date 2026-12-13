@@ -94,7 +94,8 @@ const ADMIN_SESSION_KEY = '@school_admin_session';
 const LINKED_TEACHER_CACHE_KEY = '@school_linked_teacher_cache';
 export const AUTH_TOKEN_KEY = '@school_auth_session_token';
 const SAVED_STUDENT_ACCOUNTS_KEY = '@school_saved_student_accounts_v1';
-const SESSION_CHECK_INTERVAL_MS = 45_000;
+const SESSION_CHECK_INTERVAL_MS = 5 * 60_000;
+const SESSION_FOREGROUND_COOLDOWN_MS = 60_000;
 const SWITCH_REQUEST_TIMEOUT_MS = 4_500;
 const UPGRADE_REQUEST_TIMEOUT_MS = 6_000;
 
@@ -577,10 +578,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    void validateSession();
-    const interval = setInterval(() => { void validateSession(); }, SESSION_CHECK_INTERVAL_MS);
+    let lastValidatedAt = 0;
+    const runValidation = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastValidatedAt < SESSION_FOREGROUND_COOLDOWN_MS) return;
+      lastValidatedAt = now;
+      void validateSession();
+    };
+
+    runValidation(true);
+    const interval = setInterval(() => { runValidation(true); }, SESSION_CHECK_INTERVAL_MS);
     const appStateSubscription = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void validateSession();
+      if (state === 'active') runValidation(false);
     });
     return () => {
       mounted = false;

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { Router } from "express";
 import { getAdapter } from "../lib/dbManager.js";
 import { bearerToken, createAuthSession, findAuthSession } from "../lib/authSessions.js";
@@ -185,7 +186,7 @@ router.post("/settings/admin-users", async (req, res) => {
   }
   let teacherId: string | null = linkedTeacherId ? String(linkedTeacherId) : null;
   if (teacherId) {
-    const teacher = (await getAdapter().teachers.list()).find((item: any) => item.id === teacherId);
+    const teacher = await getAdapter().teachers.getById(teacherId);
     if (!teacher) {
       res.status(400).json({ error: "Linked teacher was not found" });
       return;
@@ -225,7 +226,7 @@ router.put("/settings/admin-users/:id", async (req, res) => {
   }
   let teacherId: string | null = linkedTeacherId ? String(linkedTeacherId) : null;
   if (teacherId) {
-    const teacher = (await getAdapter().teachers.list()).find((item: any) => item.id === teacherId);
+    const teacher = await getAdapter().teachers.getById(teacherId);
     if (!teacher) {
       res.status(400).json({ error: "Linked teacher was not found" });
       return;
@@ -262,9 +263,7 @@ router.post("/settings/admin-users/:id/switch-teacher", async (req, res) => {
     res.status(400).json({ error: "This administrator is not linked to a teacher profile" });
     return;
   }
-  const teacher = (await getAdapter().teachers.list()).find(
-    (item: any) => String(item.id) === account.linkedTeacherId,
-  );
+  const teacher = await getAdapter().teachers.getById(account.linkedTeacherId);
   if (!teacher) {
     res.status(404).json({ error: "The linked teacher profile was not found" });
     return;
@@ -276,9 +275,18 @@ router.post("/settings/admin-users/:id/switch-teacher", async (req, res) => {
 
 // ─── Document branding ────────────────────────────────────────────────────────
 
-router.get("/settings/document-branding", async (_req, res) => {
+router.get("/settings/document-branding", async (req, res) => {
   const setting = await getAdapter().appSettings.get(DOCUMENT_BRANDING_KEY);
-  res.json({ ...EMPTY_DOCUMENT_BRANDING, ...(setting?.value as Record<string, unknown> ?? {}) });
+  const payload = { ...EMPTY_DOCUMENT_BRANDING, ...(setting?.value as Record<string, unknown> ?? {}) };
+  const serialized = JSON.stringify(payload);
+  const etag = `W/"${crypto.createHash("sha1").update(serialized).digest("hex")}"`;
+  res.set("ETag", etag);
+  res.set("Cache-Control", "private, max-age=300");
+  if (req.get("if-none-match") === etag) {
+    res.status(304).end();
+    return;
+  }
+  res.type("application/json").send(serialized);
 });
 
 router.put("/settings/document-branding", async (req, res) => {

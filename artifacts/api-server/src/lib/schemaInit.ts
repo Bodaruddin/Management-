@@ -328,6 +328,69 @@ CREATE INDEX IF NOT EXISTS idx_exam_results_student_id ON exam_results (student_
 CREATE INDEX IF NOT EXISTS idx_exam_results_exam_id ON exam_results (exam_id);
 CREATE INDEX IF NOT EXISTS idx_students_class_lower ON students (LOWER(class));
 CREATE INDEX IF NOT EXISTS idx_students_admission_no_lower ON students (LOWER(admission_no));
+
+-- Date, status, and lookup indexes to prevent full-table scans on reports & polling
+CREATE INDEX IF NOT EXISTS idx_attendance_records_date ON attendance_records (date);
+CREATE INDEX IF NOT EXISTS idx_attendance_records_class_date ON attendance_records (class, date);
+CREATE INDEX IF NOT EXISTS idx_attendance_records_student_date ON attendance_records (student_id, date DESC);
+CREATE INDEX IF NOT EXISTS idx_fee_records_date ON fee_records (date);
+CREATE INDEX IF NOT EXISTS idx_fee_records_receipt_lower ON fee_records (LOWER(receipt_number));
+CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses (date);
+CREATE INDEX IF NOT EXISTS idx_teacher_attendance_date ON teacher_attendance_records (date);
+CREATE INDEX IF NOT EXISTS idx_inactivation_requests_status ON inactivation_requests (status);
+CREATE INDEX IF NOT EXISTS idx_teachers_username_lower ON teachers (LOWER(username));
+
+-- Non-destructive updated_at columns for incremental sync (?since=...)
+ALTER TABLE students ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL;
+ALTER TABLE teachers ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL;
+ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL;
+ALTER TABLE inactivation_requests ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL;
+ALTER TABLE exams ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL;
+ALTER TABLE exam_results ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL;
+ALTER TABLE fee_types ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL;
+ALTER TABLE fee_records ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL;
+ALTER TABLE salary_records ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL;
+ALTER TABLE teacher_attendance_records ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL;
+ALTER TABLE teacher_leave_applications ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL;
+ALTER TABLE teacher_holidays ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL;
+ALTER TABLE promotion_records ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL;
+ALTER TABLE mark_submissions ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL;
+ALTER TABLE alumni ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL;
+
+CREATE OR REPLACE FUNCTION touch_updated_at() RETURNS TRIGGER AS $$
+BEGIN
+  NEW.updated_at = NOW();
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DO $$
+DECLARE
+  tbl TEXT;
+BEGIN
+  FOREACH tbl IN ARRAY ARRAY[
+    'students', 'teachers', 'attendance_records', 'inactivation_requests',
+    'exams', 'exam_results', 'fee_types', 'fee_records', 'salary_records',
+    'teacher_attendance_records', 'teacher_leave_applications', 'teacher_holidays',
+    'expenses', 'promotion_records', 'mark_submissions', 'alumni'
+  ] LOOP
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_trigger WHERE tgname = 'trg_' || tbl || '_updated_at'
+    ) THEN
+      EXECUTE format(
+        'CREATE TRIGGER trg_%I_updated_at BEFORE UPDATE ON %I FOR EACH ROW EXECUTE FUNCTION touch_updated_at()',
+        tbl, tbl
+      );
+    END IF;
+  END LOOP;
+END $$;
+
+CREATE INDEX IF NOT EXISTS idx_students_updated_at ON students (updated_at);
+CREATE INDEX IF NOT EXISTS idx_attendance_records_updated_at ON attendance_records (updated_at);
+CREATE INDEX IF NOT EXISTS idx_fee_records_updated_at ON fee_records (updated_at);
+CREATE INDEX IF NOT EXISTS idx_exam_results_updated_at ON exam_results (updated_at);
+CREATE INDEX IF NOT EXISTS idx_teacher_attendance_updated_at ON teacher_attendance_records (updated_at);
 `;
 
 export async function initPostgresSchema(pool: pg.Pool): Promise<void> {

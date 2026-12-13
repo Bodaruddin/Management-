@@ -81,7 +81,7 @@ export async function syncTeacherSundayAttendance(
 ): Promise<void> {
   await runSerialized(adapter, async (state) => {
     const dates = sundayHoliday ? getSundaysThrough(throughDate) : [];
-    const teachers = await adapter.teachers.list();
+    const teachers = await adapter.teachers.listLite();
     const fingerprint = JSON.stringify({
       sundayHoliday,
       dates,
@@ -120,7 +120,7 @@ export async function syncTeacherSundayAttendanceForDate(
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
   await runSerialized(adapter, async () => {
     if (!isSundayDate(date)) return;
-    const teachers = sundayHoliday ? await adapter.teachers.list() : [];
+    const teachers = sundayHoliday ? await adapter.teachers.listLite() : [];
     const fingerprint = JSON.stringify({
       sundayHoliday,
       teachers: teachers

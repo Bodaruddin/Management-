@@ -20,9 +20,35 @@ router.get("/students", async (req, res) => {
   // This keeps parallel dashboard loads from briefly exposing graduated
   // students with their old class assignment.
   const includeGraduated = req.query.includeGraduated === "true";
-  if (includeGraduated) await syncGraduatedStudentsOnce();
-  const rows = await getAdapter().students.list(includeGraduated);
+  const lite = req.query.lite === "true";
+  const className = typeof req.query.class === "string" ? req.query.class : undefined;
+  const updatedSince = typeof req.query.since === "string" ? req.query.since : undefined;
+  const limit = req.query.limit !== undefined ? Number(req.query.limit) : undefined;
+  const offset = req.query.offset !== undefined ? Number(req.query.offset) : undefined;
+  const hasOpts = Boolean(className || updatedSince || Number.isFinite(limit) || Number.isFinite(offset));
+  const opts = hasOpts
+    ? {
+        className,
+        updatedSince,
+        limit: Number.isFinite(limit) ? limit : undefined,
+        offset: Number.isFinite(offset) ? offset : undefined,
+      }
+    : undefined;
+  if (includeGraduated && !updatedSince) await syncGraduatedStudentsOnce();
+  const rows = lite
+    ? await getAdapter().students.listLite(includeGraduated, opts)
+    : await getAdapter().students.list(includeGraduated, opts);
   res.json(rows);
+});
+
+router.get("/students/:id/photo", async (req, res) => {
+  const photo = await getAdapter().students.getPhoto(req.params.id);
+  if (photo === null) {
+    res.status(404).json({ error: "Photo not found" });
+    return;
+  }
+  res.set("Cache-Control", "private, max-age=600");
+  res.json({ id: req.params.id, photo });
 });
 
 router.post("/students", async (req, res) => {

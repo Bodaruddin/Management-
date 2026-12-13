@@ -48,7 +48,7 @@ router.get("/notifications/admin", async (req, res) => {
   if (!session) return;
   const [state, teachers] = await Promise.all([
     getNotificationState(),
-    getAdapter().teachers.list(),
+    getAdapter().teachers.listLite(),
   ]);
   const tokenOwners = new Set(state.devices.map((device) => device.teacherId));
   const adminAlerts = (state.adminAlerts ?? [])
@@ -174,7 +174,7 @@ router.post("/notifications/send", async (req, res) => {
     res.status(400).json({ error: "Choose a valid teacher or all teachers" });
     return;
   }
-  const teachers = await getAdapter().teachers.list();
+  const teachers = await getAdapter().teachers.listLite();
   if (teacherId && !teachers.some((teacher) => String(teacher.id) === teacherId)) {
     res.status(404).json({ error: "Teacher not found" });
     return;
@@ -241,8 +241,8 @@ router.put("/notifications/schedule", async (req, res) => {
     return;
   }
   if (teacherId) {
-    const teachers = await getAdapter().teachers.list();
-    if (!teachers.some((teacher) => String(teacher.id) === teacherId)) {
+    const teacher = await getAdapter().teachers.getById(teacherId);
+    if (!teacher) {
       res.status(404).json({ error: "Teacher not found" });
       return;
     }
@@ -336,6 +336,31 @@ router.post("/notifications/device", async (req, res) => {
   const role = session.role === "admin" ? "admin" : session.role === "teacher" ? "teacher" : undefined;
   await registerNotificationDevice(session.userId, token, role);
   res.json({ registered: true });
+});
+
+router.get("/notifications/unread-count", async (req, res) => {
+  const session = await findAuthSession(bearerToken(req.get("authorization")));
+  if (!session) {
+    res.status(401).json({ error: "A valid session is required" });
+    return;
+  }
+  const state = await getNotificationState();
+  if (session.role === "admin") {
+    const unreadCount = (state.adminAlerts ?? [])
+      .filter((alert) => !alert.hiddenFor?.includes(session.userId) && !alert.readAt?.[session.userId])
+      .length;
+    res.json({ unreadCount });
+    return;
+  }
+  const unreadCount = state.notifications
+    .filter(
+      (n) =>
+        n.teacherIds.includes(session.userId) &&
+        !n.hiddenFor?.includes(session.userId) &&
+        !n.readAt?.[session.userId],
+    )
+    .length;
+  res.json({ unreadCount });
 });
 
 export default router;

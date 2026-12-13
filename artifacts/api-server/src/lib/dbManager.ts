@@ -147,7 +147,9 @@ function getOrCreatePool(id: string, url: string): pg.Pool {
     const pool = new Pool({
       connectionString: url,
       max: 5,
+      idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 10_000,
+      statement_timeout: 15_000,
       keepAlive: true,
       keepAliveInitialDelayMillis: 10_000,
       maxLifetimeSeconds: 60 * 60,

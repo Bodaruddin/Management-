@@ -174,10 +174,18 @@ function RootLayoutNav() {
       }
     };
 
-    void checkInboxAndAlert();
-    const interval = setInterval(checkInboxAndAlert, 15_000);
+    let lastCheckAt = 0;
+    const runCheckWithCooldown = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastCheckAt < 30_000) return;
+      lastCheckAt = now;
+      void checkInboxAndAlert();
+    };
+
+    runCheckWithCooldown(true);
+    const interval = setInterval(() => runCheckWithCooldown(true), 60_000);
     const appStateSub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void checkInboxAndAlert();
+      if (state === 'active') runCheckWithCooldown(false);
     });
 
     return () => {

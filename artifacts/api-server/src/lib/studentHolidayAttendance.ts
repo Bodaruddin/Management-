@@ -159,7 +159,7 @@ export async function syncStudentHolidayAttendance(adapter: DataAdapter): Promis
       getCurrentYearSundayDates().forEach((date) => dates.add(date));
     }
     const dateList = Array.from(dates).sort();
-    const students = (await adapter.students.list()).filter((student: any) => student.status !== "inactive");
+    const students = (await adapter.students.listLite()).filter((student: any) => student.status !== "inactive");
     const fingerprint = JSON.stringify({
       dates: dateList,
       students: students
@@ -187,7 +187,7 @@ export async function syncStudentHolidayAttendanceForDates(
 
   await runSerializedSync(adapter, async (state) => {
     const settings = await getStudentHolidaySettings(adapter);
-    const students = (await adapter.students.list()).filter((student: any) => student.status !== "inactive");
+    const students = (await adapter.students.listLite()).filter((student: any) => student.status !== "inactive");
     await reconcileDates(adapter, dateList, settings, students);
   });
 }

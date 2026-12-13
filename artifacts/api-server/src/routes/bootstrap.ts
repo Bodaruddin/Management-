@@ -69,19 +69,25 @@ function readTeacherAttendanceSettings(value: unknown) {
   return settings;
 }
 
-function withoutDocuments(rows: any[]) {
-  return rows.map((row) => {
-    const { documentBase64: _documentBase64, ...summary } = row;
-    return { ...summary, hasDocument: Boolean(row.documentBase64) };
-  });
-}
-
-router.get("/bootstrap", async (_req, res) => {
+router.get("/bootstrap", async (req, res) => {
   const adapter = getAdapter();
+  const updatedSince = typeof req.query.since === "string" && req.query.since.trim()
+    ? req.query.since.trim()
+    : undefined;
+  const includePhotos = req.query.includePhotos !== "false";
+  const fromDate = typeof req.query.fromDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(req.query.fromDate)
+    ? req.query.fromDate
+    : undefined;
+  const serverTime = new Date().toISOString();
 
   // Keep the legacy alumni repair before the single data load instead of
   // repeating it while several client requests are in flight.
-  await adapter.alumni.syncGraduatedStudents();
+  if (!updatedSince) {
+    await adapter.alumni.syncGraduatedStudents();
+  }
+
+  const sinceOpts = updatedSince ? { updatedSince } : undefined;
+  const dateAndSinceOpts = updatedSince || fromDate ? { fromDate, updatedSince } : undefined;
 
   const [
     classes,
@@ -111,25 +117,25 @@ router.get("/bootstrap", async (_req, res) => {
   ] = await Promise.all([
     adapter.classes.list(),
     adapter.sections.list(),
-    adapter.students.list(true),
-    adapter.teachers.list(),
+    includePhotos ? adapter.students.list(true, sinceOpts) : adapter.students.listLite(true, sinceOpts),
+    adapter.teachers.list(sinceOpts),
     adapter.subjects.list(),
-    adapter.feeTypes.list(),
-    adapter.attendance.list(),
-    adapter.exams.list(),
-    adapter.examResults.list(),
-    adapter.feeRecords.list(),
-    adapter.expenses.list(),
-    adapter.salaryRecords.list(),
-    adapter.promotions.list(),
-    adapter.markSubmissions.list(),
-    adapter.markAuditLog.list(),
-    adapter.inactivationRequests.list(),
+    adapter.feeTypes.list(sinceOpts),
+    adapter.attendance.list(dateAndSinceOpts),
+    adapter.exams.list(sinceOpts),
+    adapter.examResults.list(sinceOpts),
+    adapter.feeRecords.list(dateAndSinceOpts),
+    adapter.expenses.list(dateAndSinceOpts),
+    adapter.salaryRecords.list(sinceOpts),
+    adapter.promotions.list(sinceOpts),
+    adapter.markSubmissions.list(sinceOpts),
+    adapter.markAuditLog.list(sinceOpts),
+    adapter.inactivationRequests.listLite(sinceOpts),
     adapter.appSettings.get(CLASS_ABSENT_LIMITS_KEY),
     adapter.appSettings.get(DOCUMENT_BRANDING_KEY),
-    adapter.alumni.list(),
-    adapter.teacherAttendance.list(),
-    adapter.teacherLeaveApplications.list(),
+    adapter.alumni.list({ ...(sinceOpts ?? {}), lite: !includePhotos }),
+    adapter.teacherAttendance.list(dateAndSinceOpts),
+    adapter.teacherLeaveApplications.list(sinceOpts),
     adapter.teacherHolidays.list(),
     adapter.appSettings.get(TEACHER_ATTENDANCE_SETTINGS_KEY),
     getStudentHolidaySettings(adapter),
@@ -137,6 +143,8 @@ router.get("/bootstrap", async (_req, res) => {
 
   const teacherAttendanceSettings = readTeacherAttendanceSettings(teacherAttendanceSettingsSetting?.value);
   res.json({
+    serverTime,
+    ...(updatedSince ? { incremental: true, since: updatedSince } : {}),
     classes,
     sections,
     students,
@@ -152,7 +160,7 @@ router.get("/bootstrap", async (_req, res) => {
     promotions,
     markSubmissions,
     markAuditLog,
-    inactivationRequests: withoutDocuments(inactivationRequests),
+    inactivationRequests,
     classAbsentLimits: classAbsentLimitsSetting?.value ?? {},
     documentBranding: { ...EMPTY_DOCUMENT_BRANDING, ...(documentBrandingSetting?.value ?? {}) },
     alumni,
@@ -166,12 +174,14 @@ router.get("/bootstrap", async (_req, res) => {
   // Holiday materialization can touch thousands of historical rows. Do not
   // make the client wait for that maintenance work before it can see the
   // existing Supabase data.
-  void syncStudentHolidayAttendance(adapter).catch((error) => {
-    logger.warn({ error }, "Background student holiday attendance sync failed");
-  });
-  void syncTeacherSundayAttendance(adapter, teacherAttendanceSettings.sundayHoliday !== false).catch((error) => {
-    logger.warn({ error }, "Background teacher Sunday holiday attendance sync failed");
-  });
+  if (!updatedSince) {
+    void syncStudentHolidayAttendance(adapter).catch((error) => {
+      logger.warn({ error }, "Background student holiday attendance sync failed");
+    });
+    void syncTeacherSundayAttendance(adapter, teacherAttendanceSettings.sundayHoliday !== false).catch((error) => {
+      logger.warn({ error }, "Background teacher Sunday holiday attendance sync failed");
+    });
+  }
 });
 
 export default router;

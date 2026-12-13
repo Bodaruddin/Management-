@@ -261,8 +261,7 @@ function getFaceImages(body: any): string[] {
 }
 
 async function getTeacherById(teacherId: string): Promise<any | null> {
-  const teachers = await getAdapter().teachers.list();
-  return teachers.find((teacher: any) => String(teacher.id) === teacherId) ?? null;
+  return (await getAdapter().teachers.getById(teacherId)) ?? null;
 }
 
 async function requireFacelessAttendancePermission(
@@ -329,6 +328,13 @@ async function verifyFace(teacherId: string, images: string[]) {
 
 let absenceSweepInProgress = false;
 let autoCheckoutSweepInProgress = false;
+let lastAbsenceSweepCompletedDate: string | null = null;
+let lastFutureCheckoutCleanupDate: string | null = null;
+const completedCheckoutDates = new Set<string>();
+
+function invalidateAbsenceSweepCache() {
+  lastAbsenceSweepCompletedDate = null;
+}
 
 /** Mark teachers absent after the configured attendance cutoff.
  *  This is intentionally server-side so it runs even when a teacher never opens the app.
@@ -338,6 +344,9 @@ let autoCheckoutSweepInProgress = false;
  */
 export async function markMissedTeacherAttendance() {
   const date = asDate(undefined);
+  if (lastAbsenceSweepCompletedDate === date) {
+    return { date, created: 0, skipped: true, reason: "already_completed_today" };
+  }
   if (absenceSweepInProgress) return { date, created: 0, skipped: true, reason: "in_progress" };
   absenceSweepInProgress = true;
   try {
@@ -352,19 +361,22 @@ export async function markMissedTeacherAttendance() {
 
     const weekday = new Date(date + "T12:00:00Z").getUTCDay();
     if (weekday === 0 && settings.sundayHoliday) {
+      lastAbsenceSweepCompletedDate = date;
       return { date, created: 0, skipped: true, reason: "sunday_holiday" };
     }
     if (weekday === 6) {
+      lastAbsenceSweepCompletedDate = date;
       return { date, created: 0, skipped: true, reason: "weekend" };
     }
 
     const [teachers, records, leaves, holidays] = await Promise.all([
-      adapter.teachers.list(),
+      adapter.teachers.listLite(),
       adapter.teacherAttendance.list({ month: date.slice(0, 7) }),
       adapter.teacherLeaveApplications.list({ status: "approved" }),
       adapter.teacherHolidays.list(),
     ]);
     if ((holidays as any[]).some((holiday) => String(holiday.date) === date)) {
+      lastAbsenceSweepCompletedDate = date;
       return { date, created: 0, skipped: true, reason: "holiday" };
     }
 
@@ -397,6 +409,7 @@ export async function markMissedTeacherAttendance() {
         existing.add(key);
       }
     }
+    lastAbsenceSweepCompletedDate = date;
     return { date, created, skipped: false };
   } finally {
     absenceSweepInProgress = false;
@@ -427,7 +440,13 @@ export async function markForgottenTeacherCheckouts() {
     let closed = 0;
     for (const attendanceDate of datesToCheck) {
       if (attendanceDate === date && currentMinutes < fallbackMinute) continue;
+      if (attendanceDate < date && completedCheckoutDates.has(attendanceDate)) continue;
       const candidates = await adapter.teacherAttendance.listAutoCheckoutCandidates(attendanceDate);
+      if (candidates.length === 0 && attendanceDate < date) {
+        if (completedCheckoutDates.size > 30) completedCheckoutDates.clear();
+        completedCheckoutDates.add(attendanceDate);
+        continue;
+      }
       for (const record of candidates as any[]) {
         if (record.checkOutAt) continue;
         const checkInAt = toIsoTimestamp(record.checkInAt);
@@ -468,22 +487,31 @@ export async function markForgottenTeacherCheckouts() {
         });
         if (row) closed += 1;
       }
+    }
 
-      // Also clean up any lingering records that were corrupted by the future 7:30 UTC bug
+    // Run legacy future-UTC cleanup at most once per day (instead of 7x per minute)
+    if (lastFutureCheckoutCleanupDate !== date) {
       try {
-        const existingList = await adapter.teacherAttendance.list({ month: attendanceDate.slice(0, 7) });
-        for (const existingRecord of existingList as any[]) {
-          if (existingRecord.checkOutAt && Date.parse(existingRecord.checkOutAt) > Date.now() + 60_000) {
-            const correctedEnd = schoolTimeToDate(String(existingRecord.date), settings.checkOutEnd || "14:00", SCHOOL_TIME_ZONE);
-            const correctedIso = Number.isFinite(correctedEnd.getTime()) && correctedEnd.getTime() <= Date.now()
-              ? correctedEnd.toISOString()
-              : new Date().toISOString();
-            await adapter.teacherAttendance.updateCheckOut(String(existingRecord.id), {
-              checkOutAt: correctedIso,
-              checkOutMethod: existingRecord.checkOutMethod || "automatic_location",
-            });
+        const uniqueMonths = Array.from(new Set(datesToCheck.map((d) => d.slice(0, 7))));
+        for (const monthKey of uniqueMonths) {
+          const existingList = await adapter.teacherAttendance.list({ month: monthKey });
+          for (const existingRecord of existingList as any[]) {
+            if (existingRecord.checkOutAt && Date.parse(existingRecord.checkOutAt) > Date.now() + 60_000) {
+              const correctedEnd = schoolTimeToDate(String(existingRecord.date), settings.checkOutEnd || "14:00", SCHOOL_TIME_ZONE);
+              const correctedIso = Number.isFinite(correctedEnd.getTime()) && correctedEnd.getTime() <= Date.now()
+                ? correctedEnd.toISOString()
+                : new Date().toISOString();
+              await adapter.teacherAttendance.updateCheckOut(String(existingRecord.id), {
+                checkOutAt: correctedIso,
+                checkOutMethod:
+                  existingRecord.checkOutMethod === "automatic_end_of_day"
+                    ? "automatic_end_of_day"
+                    : "automatic_location",
+              });
+            }
           }
         }
+        lastFutureCheckoutCleanupDate = date;
       } catch {
         // Non-fatal cleanup
       }
@@ -549,6 +577,7 @@ router.put("/settings/teacher-attendance", async (req, res) => {
   }
   const adapter = getAdapter();
   await adapter.appSettings.set(SETTINGS_KEY, settings);
+  invalidateAbsenceSweepCache();
   await syncTeacherSundayAttendance(adapter, settings.sundayHoliday);
   res.json(settings);
 });
@@ -556,10 +585,23 @@ router.put("/settings/teacher-attendance", async (req, res) => {
 router.get("/teacher-attendance", async (req, res) => {
   const teacherId = typeof req.query.teacherId === "string" ? req.query.teacherId : undefined;
   const month = typeof req.query.month === "string" ? req.query.month : undefined;
+  const fromDate = typeof req.query.fromDate === "string" ? req.query.fromDate : undefined;
+  const toDate = typeof req.query.toDate === "string" ? req.query.toDate : undefined;
+  const updatedSince = typeof req.query.since === "string" ? req.query.since : undefined;
+  const limit = req.query.limit !== undefined ? Number(req.query.limit) : undefined;
+  const offset = req.query.offset !== undefined ? Number(req.query.offset) : undefined;
   const adapter = getAdapter();
   const settings = await getSettings();
   await syncTeacherSundayAttendance(adapter, settings.sundayHoliday !== false);
-  const rawRows = await adapter.teacherAttendance.list({ teacherId, month });
+  const rawRows = await adapter.teacherAttendance.list({
+    teacherId,
+    month,
+    fromDate,
+    toDate,
+    updatedSince,
+    limit: Number.isFinite(limit) ? limit : undefined,
+    offset: Number.isFinite(offset) ? offset : undefined,
+  });
   res.json(rawRows.map((r: any) => sanitizeAttendanceRecord(r, settings)));
 });
 
@@ -573,6 +615,7 @@ router.post("/teacher-attendance/reset", async (req, res) => {
     : undefined;
   const adapter = getAdapter();
   const deletedCount = await adapter.teacherAttendance.reset(teacherId);
+  invalidateAbsenceSweepCache();
   const settings = await getSettings();
   await syncTeacherSundayAttendance(adapter, settings.sundayHoliday !== false, undefined, true);
   res.json({ deletedCount, teacherId: teacherId ?? null });
@@ -947,6 +990,19 @@ router.post("/teacher-attendance/:id/location-samples", async (req, res) => {
     return;
   }
 
+  let latestInsideSample: { at: string; latitude: number; longitude: number } | null = null;
+  const flushLatestInsideSample = async () => {
+    if (!latestInsideSample) return;
+    const sampleToFlush = latestInsideSample;
+    latestInsideSample = null;
+    const updated = await adapter.teacherAttendance.updateLastSchoolLocation(
+      String(record.id),
+      session.userId,
+      sampleToFlush,
+    );
+    if (updated) record = updated;
+  };
+
   for (const sample of sortedLocations) {
     const sampleAt = sample.at.toISOString();
     const distance = distanceInMeters(
@@ -963,12 +1019,13 @@ router.post("/teacher-attendance/:id/location-samples", async (req, res) => {
       || (checkInDistance > 0 && distance <= checkInDistance + 40);
 
     if (isInside) {
-      const updated = await adapter.teacherAttendance.updateLastSchoolLocation(
-        String(record.id),
-        session.userId,
-        { at: sampleAt, latitude: sample.latitude, longitude: sample.longitude },
-      );
-      if (updated) record = updated;
+      latestInsideSample = { at: sampleAt, latitude: sample.latitude, longitude: sample.longitude };
+      record = {
+        ...record,
+        lastSchoolAt: sampleAt,
+        lastSchoolLatitude: sample.latitude,
+        lastSchoolLongitude: sample.longitude,
+      };
       continue;
     }
 
@@ -989,6 +1046,9 @@ router.post("/teacher-attendance/:id/location-samples", async (req, res) => {
     if (sample.at.getTime() < checkInTimeMs + 15 * 60 * 1000) {
       continue;
     }
+
+    // Flush the latest inside-school point once before completing departure checkout
+    await flushLatestInsideSample();
 
     // Teacher has exited the school location geofence!
     const lastSchoolIso = toIsoTimestamp(record.lastSchoolAt);
@@ -1043,6 +1103,8 @@ router.post("/teacher-attendance/:id/location-samples", async (req, res) => {
       return;
     }
   }
+
+  await flushLatestInsideSample();
 
   res.json({ checkedOut: Boolean(record.checkOutAt), record });
 });
@@ -1106,6 +1168,7 @@ router.put("/teacher-leaves/:id/approve", async (req, res) => {
   if (req.body?.adminId !== "admin") { res.status(403).json({ error: "Only administrators can approve leave" }); return; }
   const row = await getAdapter().teacherLeaveApplications.updateStatus(req.params.id, "approved", req.body?.adminNote);
   if (!row) { res.status(404).json({ error: "Leave application not found" }); return; }
+  invalidateAbsenceSweepCache();
   res.json(row);
 });
 
@@ -1126,6 +1189,7 @@ router.post("/teacher-holidays", async (req, res) => {
     return;
   }
   const row = await getAdapter().teacherHolidays.create({ id: req.body.id, date: req.body.date, name: String(req.body.name).trim() });
+  invalidateAbsenceSweepCache();
   res.status(201).json(row);
 });
 
@@ -1137,12 +1201,14 @@ router.put("/teacher-holidays/:id", async (req, res) => {
   }
   const row = await getAdapter().teacherHolidays.update(req.params.id, { date: req.body.date, name: String(req.body.name ?? "").trim() });
   if (!row) { res.status(404).json({ error: "Holiday not found" }); return; }
+  invalidateAbsenceSweepCache();
   res.json(row);
 });
 
 router.delete("/teacher-holidays/:id", async (req, res) => {
   if (req.query.adminId !== "admin") { res.status(403).json({ error: "Only administrators can delete holidays" }); return; }
   await getAdapter().teacherHolidays.delete(req.params.id);
+  invalidateAbsenceSweepCache();
   res.status(204).send();
 });
 
@@ -1160,7 +1226,7 @@ router.post("/teacher-attendance/payroll/calculate", async (req, res) => {
   const settings = await getSettings();
   const adapter = getAdapter();
   const [teachers, records, leaves, holidays] = await Promise.all([
-    adapter.teachers.list(), adapter.teacherAttendance.list({ month: monthKey }),
+    adapter.teachers.listLite(), adapter.teacherAttendance.list({ month: monthKey }),
     adapter.teacherLeaveApplications.list({ status: "approved" }), adapter.teacherHolidays.list(),
   ]);
   const holidayDates = new Set(holidays.filter((h: any) => String(h.date).startsWith(monthKey)).map((h: any) => h.date));

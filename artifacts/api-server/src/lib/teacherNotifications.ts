@@ -329,7 +329,7 @@ async function createAndDeliver(input: {
   pushFailed: number;
   inAppCount: number;
 }> {
-  const teachers = await getAdapter().teachers.list();
+  const teachers = await getAdapter().teachers.listLite();
   const recipients = input.teacherId
     ? teachers.filter((teacher) => String(teacher.id) === input.teacherId)
     : teachers;
@@ -665,6 +665,15 @@ export async function runDailyNotificationScheduler(): Promise<void> {
   if (schedulerRunning) return;
   schedulerRunning = true;
   try {
+    // Fast pre-check via cached notification state before entering the write queue
+    const previewState = await getNotificationState();
+    const hasDueSchedule = previewState.schedules.some((schedule) => {
+      if (!schedule.enabled || !schedule.title.trim() || !schedule.body.trim()) return false;
+      const local = getSchoolClock(schedule.timeZone || defaultTimeZone);
+      return local.time >= schedule.time && schedule.lastSentDate !== local.date;
+    });
+    if (!hasDueSchedule) return;
+
     const dueItems = await updateState((state) => {
       const dueList: Array<{
         scheduleId: string;

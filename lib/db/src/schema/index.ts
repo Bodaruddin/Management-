@@ -33,6 +33,7 @@ export const studentsTable = pgTable("students", {
   discountValue: integer("discount_value"),
   status: text("status").notNull().default("active"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
 export const teachersTable = pgTable("teachers", {
@@ -47,6 +48,7 @@ export const teachersTable = pgTable("teachers", {
   photo: text("photo"),
   permissions: jsonb("permissions").notNull().default({}),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
 export const appSettingsTable = pgTable("app_settings", {
@@ -70,6 +72,7 @@ export const attendanceRecordsTable = pgTable("attendance_records", {
   status: text("status").notNull(),
   takenBy: text("taken_by").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
 export const inactivationRequestsTable = pgTable("inactivation_requests", {
@@ -86,6 +89,7 @@ export const inactivationRequestsTable = pgTable("inactivation_requests", {
   status: text("status").notNull().default("pending"),
   adminNote: text("admin_note"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
 });
 
@@ -99,6 +103,7 @@ export const examsTable = pgTable("exams", {
   maxMarks: integer("max_marks").notNull().default(100),
   classSubjects: jsonb("class_subjects"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
 export const examResultsTable = pgTable("exam_results", {
@@ -110,6 +115,7 @@ export const examResultsTable = pgTable("exam_results", {
   rollNumber: text("roll_number").notNull(),
   marks: jsonb("marks").notNull().default({}),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (t) => [unique().on(t.examId, t.studentId)]);
 
 export const feeTypesTable = pgTable("fee_types", {
@@ -119,6 +125,7 @@ export const feeTypesTable = pgTable("fee_types", {
   description: text("description").notNull().default(""),
   category: text("category"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
 export const feeRecordsTable = pgTable("fee_records", {
@@ -137,6 +144,7 @@ export const feeRecordsTable = pgTable("fee_records", {
   feeCategory: text("fee_category"),
   discountApplied: integer("discount_applied"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
 export const salaryRecordsTable = pgTable("salary_records", {
@@ -150,6 +158,7 @@ export const salaryRecordsTable = pgTable("salary_records", {
   paidDate: text("paid_date"),
   receiptNumber: text("receipt_number"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
 export const teacherAttendanceRecordsTable = pgTable("teacher_attendance_records", {
@@ -174,6 +183,7 @@ export const teacherAttendanceRecordsTable = pgTable("teacher_attendance_records
   faceVerificationMethod: text("face_verification_method"),
   note: text("note"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (t) => [unique().on(t.teacherId, t.date)]);
 
 export const teacherLeaveApplicationsTable = pgTable("teacher_leave_applications", {
@@ -187,6 +197,7 @@ export const teacherLeaveApplicationsTable = pgTable("teacher_leave_applications
   adminNote: text("admin_note"),
   reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
 export const teacherHolidaysTable = pgTable("teacher_holidays", {
@@ -194,6 +205,7 @@ export const teacherHolidaysTable = pgTable("teacher_holidays", {
   date: text("date").notNull().unique(),
   name: text("name").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
 export const expensesTable = pgTable("expenses", {
@@ -203,6 +215,7 @@ export const expensesTable = pgTable("expenses", {
   date: text("date").notNull().default(""),
   category: text("category").notNull().default(""),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
 export const promotionRecordsTable = pgTable("promotion_records", {
@@ -214,6 +227,7 @@ export const promotionRecordsTable = pgTable("promotion_records", {
   promotedBy: text("promoted_by").notNull().default(""),
   promotedAt: text("promoted_at").notNull().default(""),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
 export const markSubmissionsTable = pgTable("mark_submissions", {
@@ -228,6 +242,7 @@ export const markSubmissionsTable = pgTable("mark_submissions", {
   lockedBy: text("locked_by"),
   lockedAt: timestamp("locked_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (t) => [unique().on(t.examId, t.class, t.subject)]);
 
 export const markAuditLogTable = pgTable("mark_audit_log", {
@@ -263,4 +278,5 @@ export const alumniTable = pgTable("alumni", {
   achievements: text("achievements"),
   currentStatus: text("current_status"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });

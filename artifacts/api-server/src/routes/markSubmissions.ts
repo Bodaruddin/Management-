@@ -74,7 +74,7 @@ async function getCompleteSubjectMarks(
     throw new Error("Exam has an invalid maximum mark");
   }
 
-  const students = (await getAdapter().students.list()).filter((student: any) => student.class === cls);
+  const students = await getAdapter().students.listByClassLite(cls);
   const studentIds = new Set(students.map((student: any) => student.id));
   const supplied = new Map<string, { studentId: string; studentName: string; rollNumber: string; mark: number }>();
   let complete = students.length > 0;
@@ -116,9 +116,9 @@ async function getCompleteSubjectMarks(
 }
 
 async function subjectHasCompleteMarks(examId: string, cls: string, subject: string): Promise<boolean> {
-  const students = (await getAdapter().students.list()).filter((student: any) => student.class === cls);
+  const students = await getAdapter().students.listByClassLite(cls);
   if (students.length === 0) return false;
-  const results = await getAdapter().examResults.list();
+  const results = await getAdapter().examResults.listByExam(examId);
   const marksByStudent = new Map(
     results
       .filter((result: any) => result.examId === examId && result.class === cls)
@@ -128,7 +128,7 @@ async function subjectHasCompleteMarks(examId: string, cls: string, subject: str
 }
 
 async function subjectHasStoredMarks(examId: string, cls: string, subject: string): Promise<boolean> {
-  const results = await getAdapter().examResults.list();
+  const results = await getAdapter().examResults.listByExam(examId);
   return results.some((result: any) => {
     if (result.examId !== examId || result.class !== cls) return false;
     const mark = result.marks?.[subject];
@@ -145,8 +145,7 @@ router.post("/mark-submissions/submit", async (req, res) => {
   }
 
   // ── Server-side authorization: verify teacher exists + has manageResults permission ──
-  const teachers = await getAdapter().teachers.list();
-  const teacher = teachers.find((t: any) => t.id === teacherId);
+  const teacher = await getAdapter().teachers.getById(teacherId);
   if (!teacher) {
     res.status(403).json({ error: "Unauthorized: teacher not found" });
     return;
