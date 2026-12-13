@@ -1,6 +1,7 @@
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
 import cors from "cors";
 import pinoHttp from "pino-http";
+import { gzip } from "node:zlib";
 import router from "./routes";
 import { logger } from "./lib/logger";
 
@@ -28,6 +29,44 @@ app.use(
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+
+// Compress JSON payloads > 1 KB using native Node.js zlib (60–85% smaller over mobile networks)
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const acceptEncoding = String(req.headers["accept-encoding"] ?? "");
+  if (req.method === "HEAD" || !/\bgzip\b/i.test(acceptEncoding)) {
+    next();
+    return;
+  }
+  const origJson = res.json.bind(res);
+  res.json = ((body: unknown) => {
+    if (res.headersSent) return res;
+    let payload: string;
+    try {
+      payload = JSON.stringify(body);
+    } catch {
+      return origJson(body);
+    }
+    if (!payload || payload.length < 1024) {
+      return origJson(body);
+    }
+    const rawBuf = Buffer.from(payload, "utf8");
+    gzip(rawBuf, { level: 5 }, (err, compressed) => {
+      if (res.headersSent) return;
+      if (err || !compressed || compressed.length >= rawBuf.length) {
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.end(rawBuf);
+        return;
+      }
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Content-Encoding", "gzip");
+      res.setHeader("Vary", "Accept-Encoding");
+      res.setHeader("Content-Length", String(compressed.length));
+      res.end(compressed);
+    });
+    return res;
+  }) as typeof res.json;
+  next();
+});
 
 app.get("/", (_req, res) => {
   res.json({ status: "ok", message: "API server is running" });

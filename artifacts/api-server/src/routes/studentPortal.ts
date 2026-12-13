@@ -121,8 +121,7 @@ async function resolveAdminActorName(adminId: string): Promise<string> {
 async function resolveStaffActorName(session: AuthSession): Promise<string> {
   if (session.role === "admin") return resolveAdminActorName(session.userId);
   try {
-    const teachers = await getAdapter().teachers.list();
-    const t = teachers.find((x: any) => String(x?.id) === String(session.userId));
+    const t = await getAdapter().teachers.getById(String(session.userId));
     if (t?.name) return String(t.name);
   } catch {
     // fallback
@@ -145,8 +144,7 @@ async function resolveTeacherStudyMaterialAccess(
   if (session.role === "admin") return { allowed: true, teacher: null };
   if (session.role !== "teacher") return { allowed: false, teacher: null };
   try {
-    const teachers = await getAdapter().teachers.list();
-    const teacher = teachers.find((t: any) => String(t?.id) === String(session.userId)) ?? null;
+    const teacher = await getAdapter().teachers.getById(String(session.userId));
     return {
       allowed: teacher?.permissions?.uploadStudyMaterial === true,
       teacher,
@@ -162,8 +160,7 @@ async function resolveTeacherAssignmentAccess(
   if (session.role === "admin") return { allowed: true, teacher: null };
   if (session.role !== "teacher") return { allowed: false, teacher: null };
   try {
-    const teachers = await getAdapter().teachers.list();
-    const teacher = teachers.find((t: any) => String(t?.id) === String(session.userId)) ?? null;
+    const teacher = await getAdapter().teachers.getById(String(session.userId));
     return {
       allowed: teacher?.permissions?.giveAssignment === true,
       teacher,
@@ -203,8 +200,8 @@ function sendPdfResponse(
 async function getAuthenticatedStudent(authorization: string | undefined, res: Response) {
   const session = await requireSession(authorization, ["student"], res);
   if (!session) return null;
-  const [students, credentials] = await Promise.all([
-    getAdapter().students.list(true),
+  const [student, credentials] = await Promise.all([
+    getAdapter().students.getById(String(session.userId)),
     getStudentCredentials(),
   ]);
   const cred = credentials.find((c) => c.studentId === session.userId);
@@ -212,12 +209,11 @@ async function getAuthenticatedStudent(authorization: string | undefined, res: R
     res.status(401).json({ error: "ACCOUNT_DISABLED", message: "Your student account is disabled." });
     return null;
   }
-  const student = students.find((s: any) => String(s.id) === String(session.userId));
   if (!student) {
     res.status(404).json({ error: "STUDENT_NOT_FOUND", message: "Student record not found." });
     return null;
   }
-  return { session, student, credential: cred, allStudents: students };
+  return { session, student, credential: cred };
 }
 
 function buildStudentExamResultPayload(student: any, exam: any, result: any) {
@@ -284,18 +280,21 @@ router.post("/student/auth/login", async (req, res) => {
       return;
     }
 
-    const [credentials, students] = await Promise.all([
-      getStudentCredentials(),
-      getAdapter().students.list(true),
-    ]);
-
+    const credentials = await getStudentCredentials();
     const lower = rawId.toLowerCase();
-    // Match by explicit studentLoginId OR linked student's admissionNo
-    const cred = credentials.find((c) => {
-      if (c.studentLoginId.toLowerCase() === lower) return true;
-      const st = students.find((s: any) => String(s.id) === String(c.studentId));
-      return Boolean(st?.admissionNo && String(st.admissionNo).toLowerCase() === lower);
-    });
+
+    // Fast path: match by explicit studentLoginId without scanning students table
+    let cred = credentials.find((c) => c.studentLoginId.toLowerCase() === lower);
+    let student: any | null = null;
+
+    if (!cred) {
+      // Fallback: allow login using the student's admission number
+      const byAdm = await getAdapter().students.findByAdmissionNo(rawId);
+      if (byAdm) {
+        cred = credentials.find((c) => String(c.studentId) === String(byAdm.id));
+        student = byAdm;
+      }
+    }
 
     if (!cred) {
       res.status(401).json({ error: "Invalid Student ID or password." });
@@ -313,7 +312,9 @@ router.post("/student/auth/login", async (req, res) => {
       return;
     }
 
-    const student = students.find((s: any) => String(s.id) === String(cred.studentId));
+    if (!student) {
+      student = await getAdapter().students.getById(String(cred.studentId));
+    }
     if (!student) {
       res.status(404).json({ error: "Linked student record no longer exists." });
       return;
@@ -395,8 +396,9 @@ router.get("/student/dashboard", async (req, res) => {
   if (!ctx) return;
 
   const { student, credential } = ctx;
+  const studentId = String(student.id);
+  const permissions = await getStudentPermissions();
   const [
-    permissions,
     attendanceAll,
     examsAll,
     resultsAll,
@@ -410,19 +412,18 @@ router.get("/student/dashboard", async (req, res) => {
     branding,
     avatarId,
   ] = await Promise.all([
-    getStudentPermissions(),
-    getAdapter().attendance.list(),
+    permissions.allowViewAttendance ? getAdapter().attendance.listByStudent(studentId) : Promise.resolve([]),
     getAdapter().exams.list(),
-    getAdapter().examResults.list(),
-    getExamPublishingMap(),
-    getAdapter().feeRecords.list(),
-    getAdapter().feeTypes.list(),
+    permissions.allowViewResults ? getAdapter().examResults.listByStudent(studentId) : Promise.resolve([]),
+    permissions.allowViewResults ? getExamPublishingMap() : Promise.resolve({} as Record<string, any>),
+    permissions.allowViewFees ? getAdapter().feeRecords.listByStudent(studentId) : Promise.resolve([]),
+    permissions.allowViewFees ? getAdapter().feeTypes.list() : Promise.resolve([]),
     getSchoolNotices(),
     getHomeworkAssignments(),
     getStudyMaterials(),
     getSchoolHolidays(),
     getDocumentBranding(),
-    getStudentAvatarId(String(student.id)),
+    getStudentAvatarId(studentId),
   ]);
 
   // Attendance summary (only if allowed)
@@ -588,9 +589,7 @@ router.get("/student/attendance", async (req, res) => {
     return;
   }
 
-  const allRecords = await getAdapter().attendance.list();
-  const mine = allRecords
-    .filter((r: any) => String(r.studentId) === String(ctx.student.id))
+  const mine = (await getAdapter().attendance.listByStudent(String(ctx.student.id)))
     .sort((a: any, b: any) => String(b.date ?? "").localeCompare(String(a.date ?? "")));
 
   const present = mine.filter((r: any) => r.status === "present").length;
@@ -623,7 +622,7 @@ router.get("/student/results", async (req, res) => {
 
   const [examsAll, resultsAll, publishingMap] = await Promise.all([
     getAdapter().exams.list(),
-    getAdapter().examResults.list(),
+    getAdapter().examResults.listByStudent(String(ctx.student.id)),
     getExamPublishingMap(),
   ]);
 
@@ -662,11 +661,12 @@ router.get("/student/results/:examId/marksheet", async (req, res) => {
   if (!ctx) return;
 
   const examId = String(req.params.examId ?? "");
-  const [permissions, publishingMap, examsAll, resultsAll, branding] = await Promise.all([
+  const [permissions, publishingMap, examsAll, resultsAll, classmates, branding] = await Promise.all([
     getStudentPermissions(),
     getExamPublishingMap(),
     getAdapter().exams.list(),
-    getAdapter().examResults.list(),
+    getAdapter().examResults.listByExam(examId),
+    getAdapter().students.listByClassLite(String(ctx.student.class ?? ""), true),
     getDocumentBranding(),
   ]);
 
@@ -699,9 +699,6 @@ router.get("/student/results/:examId/marksheet", async (req, res) => {
   }
 
   const result = buildStudentExamResultPayload(ctx.student, exam, rec);
-  const classmates = ctx.allStudents.filter(
-    (s: any) => String(s.class ?? "").toLowerCase() === String(ctx.student.class ?? "").toLowerCase(),
-  );
   const classScores = classmates
     .map((st: any) => {
       const r = resultsAll.find(
@@ -749,7 +746,7 @@ router.get("/student/admit-cards", async (req, res) => {
     getAdapter().exams.list(),
     getAdmitCardSettings(),
     getAdmitCardExceptions(),
-    getAdapter().feeRecords.list(),
+    getAdapter().feeRecords.listByStudent(String(ctx.student.id)),
     getAdapter().feeTypes.list(),
   ]);
 
@@ -850,7 +847,7 @@ router.get("/student/admit-cards/:examId/download", async (req, res) => {
       getAdapter().exams.list(),
       getAdmitCardSettings(),
       getAdmitCardExceptions(),
-      getAdapter().feeRecords.list(),
+      getAdapter().feeRecords.listByStudent(String(ctx.student.id)),
       getAdapter().feeTypes.list(),
       getDocumentBranding(),
     ]);
@@ -1030,7 +1027,7 @@ router.get("/student/fees", async (req, res) => {
 
     const [feeRecordsAll, feeTypesAll, branding, paymentSettings, qrImageDataUrl, allManualPayments] =
       await Promise.all([
-        getAdapter().feeRecords.list(),
+        getAdapter().feeRecords.listByStudent(String(ctx.student.id)),
         getAdapter().feeTypes.list(),
         getDocumentBranding(),
         getPaymentSettings(),
@@ -1083,7 +1080,7 @@ router.post("/student/payments/razorpay/create-order", async (req, res) => {
 
   const [settings, feeRecordsAll, feeTypesAll] = await Promise.all([
     getPaymentSettings(),
-    getAdapter().feeRecords.list(),
+    getAdapter().feeRecords.listByStudent(String(ctx.student.id)),
     getAdapter().feeTypes.list(),
   ]);
 
@@ -1514,7 +1511,7 @@ router.post("/student/payments/manual/submit", async (req, res) => {
   const [settings, qrImageDataUrl, feeRecordsAll, feeTypesAll, existingList] = await Promise.all([
     getPaymentSettings(),
     getManualQrImageDataUrl(),
-    getAdapter().feeRecords.list(),
+    getAdapter().feeRecords.listByStudent(String(ctx.student.id)),
     getAdapter().feeTypes.list(),
     getManualPaymentSubmissions(),
   ]);
@@ -1787,7 +1784,7 @@ router.get("/student/holidays", async (req, res) => {
 
   const [configuredHolidays, attendanceAll] = await Promise.all([
     getSchoolHolidays(),
-    getAdapter().attendance.list(),
+    getAdapter().attendance.listByStudent(String(ctx.student.id)),
   ]);
 
   const seenDates = new Set(configuredHolidays.map((h) => h.date));
@@ -1815,11 +1812,11 @@ router.get("/student/notices", async (req, res) => {
   const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
   if (!ctx) return;
 
-  const [notices, feeRecordsAll, feeTypesAll, permissions] = await Promise.all([
+  const permissions = await getStudentPermissions();
+  const [notices, feeRecordsAll, feeTypesAll] = await Promise.all([
     getSchoolNotices(),
-    getAdapter().feeRecords.list(),
-    getAdapter().feeTypes.list(),
-    getStudentPermissions(),
+    permissions.allowViewFees ? getAdapter().feeRecords.listByStudent(String(ctx.student.id)) : Promise.resolve([]),
+    permissions.allowViewFees ? getAdapter().feeTypes.list() : Promise.resolve([]),
   ]);
 
   const classNotices = notices.filter(
@@ -1868,20 +1865,20 @@ router.get("/student/leaderboard", async (req, res) => {
     return;
   }
 
-  const [examsAll, resultsAll, publishingMap] = await Promise.all([
+  const [examsAll, publishingMap, classmates] = await Promise.all([
     getAdapter().exams.list(),
-    getAdapter().examResults.list(),
     getExamPublishingMap(),
+    getAdapter().students.listByClassLite(String(ctx.student.class ?? ""), false),
   ]);
 
   const publishedExams = examsAll.filter(
     (e: any) => examAppliesToClass(e, ctx.student.class) && publishingMap[String(e.id)]?.published === true,
   );
   const publishedIds = new Set(publishedExams.map((e: any) => String(e.id)));
-
-  const classmates = ctx.allStudents.filter(
-    (s: any) => String(s.class).toLowerCase() === String(ctx.student.class).toLowerCase() && s.status !== "graduated",
+  const examResultBatches = await Promise.all(
+    publishedExams.map((e: any) => getAdapter().examResults.listByExam(String(e.id))),
   );
+  const resultsAll = examResultBatches.flat();
 
   const rankings = classmates
     .map((st: any) => {
@@ -1944,9 +1941,6 @@ router.get("/admin/student-portal/overview", async (req, res) => {
     feeTypes,
     classes,
     teachers,
-    paymentSettings,
-    qrImageDataUrl,
-    manualPayments,
   ] = await Promise.all([
     getStudentPermissions(),
     getStudentCredentials(),
@@ -1962,10 +1956,7 @@ router.get("/admin/student-portal/overview", async (req, res) => {
     getAdapter().exams.list(),
     getAdapter().feeTypes.list(),
     getAdapter().classes.list(),
-    getAdapter().teachers.list(),
-    getPaymentSettings(),
-    getManualQrImageDataUrl(),
-    getManualPaymentSubmissions(),
+    getAdapter().teachers.listLite(),
   ]);
 
   res.json({
@@ -1991,8 +1982,8 @@ router.get("/admin/student-portal/overview", async (req, res) => {
       uploadStudyMaterial: t.permissions?.uploadStudyMaterial === true,
       giveAssignment: t.permissions?.giveAssignment === true,
     })),
-    paymentConfig: buildAdminPaymentConfig(paymentSettings, qrImageDataUrl),
-    manualPayments,
+    paymentConfig: null,
+    manualPayments: [],
   });
 });
 
@@ -2292,12 +2283,11 @@ router.post("/admin/student-portal/credentials", async (req, res) => {
     return;
   }
 
-  const [students, credentials] = await Promise.all([
-    getAdapter().students.list(true),
+  const [student, credentials] = await Promise.all([
+    getAdapter().students.getById(studentId),
     getStudentCredentials(),
   ]);
 
-  const student = students.find((s: any) => String(s.id) === studentId);
   if (!student) {
     res.status(404).json({ error: "Student not found." });
     return;
@@ -2612,13 +2602,12 @@ router.post("/admin/student-portal/admit-cards/exceptions", async (req, res) => 
     return;
   }
 
-  const [students, exams, exceptions] = await Promise.all([
-    getAdapter().students.list(true),
+  const [student, exams, exceptions] = await Promise.all([
+    getAdapter().students.getById(studentId),
     getAdapter().exams.list(),
     getAdmitCardExceptions(),
   ]);
 
-  const student = students.find((s: any) => String(s.id) === studentId);
   const exam = exams.find((e: any) => String(e.id) === examId);
   if (!student || !exam) {
     res.status(404).json({ error: "Student or Examination not found." });

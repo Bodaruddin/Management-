@@ -118,6 +118,43 @@ export function createPgAdapter(db: DB): DataAdapter {
         if (includeGraduated) return query;
         return query.where(drizzleSql`COALESCE(${studentsTable.status}, 'active') <> 'graduated'`);
       },
+      async getById(id: string) {
+        const [row] = await db
+          .select()
+          .from(studentsTable)
+          .where(eq(studentsTable.id, String(id)))
+          .limit(1);
+        return row ?? null;
+      },
+      async listByClassLite(className: string, includeGraduated = false) {
+        const target = String(className ?? "").trim().toLowerCase();
+        const classCond = drizzleSql`LOWER(TRIM(${studentsTable.class})) = ${target}`;
+        const whereCond = includeGraduated
+          ? classCond
+          : and(classCond, drizzleSql`COALESCE(${studentsTable.status}, 'active') <> 'graduated'`);
+        return db
+          .select({
+            id: studentsTable.id,
+            name: studentsTable.name,
+            class: studentsTable.class,
+            section: studentsTable.section,
+            rollNumber: studentsTable.rollNumber,
+            status: studentsTable.status,
+            admissionNo: studentsTable.admissionNo,
+          })
+          .from(studentsTable)
+          .where(whereCond);
+      },
+      async findByAdmissionNo(admissionNo: string) {
+        const target = String(admissionNo ?? "").trim().toLowerCase();
+        if (!target) return null;
+        const [row] = await db
+          .select()
+          .from(studentsTable)
+          .where(drizzleSql`LOWER(TRIM(COALESCE(${studentsTable.admissionNo}, ''))) = ${target}`)
+          .limit(1);
+        return row ?? null;
+      },
       async create(data: any) {
         const values: any = {
           name: data.name, fatherName: data.fatherName ?? "", motherName: data.motherName ?? "",
@@ -175,6 +212,26 @@ export function createPgAdapter(db: DB): DataAdapter {
     teachers: {
       async list() {
         return db.select().from(teachersTable).orderBy(asc(teachersTable.createdAt));
+      },
+      async getById(id: string) {
+        const [row] = await db
+          .select()
+          .from(teachersTable)
+          .where(eq(teachersTable.id, String(id)))
+          .limit(1);
+        return row ?? null;
+      },
+      async listLite() {
+        return db
+          .select({
+            id: teachersTable.id,
+            name: teachersTable.name,
+            subject: teachersTable.subject,
+            username: teachersTable.username,
+            permissions: teachersTable.permissions,
+          })
+          .from(teachersTable)
+          .orderBy(asc(teachersTable.createdAt));
       },
       async create(data: any) {
         const values: any = {
@@ -253,6 +310,13 @@ export function createPgAdapter(db: DB): DataAdapter {
     attendance: {
       async list() {
         return db.select().from(attendanceRecordsTable).orderBy(asc(attendanceRecordsTable.date));
+      },
+      async listByStudent(studentId: string) {
+        return db
+          .select()
+          .from(attendanceRecordsTable)
+          .where(eq(attendanceRecordsTable.studentId, String(studentId)))
+          .orderBy(asc(attendanceRecordsTable.date));
       },
       async bulkUpsert(date, cls, records) {
         // Wrapped in a transaction so a crash between delete and insert
@@ -525,6 +589,18 @@ export function createPgAdapter(db: DB): DataAdapter {
       async list() {
         return db.select().from(examResultsTable).orderBy(asc(examResultsTable.createdAt));
       },
+      async listByStudent(studentId: string) {
+        return db
+          .select()
+          .from(examResultsTable)
+          .where(eq(examResultsTable.studentId, String(studentId)));
+      },
+      async listByExam(examId: string) {
+        return db
+          .select()
+          .from(examResultsTable)
+          .where(eq(examResultsTable.examId, String(examId)));
+      },
       async create(data: any) {
         const values: any = {
           examId: data.examId, studentId: data.studentId, studentName: data.studentName,
@@ -693,6 +769,13 @@ export function createPgAdapter(db: DB): DataAdapter {
     feeRecords: {
       async list() {
         return db.select().from(feeRecordsTable).orderBy(asc(feeRecordsTable.date));
+      },
+      async listByStudent(studentId: string) {
+        return db
+          .select()
+          .from(feeRecordsTable)
+          .where(eq(feeRecordsTable.studentId, String(studentId)))
+          .orderBy(asc(feeRecordsTable.date));
       },
       async create(data: any) {
         const values: any = {

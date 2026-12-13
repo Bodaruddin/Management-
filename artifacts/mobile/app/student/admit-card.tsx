@@ -18,7 +18,7 @@ import StudentBottomNav from '@/components/StudentBottomNav';
 import StudentOfflineBanner from '@/components/StudentOfflineBanner';
 import StudentAccessGate from '@/components/StudentAccessGate';
 import PDFSavedModal from '@/components/PDFSavedModal';
-import { formatRupees, readStudentCache, studentApiFetch } from '@/utils/studentApi';
+import { formatRupees, getStudentCacheAgeMs, peekStudentCache, readStudentCache, studentApiFetch } from '@/utils/studentApi';
 import { buildStudentAdmitCardHtml } from '@/utils/studentDocumentPdf';
 import { downloadHtmlAsPdf } from '@/utils/pdfExport';
 
@@ -27,11 +27,14 @@ export default function StudentAdmitCardScreen() {
   const { user, authenticatedFetch } = useAuth();
   const activeIdRef = useRef<string | undefined>(user?.id);
   activeIdRef.current = user?.id;
+  const initialCached = peekStudentCache('/student/admit-cards', user?.id);
   const initialLoadDoneRef = useRef(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!Array.isArray(initialCached?.data?.admitCards));
   const [refreshing, setRefreshing] = useState(false);
   const [offlineMeta, setOfflineMeta] = useState<{ offline: boolean; cachedAt?: string | null }>({ offline: false });
-  const [admitCards, setAdmitCards] = useState<any[]>([]);
+  const [admitCards, setAdmitCards] = useState<any[]>(
+    Array.isArray(initialCached?.data?.admitCards) ? initialCached.data.admitCards : [],
+  );
   const [blockedMsg, setBlockedMsg] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [savedPdf, setSavedPdf] = useState<{ visible: boolean; filename: string; fileUri?: string | null }>({
@@ -39,24 +42,30 @@ export default function StudentAdmitCardScreen() {
     filename: '',
   });
 
-  const load = useCallback(async (isRefresh = false) => {
+  const load = useCallback(async (isRefresh = false, silent = false) => {
     const requestStudentId = user?.id;
     if (!requestStudentId) {
       setLoading(false);
       setRefreshing(false);
       return;
     }
-    if (isRefresh) {
+    if (isRefresh && !silent) {
       setRefreshing(true);
-    } else {
-      const cached = await readStudentCache('/student/admit-cards', requestStudentId);
-      if (activeIdRef.current !== requestStudentId) return;
-      if (cached?.data && Array.isArray(cached.data.admitCards)) {
-        setAdmitCards(cached.data.admitCards);
+    } else if (!isRefresh) {
+      const mem = peekStudentCache('/student/admit-cards', requestStudentId);
+      if (mem?.data && Array.isArray(mem.data.admitCards)) {
+        setAdmitCards(mem.data.admitCards);
         setLoading(false);
       } else {
-        setAdmitCards([]);
-        setLoading(true);
+        const cached = await readStudentCache('/student/admit-cards', requestStudentId);
+        if (activeIdRef.current !== requestStudentId) return;
+        if (cached?.data && Array.isArray(cached.data.admitCards)) {
+          setAdmitCards(cached.data.admitCards);
+          setLoading(false);
+        } else {
+          setAdmitCards([]);
+          setLoading(true);
+        }
       }
     }
     setBlockedMsg(null);
@@ -71,11 +80,11 @@ export default function StudentAdmitCardScreen() {
         setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
       } else if (res.isAccessDisabled) {
         setBlockedMsg(res.message || null);
-      } else {
+      } else if (!silent) {
         Alert.alert('Error', res.message || 'Could not check admit card status.');
       }
     } catch (err: any) {
-      if (activeIdRef.current === requestStudentId) {
+      if (activeIdRef.current === requestStudentId && !silent) {
         Alert.alert('Error', err?.message || 'Could not check admit card status.');
       }
     } finally {
@@ -89,16 +98,22 @@ export default function StudentAdmitCardScreen() {
 
   useEffect(() => {
     initialLoadDoneRef.current = false;
-    setAdmitCards([]);
+    const mem = peekStudentCache('/student/admit-cards', user?.id);
+    if (mem?.data && Array.isArray(mem.data.admitCards)) {
+      setAdmitCards(mem.data.admitCards);
+      setLoading(false);
+    } else {
+      setAdmitCards([]);
+    }
     void load(false);
   }, [user?.id, load]);
 
   useFocusEffect(
     useCallback(() => {
-      if (initialLoadDoneRef.current) {
-        void load(true);
+      if (initialLoadDoneRef.current && getStudentCacheAgeMs('/student/admit-cards', user?.id) > 2_000) {
+        void load(true, true);
       }
-    }, [load]),
+    }, [load, user?.id]),
   );
 
   const handleDownload = async (examId: string, examName: string) => {

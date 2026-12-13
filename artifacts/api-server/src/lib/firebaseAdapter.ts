@@ -107,6 +107,37 @@ export function createFirebaseAdapter(fs: Firestore): DataAdapter {
         const students = snap.docs.map(mapDoc);
         return includeGraduated ? students : students.filter((student) => student.status !== "graduated");
       },
+      async getById(id: string) {
+        const snap = await col("students").doc(String(id)).get();
+        return snap.exists ? mapDoc(snap) : null;
+      },
+      async listByClassLite(className: string, includeGraduated = false) {
+        const target = String(className ?? "").trim().toLowerCase();
+        // Use Firestore field projection so heavy base64 photo fields are never transferred
+        const snap = await col("students")
+          .select("name", "class", "section", "rollNumber", "status", "admissionNo")
+          .get();
+        return snap.docs
+          .map(mapDoc)
+          .filter((s: any) => {
+            if (!includeGraduated && s.status === "graduated") return false;
+            return String(s.class ?? "").trim().toLowerCase() === target;
+          });
+      },
+      async findByAdmissionNo(admissionNo: string) {
+        const trimmed = String(admissionNo ?? "").trim();
+        if (!trimmed) return null;
+        const exact = await col("students").where("admissionNo", "==", trimmed).limit(1).get();
+        if (!exact.empty) return mapDoc(exact.docs[0]);
+        const target = trimmed.toLowerCase();
+        const liteSnap = await col("students").select("admissionNo").get();
+        const match = liteSnap.docs.find(
+          (d) => String(d.data()?.admissionNo ?? "").trim().toLowerCase() === target,
+        );
+        if (!match) return null;
+        const full = await col("students").doc(match.id).get();
+        return full.exists ? mapDoc(full) : null;
+      },
       async create(data: any) {
         const id = data.id ?? newId();
         const doc = stamp({
@@ -297,6 +328,16 @@ export function createFirebaseAdapter(fs: Firestore): DataAdapter {
         const snap = await col("teachers").orderBy("createdAt").get();
         return snap.docs.map(mapDoc);
       },
+      async getById(id: string) {
+        const snap = await col("teachers").doc(String(id)).get();
+        return snap.exists ? mapDoc(snap) : null;
+      },
+      async listLite() {
+        const snap = await col("teachers")
+          .select("name", "subject", "username", "permissions")
+          .get();
+        return snap.docs.map(mapDoc);
+      },
       async create(data: any) {
         const id = data.id ?? newId();
         const doc = stamp({
@@ -370,6 +411,14 @@ export function createFirebaseAdapter(fs: Firestore): DataAdapter {
       async list() {
         const snap = await col("attendance_records").orderBy("date").get();
         return snap.docs.map(mapDoc);
+      },
+      async listByStudent(studentId: string) {
+        const snap = await col("attendance_records")
+          .where("studentId", "==", String(studentId))
+          .get();
+        return snap.docs
+          .map(mapDoc)
+          .sort((a: any, b: any) => String(a.date ?? "").localeCompare(String(b.date ?? "")));
       },
       async bulkUpsert(date, cls, records) {
         // Delete existing records for this date+class
@@ -613,6 +662,18 @@ export function createFirebaseAdapter(fs: Firestore): DataAdapter {
         const snap = await col("exam_results").orderBy("createdAt").get();
         return snap.docs.map(mapDoc);
       },
+      async listByStudent(studentId: string) {
+        const snap = await col("exam_results")
+          .where("studentId", "==", String(studentId))
+          .get();
+        return snap.docs.map(mapDoc);
+      },
+      async listByExam(examId: string) {
+        const snap = await col("exam_results")
+          .where("examId", "==", String(examId))
+          .get();
+        return snap.docs.map(mapDoc);
+      },
       async create(data: any) {
         const id = data.id ?? newId();
         const doc = stamp({
@@ -767,6 +828,14 @@ export function createFirebaseAdapter(fs: Firestore): DataAdapter {
       async list() {
         const snap = await col("fee_records").orderBy("date").get();
         return snap.docs.map(mapDoc);
+      },
+      async listByStudent(studentId: string) {
+        const snap = await col("fee_records")
+          .where("studentId", "==", String(studentId))
+          .get();
+        return snap.docs
+          .map(mapDoc)
+          .sort((a: any, b: any) => String(a.date ?? "").localeCompare(String(b.date ?? "")));
       },
       async create(data: any) {
         const id = data.id ?? newId();

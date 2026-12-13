@@ -316,6 +316,14 @@ CREATE TABLE IF NOT EXISTS mark_audit_log (
   notes       TEXT,
   created_at  TIMESTAMPTZ DEFAULT NOW() NOT NULL
 );
+
+-- Performance indexes for fast per-student Student Panel lookups
+CREATE INDEX IF NOT EXISTS idx_attendance_records_student_id ON attendance_records (student_id);
+CREATE INDEX IF NOT EXISTS idx_fee_records_student_id ON fee_records (student_id);
+CREATE INDEX IF NOT EXISTS idx_exam_results_student_id ON exam_results (student_id);
+CREATE INDEX IF NOT EXISTS idx_exam_results_exam_id ON exam_results (exam_id);
+CREATE INDEX IF NOT EXISTS idx_students_class_lower ON students (LOWER(class));
+CREATE INDEX IF NOT EXISTS idx_students_admission_no_lower ON students (LOWER(admission_no));
 `;
 
 export async function initPostgresSchema(pool: pg.Pool): Promise<void> {

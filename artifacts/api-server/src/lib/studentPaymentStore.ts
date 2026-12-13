@@ -279,22 +279,26 @@ export async function saveManualQrImage(rawInput: string): Promise<{
   const chunkCount = Math.max(1, Math.ceil(decoded.cleanBase64.length / QR_CHUNK_SIZE));
   const updatedAt = new Date().toISOString();
 
+  const writeTasks: Array<Promise<void>> = [];
   for (let i = 0; i < chunkCount; i++) {
     const slice = decoded.cleanBase64.slice(i * QR_CHUNK_SIZE, (i + 1) * QR_CHUNK_SIZE);
-    await writeSetting(`${MANUAL_QR_CHUNK_PREFIX}${i}`, { data: slice });
+    writeTasks.push(writeSetting(`${MANUAL_QR_CHUNK_PREFIX}${i}`, { data: slice }));
   }
+  await Promise.all(writeTasks);
   await writeSetting(MANUAL_QR_META_KEY, {
     mimeType: decoded.mimeType,
     chunkCount,
     sizeBytes: decoded.sizeBytes,
     updatedAt,
   });
-  for (let i = chunkCount; i < prevCount; i++) {
-    try {
-      await writeSetting(`${MANUAL_QR_CHUNK_PREFIX}${i}`, null);
-    } catch {
-      // best-effort cleanup of stale QR chunks
+  if (prevCount > chunkCount) {
+    const cleanupTasks: Array<Promise<void>> = [];
+    for (let i = chunkCount; i < prevCount; i++) {
+      cleanupTasks.push(
+        writeSetting(`${MANUAL_QR_CHUNK_PREFIX}${i}`, null).catch(() => undefined),
+      );
     }
+    await Promise.all(cleanupTasks);
   }
 
   return { mimeType: decoded.mimeType, sizeBytes: decoded.sizeBytes, updatedAt };
@@ -308,9 +312,12 @@ export async function getManualQrImageDataUrl(): Promise<string | null> {
   if (!meta || !meta.mimeType || !meta.chunkCount || meta.chunkCount < 1) {
     return null;
   }
+  const indices = Array.from({ length: meta.chunkCount }, (_, i) => i);
+  const chunks = await Promise.all(
+    indices.map((i) => readSetting<{ data?: string } | null>(`${MANUAL_QR_CHUNK_PREFIX}${i}`, null)),
+  );
   const parts: string[] = [];
-  for (let i = 0; i < meta.chunkCount; i++) {
-    const chunk = await readSetting<{ data?: string } | null>(`${MANUAL_QR_CHUNK_PREFIX}${i}`, null);
+  for (const chunk of chunks) {
     if (!chunk?.data) return null;
     parts.push(chunk.data);
   }
@@ -320,12 +327,13 @@ export async function getManualQrImageDataUrl(): Promise<string | null> {
 export async function deleteManualQrImage(): Promise<void> {
   const meta = await readSetting<{ chunkCount?: number } | null>(MANUAL_QR_META_KEY, null);
   const count = meta?.chunkCount ?? 0;
-  for (let i = 0; i < count; i++) {
-    try {
-      await writeSetting(`${MANUAL_QR_CHUNK_PREFIX}${i}`, null);
-    } catch {
-      // ignore missing chunk
-    }
+  if (count > 0) {
+    const indices = Array.from({ length: count }, (_, i) => i);
+    await Promise.all(
+      indices.map((i) =>
+        writeSetting(`${MANUAL_QR_CHUNK_PREFIX}${i}`, null).catch(() => undefined),
+      ),
+    );
   }
   await writeSetting(MANUAL_QR_META_KEY, null);
 }

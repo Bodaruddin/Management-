@@ -20,20 +20,35 @@ import AdminPaymentManagerTab, {
   type AdminPaymentConfig,
 } from '@/components/AdminPaymentManagerTab';
 
+type AdminPaymentSnapshot = {
+  adminId: string;
+  paymentConfig: AdminPaymentConfig | null;
+  manualPayments: AdminManualPaymentItem[];
+};
+
+let cachedAdminPaymentSnapshot: AdminPaymentSnapshot | null = null;
+
 export default function AdminPaymentGatewayScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { user, authenticatedFetch } = useAuth();
+  const adminId = user?.role === 'admin' ? String(user.id ?? '') : '';
+  const warmSnapshot =
+    adminId && cachedAdminPaymentSnapshot?.adminId === adminId ? cachedAdminPaymentSnapshot : null;
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!warmSnapshot);
   const [refreshing, setRefreshing] = useState(false);
-  const [paymentConfig, setPaymentConfig] = useState<AdminPaymentConfig | null>(null);
-  const [manualPayments, setManualPayments] = useState<AdminManualPaymentItem[]>([]);
+  const [paymentConfig, setPaymentConfig] = useState<AdminPaymentConfig | null>(
+    warmSnapshot?.paymentConfig ?? null,
+  );
+  const [manualPayments, setManualPayments] = useState<AdminManualPaymentItem[]>(
+    warmSnapshot?.manualPayments ?? [],
+  );
 
   const loadPaymentData = useCallback(
-    async (isRefresh = false) => {
+    async (isRefresh = false, silent = false) => {
       if (isRefresh) setRefreshing(true);
-      else setLoading(true);
+      else if (!silent) setLoading(true);
       try {
         const [settingsRes, manualRes] = await Promise.all([
           authenticatedFetch('/admin/student-portal/payment-settings'),
@@ -65,22 +80,34 @@ export default function AdminPaymentGatewayScreen() {
           );
         }
 
-        setPaymentConfig(settingsData?.paymentConfig ?? null);
-        setManualPayments(Array.isArray(manualData?.manualPayments) ? manualData.manualPayments : []);
+        const nextConfig = settingsData?.paymentConfig ?? null;
+        const nextManual = Array.isArray(manualData?.manualPayments) ? manualData.manualPayments : [];
+        setPaymentConfig(nextConfig);
+        setManualPayments(nextManual);
+        if (adminId) {
+          cachedAdminPaymentSnapshot = {
+            adminId,
+            paymentConfig: nextConfig,
+            manualPayments: nextManual,
+          };
+        }
       } catch (err: any) {
-        Alert.alert('Load Error', err?.message || 'Unable to load Payment Gateway settings.');
+        if (!silent) {
+          Alert.alert('Load Error', err?.message || 'Unable to load Payment Gateway settings.');
+        }
       } finally {
         setLoading(false);
         setRefreshing(false);
       }
     },
-    [authenticatedFetch],
+    [adminId, authenticatedFetch],
   );
 
   useEffect(() => {
     if (user?.role === 'admin') {
-      void loadPaymentData();
+      void loadPaymentData(false, Boolean(warmSnapshot));
     } else {
+      cachedAdminPaymentSnapshot = null;
       setLoading(false);
     }
   }, [loadPaymentData, user?.role]);
