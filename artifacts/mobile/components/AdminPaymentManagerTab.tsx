@@ -17,6 +17,8 @@ import * as ImageManipulator from 'expo-image-manipulator';
 import * as Haptics from 'expo-haptics';
 import { useColors } from '@/hooks/useColors';
 import { formatRupees } from '@/utils/studentApi';
+import AdminPaymentReviewModal, { AdminPaymentReviewPayload } from './AdminPaymentReviewModal';
+import PaymentVerificationModal, { PaymentFeedbackPayload } from './PaymentVerificationModal';
 
 export interface AdminPaymentConfig {
   razorpayEnabled: boolean;
@@ -94,6 +96,12 @@ export default function AdminPaymentManagerTab({
   const [filter, setFilter] = useState<QueueFilter>('pending');
   const [remarksById, setRemarksById] = useState<Record<string, string>>({});
   const [reviewingId, setReviewingId] = useState<string | null>(null);
+  const [pendingReview, setPendingReview] = useState<{
+    item: AdminManualPaymentItem;
+    decision: 'approved' | 'rejected';
+    remarks: string;
+  } | null>(null);
+  const [approvalFeedback, setApprovalFeedback] = useState<PaymentFeedbackPayload | null>(null);
 
   useEffect(() => {
     if (!paymentConfig) return;
@@ -274,62 +282,63 @@ export default function AdminPaymentManagerTab({
 
   const handleReview = (item: AdminManualPaymentItem, decision: 'approved' | 'rejected') => {
     const remarks = (remarksById[item.id] || '').trim();
-    const title = decision === 'approved' ? 'Approve & Credit Fee?' : 'Reject Payment Submission?';
-    const msg =
-      decision === 'approved'
-        ? `Confirm UTR "${item.transactionId}" for ${item.studentName} (${formatRupees(item.amount)} — ${item.feeTypeName})? This will immediately create an official fee receipt and update their dues.`
-        : `Reject ${item.studentName}'s payment (${formatRupees(item.amount)}, UTR: ${item.transactionId})? No fee will be credited.`;
-
-    const execute = async () => {
-      setReviewingId(item.id);
-      try {
-        const res = await authenticatedFetch(
-          `/admin/student-portal/manual-payments/${encodeURIComponent(item.id)}/review`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ decision, remarks }),
-          },
-        );
-        const data = await res.json().catch(() => null);
-        if (!res.ok) {
-          throw new Error(data?.error || 'Could not complete payment review.');
-        }
-        if (Platform.OS !== 'web') void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        try {
-          await onUpdated();
-        } catch {
-          // Payment review already succeeded on the server; ignore non-fatal UI refresh errors
-        }
-        Alert.alert(
-          decision === 'approved' ? 'Payment Approved' : 'Payment Rejected',
-          decision === 'approved'
-            ? `Credited ${formatRupees(item.amount)} to ${item.studentName}. Receipt: ${data?.submission?.receiptNumber || 'Generated'}.`
-            : `Submission marked as rejected.`,
-        );
-      } catch (err: any) {
-        Alert.alert('Review Failed', err?.message || 'Could not process decision.');
-      } finally {
-        setReviewingId(null);
-      }
-    };
-
-    if (Platform.OS === 'web') {
-      if (typeof window !== 'undefined' && window.confirm(`${title}\n\n${msg}`)) {
-        void execute();
-      }
-      return;
-    }
-
-    Alert.alert(title, msg, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: decision === 'approved' ? 'Approve & Credit' : 'Reject',
-        style: decision === 'approved' ? 'default' : 'destructive',
-        onPress: () => void execute(),
-      },
-    ]);
+    setPendingReview({ item, decision, remarks });
   };
+
+  const executePendingReview = async () => {
+    if (!pendingReview) return;
+    const { item, decision, remarks } = pendingReview;
+    setReviewingId(item.id);
+    try {
+      const res = await authenticatedFetch(
+        `/admin/student-portal/manual-payments/${encodeURIComponent(item.id)}/review`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ decision, remarks }),
+        },
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.error || 'Could not complete payment review.');
+      }
+      if (Platform.OS !== 'web') void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      setPendingReview(null);
+      try {
+        await onUpdated();
+      } catch {
+        // Payment review already succeeded on the server; ignore non-fatal UI refresh errors
+      }
+      if (decision === 'approved') {
+        const receiptNo = data?.submission?.receiptNumber || 'Generated';
+        setApprovalFeedback({
+          title: 'Payment Approved!',
+          prefixText: 'Credited ',
+          amountLabel: formatRupees(item.amount),
+          suffixText: ` to ${item.studentName}. Receipt: ${receiptNo}.`,
+          buttonLabel: 'Done',
+        });
+      } else {
+        Alert.alert('Payment Rejected', `Submission from ${item.studentName} marked as rejected.`);
+      }
+    } catch (err: any) {
+      setPendingReview(null);
+      Alert.alert('Review Failed', err?.message || 'Could not process decision.');
+    } finally {
+      setReviewingId(null);
+    }
+  };
+
+  const reviewPayload: AdminPaymentReviewPayload | null = pendingReview
+    ? {
+        studentName: pendingReview.item.studentName,
+        feeTypeName: pendingReview.item.feeTypeName,
+        amount: pendingReview.item.amount,
+        transactionId: pendingReview.item.transactionId,
+        decision: pendingReview.decision,
+        remarks: pendingReview.remarks,
+      }
+    : null;
 
   return (
     <View style={styles.container}>
@@ -659,6 +668,22 @@ export default function AdminPaymentManagerTab({
           )}
         </TouchableOpacity>
       </View>
+
+      <AdminPaymentReviewModal
+        visible={Boolean(pendingReview)}
+        payload={reviewPayload}
+        submitting={Boolean(pendingReview && reviewingId === pendingReview.item.id)}
+        onCancel={() => {
+          if (!reviewingId) setPendingReview(null);
+        }}
+        onConfirm={() => void executePendingReview()}
+      />
+
+      <PaymentVerificationModal
+        visible={Boolean(approvalFeedback)}
+        payload={approvalFeedback}
+        onDismiss={() => setApprovalFeedback(null)}
+      />
     </View>
   );
 }
