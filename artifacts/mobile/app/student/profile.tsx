@@ -12,7 +12,7 @@ import {
   View,
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useAuth, type SavedStudentAccount } from '@/context/AuthContext';
 import { useColors } from '@/hooks/useColors';
 import StudentScreenHeader from '@/components/StudentScreenHeader';
@@ -24,7 +24,7 @@ import {
   type StudentAvatarId,
 } from '@/components/StudentAvatar';
 import { AddStudentAccountModal } from '@/components/StudentAccountSwitcherModal';
-import { formatClassLabel, readStudentCache, studentApiFetch } from '@/utils/studentApi';
+import { formatClassLabel, getStudentCacheAgeMs, readStudentCache, studentApiFetch } from '@/utils/studentApi';
 
 export default function StudentProfileScreen() {
   const colors = useColors();
@@ -59,13 +59,15 @@ export default function StudentProfileScreen() {
   const activeIdRef = useRef<string | undefined>(user?.id);
   activeIdRef.current = user?.id;
 
-  const load = useCallback(async (isRefresh = false) => {
+  const initialLoadDoneRef = useRef(false);
+
+  const load = useCallback(async (isRefresh = false, silent = false) => {
     const requestStudentId = user?.id;
     if (!requestStudentId) return;
 
-    if (isRefresh) {
+    if (isRefresh && !silent) {
       setRefreshing(true);
-    } else {
+    } else if (!isRefresh) {
       const cached = await readStudentCache('/student/profile', requestStudentId);
       if (activeIdRef.current !== requestStudentId) return;
       const cachedProfile = cached?.data?.student ?? cached?.data?.profile ?? null;
@@ -80,6 +82,7 @@ export default function StudentProfileScreen() {
 
     const res = await studentApiFetch(authenticatedFetch, '/student/profile', undefined, {
       studentId: requestStudentId,
+      allowCache: !isRefresh,
     });
     if (activeIdRef.current !== requestStudentId) return;
 
@@ -104,12 +107,22 @@ export default function StudentProfileScreen() {
     }
     setLoading(false);
     setRefreshing(false);
+    initialLoadDoneRef.current = true;
   }, [authenticatedFetch, user?.id, syncActiveStudentMeta]);
 
   useEffect(() => {
+    initialLoadDoneRef.current = false;
     setProfile(null);
-    void load();
+    void load(false);
   }, [user?.id, load]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (initialLoadDoneRef.current && getStudentCacheAgeMs('/student/profile', user?.id) > 2_000) {
+        void load(true, true);
+      }
+    }, [load, user?.id]),
+  );
 
   const handleSelectAvatar = async (avatarId: StudentAvatarId | null) => {
     setSavingAvatar(true);

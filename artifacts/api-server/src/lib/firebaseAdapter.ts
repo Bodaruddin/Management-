@@ -140,11 +140,14 @@ export function createFirebaseAdapter(fs: Firestore): DataAdapter {
       },
       async create(data: any) {
         const id = data.id ?? newId();
+        const gender = typeof data.gender === "string" ? (data.gender.trim() || null) : (data.gender ?? null);
+        const caste = typeof data.caste === "string" ? (data.caste.trim() || null) : (data.caste ?? null);
         const doc = stamp({
           name: data.name, fatherName: data.fatherName ?? "", motherName: data.motherName ?? "",
           mobileNumber: data.mobileNumber ?? "", class: data.class, section: data.section ?? null,
           admissionNo: data.admissionNo ?? null, rollNumber: data.rollNumber,
           dateOfBirth: data.dateOfBirth ?? "", address: data.address ?? null, photo: data.photo ?? null,
+          gender, caste,
           annualFee: data.annualFee ?? null, discountType: data.discountType ?? null, discountValue: data.discountValue ?? null,
           status: data.status ?? "active",
         });
@@ -169,6 +172,12 @@ export function createFirebaseAdapter(fs: Firestore): DataAdapter {
         if (data.dateOfBirth !== undefined) updates.dateOfBirth = data.dateOfBirth;
         if ("address" in data) updates.address = data.address ?? null;
         if ("photo" in data) updates.photo = data.photo ?? null;
+        if ("gender" in data) {
+          updates.gender = typeof data.gender === "string" ? (data.gender.trim() || null) : (data.gender ?? null);
+        }
+        if ("caste" in data) {
+          updates.caste = typeof data.caste === "string" ? (data.caste.trim() || null) : (data.caste ?? null);
+        }
         if ("annualFee" in data) updates.annualFee = data.annualFee ?? null;
         if ("discountType" in data) updates.discountType = data.discountType ?? null;
         if ("discountValue" in data) updates.discountValue = data.discountValue ?? null;
