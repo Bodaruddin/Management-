@@ -679,6 +679,18 @@ router.get("/student/results", async (req, res) => {
 
   res.json({
     allowDownloadMarksheet: permissions.allowDownloadMarksheet,
+    academicSession: getCurrentAcademicSession(),
+    student: {
+      id: String(ctx.student.id),
+      name: String(ctx.student.name ?? ""),
+      fatherName: String(ctx.student.fatherName ?? ""),
+      motherName: String(ctx.student.motherName ?? ""),
+      class: String(ctx.student.class ?? ""),
+      section: String(ctx.student.section ?? ""),
+      rollNumber: String(ctx.student.rollNumber ?? ""),
+      admissionNo: String(ctx.student.admissionNo ?? ""),
+      dateOfBirth: String(ctx.student.dateOfBirth ?? ""),
+    },
     results: publishedResults,
   });
 });
