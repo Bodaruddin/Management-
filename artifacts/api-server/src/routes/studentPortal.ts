@@ -170,6 +170,22 @@ async function resolveTeacherAssignmentAccess(
   }
 }
 
+async function resolveTeacherClassRoutineAccess(
+  session: AuthSession,
+): Promise<{ allowed: boolean; teacher: any | null }> {
+  if (session.role === "admin") return { allowed: true, teacher: null };
+  if (session.role !== "teacher") return { allowed: false, teacher: null };
+  try {
+    const teacher = await getAdapter().teachers.getById(String(session.userId));
+    return {
+      allowed: teacher?.permissions?.manageClassRoutine === true,
+      teacher,
+    };
+  } catch {
+    return { allowed: false, teacher: null };
+  }
+}
+
 function sendPdfResponse(
   req: any,
   res: Response,
@@ -1771,11 +1787,15 @@ router.get("/student/routine", async (req, res) => {
   const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
   if (!ctx) return;
 
+  const studentClassKey = normalizeClassKey(ctx.student.class);
   const all = await getClassRoutines();
   const mine = all
-    .filter((r) => r.className.toLowerCase() === String(ctx.student.class).toLowerCase())
+    .filter((r) => {
+      const entryKey = normalizeClassKey(r.className);
+      return entryKey === studentClassKey || entryKey === "all";
+    })
     .sort((a, b) => a.period - b.period);
-  res.json({ routine: mine });
+  res.json({ routine: mine, className: String(ctx.student.class ?? "") });
 });
 
 router.get("/student/holidays", async (req, res) => {
@@ -1981,6 +2001,7 @@ router.get("/admin/student-portal/overview", async (req, res) => {
       username: String(t.username ?? ""),
       uploadStudyMaterial: t.permissions?.uploadStudyMaterial === true,
       giveAssignment: t.permissions?.giveAssignment === true,
+      manageClassRoutine: t.permissions?.manageClassRoutine === true,
     })),
     paymentConfig: null,
     manualPayments: [],
@@ -3087,24 +3108,80 @@ router.delete("/staff/student-portal/notices/:id", async (req, res) => {
   res.json({ deleted: true });
 });
 
-router.post("/staff/student-portal/routine", async (req, res) => {
-  const session = await requireSession(req.get("authorization"), ["admin"], res);
+const VALID_ROUTINE_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
+
+function normalizeRoutineDay(raw: unknown): string {
+  const cleaned = String(raw ?? "").trim().toLowerCase();
+  const match = VALID_ROUTINE_DAYS.find((d) => d.toLowerCase() === cleaned || d.toLowerCase().startsWith(cleaned.slice(0, 3)));
+  return match ?? "Monday";
+}
+
+router.get("/staff/student-portal/routine", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin", "teacher"], res);
   if (!session) return;
 
-  const className = String(req.body?.className ?? "").trim();
-  const dayOfWeek = String(req.body?.dayOfWeek ?? "Monday").trim();
-  const period = Math.max(1, Number(req.body?.period ?? 1) || 1);
-  const startTime = String(req.body?.startTime ?? "").trim();
-  const endTime = String(req.body?.endTime ?? "").trim();
-  const subject = String(req.body?.subject ?? "").trim();
-  const teacherName = String(req.body?.teacherName ?? "").trim();
-  const roomNo = String(req.body?.roomNo ?? "").trim();
+  const access = await resolveTeacherClassRoutineAccess(session);
+  const adapter = getAdapter();
+  const [routine, classes, subjects, teachersLite] = await Promise.all([
+    access.allowed ? getClassRoutines() : Promise.resolve([]),
+    adapter.classes.list(),
+    adapter.subjects.list(),
+    adapter.teachers.listLite(),
+  ]);
+
+  res.json({
+    canManage: access.allowed,
+    routine,
+    classes,
+    subjects,
+    teachers: teachersLite.map((t: any) =>
+      session.role === "admin"
+        ? {
+            id: String(t.id),
+            name: String(t.name ?? ""),
+            subject: String(t.subject ?? ""),
+            username: String(t.username ?? ""),
+            manageClassRoutine: t.permissions?.manageClassRoutine === true,
+          }
+        : {
+            id: String(t.id),
+            name: String(t.name ?? ""),
+            subject: String(t.subject ?? ""),
+          },
+    ),
+    teacherName: access.teacher?.name ? String(access.teacher.name) : "",
+    teacherSubject: access.teacher?.subject ? String(access.teacher.subject) : "",
+  });
+});
+
+router.post("/staff/student-portal/routine", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin", "teacher"], res);
+  if (!session) return;
+
+  const access = await resolveTeacherClassRoutineAccess(session);
+  if (!access.allowed) {
+    res.status(403).json({
+      error: "PERMISSION_DENIED",
+      message: "Admin permission is required before you can add or manage class routine.",
+    });
+    return;
+  }
+
+  const className = String(req.body?.className ?? "").trim().slice(0, 60);
+  const dayOfWeek = normalizeRoutineDay(req.body?.dayOfWeek);
+  const period = Math.min(12, Math.max(1, Math.round(Number(req.body?.period ?? 1) || 1)));
+  const startTime = String(req.body?.startTime ?? "").trim().slice(0, 24);
+  const endTime = String(req.body?.endTime ?? "").trim().slice(0, 24);
+  const subject = String(req.body?.subject ?? "").trim().slice(0, 80);
+  const teacherName = String(req.body?.teacherName ?? "").trim().slice(0, 80);
+  const roomNo = String(req.body?.roomNo ?? "").trim().slice(0, 32);
 
   if (!className || !subject || !startTime) {
     res.status(400).json({ error: "Class, subject, and start time are required." });
     return;
   }
 
+  const actorName = await resolveStaffActorName(session);
   const list = await getClassRoutines();
   const entry = {
     id: createEntityId("rout"),
@@ -3114,19 +3191,72 @@ router.post("/staff/student-portal/routine", async (req, res) => {
     startTime,
     endTime,
     subject,
-    teacherName,
+    teacherName: teacherName || (session.role === "teacher" ? actorName : ""),
     roomNo: roomNo || undefined,
+    createdBy: actorName,
+    createdById: session.userId,
+    createdByRole: session.role as "admin" | "teacher",
+    createdAt: new Date().toISOString(),
   };
   list.push(entry);
   await saveClassRoutines(list);
-  res.json({ entry });
+
+  await appendPortalAuditLog({
+    action: "CLASS_ROUTINE_CREATED",
+    actorId: session.userId,
+    actorName,
+    actorRole: session.role,
+    target: `${className} • ${dayOfWeek} P${period} (${subject})`,
+    details: `${startTime}${endTime ? ` - ${endTime}` : ""}`,
+  });
+
+  res.status(201).json({ entry });
 });
 
 router.delete("/staff/student-portal/routine/:id", async (req, res) => {
-  const session = await requireSession(req.get("authorization"), ["admin"], res);
+  const session = await requireSession(req.get("authorization"), ["admin", "teacher"], res);
   if (!session) return;
+
+  const access = await resolveTeacherClassRoutineAccess(session);
+  if (!access.allowed) {
+    res.status(403).json({
+      error: "PERMISSION_DENIED",
+      message: "Admin permission is required before you can manage class routine.",
+    });
+    return;
+  }
+
+  const routineId = String(req.params.id ?? "").trim();
   const list = await getClassRoutines();
-  await saveClassRoutines(list.filter((r) => r.id !== String(req.params.id)));
+  const target = list.find((r) => r.id === routineId);
+  if (!target) {
+    res.status(404).json({ error: "Class routine entry not found." });
+    return;
+  }
+
+  if (
+    session.role === "teacher" &&
+    (!target.createdById || String(target.createdById) !== String(session.userId))
+  ) {
+    res.status(403).json({
+      error: "PERMISSION_DENIED",
+      message: "Teachers can only delete class routine periods that they created.",
+    });
+    return;
+  }
+
+  await saveClassRoutines(list.filter((r) => r.id !== routineId));
+
+  const actorName = await resolveStaffActorName(session);
+  await appendPortalAuditLog({
+    action: "CLASS_ROUTINE_DELETED",
+    actorId: session.userId,
+    actorName,
+    actorRole: session.role,
+    target: `${target.className} • ${target.dayOfWeek} P${target.period} (${target.subject})`,
+    details: "Routine period removed",
+  });
+
   res.json({ deleted: true });
 });
 

@@ -78,7 +78,8 @@ router.post("/teachers", async (req, res) => {
   if (
     body.permissions?.facelessAttendance === true ||
     body.permissions?.uploadStudyMaterial === true ||
-    body.permissions?.giveAssignment === true
+    body.permissions?.giveAssignment === true ||
+    body.permissions?.manageClassRoutine === true
   ) {
     const session = await findAuthSession(bearerToken(req.get("authorization")));
     if (!session) {
@@ -104,7 +105,8 @@ router.put("/teachers/:id", async (req, res) => {
     body.permissions && (
       Object.prototype.hasOwnProperty.call(body.permissions, "facelessAttendance") ||
       Object.prototype.hasOwnProperty.call(body.permissions, "uploadStudyMaterial") ||
-      Object.prototype.hasOwnProperty.call(body.permissions, "giveAssignment")
+      Object.prototype.hasOwnProperty.call(body.permissions, "giveAssignment") ||
+      Object.prototype.hasOwnProperty.call(body.permissions, "manageClassRoutine")
     ),
   );
   if (touchesRestrictedPerm) {
@@ -127,12 +129,11 @@ router.put("/teachers/:id", async (req, res) => {
     (
       body.permissions.facelessAttendance === undefined ||
       body.permissions.uploadStudyMaterial === undefined ||
-      body.permissions.giveAssignment === undefined
+      body.permissions.giveAssignment === undefined ||
+      body.permissions.manageClassRoutine === undefined
     )
   ) {
-    const currentTeacher = (await getAdapter().teachers.list()).find(
-      (teacher: any) => String(teacher.id) === req.params.id,
-    );
+    const currentTeacher = await getAdapter().teachers.getById(req.params.id);
     if (currentTeacher) {
       changes = {
         ...body,
@@ -230,6 +231,33 @@ router.put("/teachers/:id/assignment-permission", async (req, res) => {
   }
   await adapter.teachers.update(req.params.id, {
     permissions: { ...(teacher.permissions ?? {}), giveAssignment: enabled },
+  });
+  res.json({ teacherId: req.params.id, enabled });
+});
+
+router.put("/teachers/:id/class-routine-permission", async (req, res) => {
+  const session = await findAuthSession(bearerToken(req.get("authorization")));
+  if (!session) {
+    res.status(401).json({ error: "A valid administrator session is required" });
+    return;
+  }
+  if (session.role !== "admin") {
+    res.status(403).json({ error: "Only administrators can change class routine permission" });
+    return;
+  }
+  const enabled = req.body?.enabled;
+  if (typeof enabled !== "boolean") {
+    res.status(400).json({ error: "enabled must be a boolean" });
+    return;
+  }
+  const adapter = getAdapter();
+  const teacher = await adapter.teachers.getById(req.params.id);
+  if (!teacher) {
+    res.status(404).json({ error: "Teacher not found" });
+    return;
+  }
+  await adapter.teachers.update(req.params.id, {
+    permissions: { ...(teacher.permissions ?? {}), manageClassRoutine: enabled },
   });
   res.json({ teacherId: req.params.id, enabled });
 });

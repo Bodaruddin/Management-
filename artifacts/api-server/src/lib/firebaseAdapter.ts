@@ -347,7 +347,7 @@ export function createFirebaseAdapter(fs: Firestore): DataAdapter {
           permissions: data.permissions ?? {
             addStudent: false, feeCollection: false, manageClasses: false,
             manageExams: false, manageResults: false, promoteStudents: false, sendFeeReminder: false,
-            allowMarkEdit: false, uploadStudyMaterial: false,
+            allowMarkEdit: false, uploadStudyMaterial: false, giveAssignment: false, manageClassRoutine: false,
           },
         });
         await col("teachers").doc(id).set(doc);

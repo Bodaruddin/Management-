@@ -101,7 +101,7 @@ interface OverviewData {
   exams: any[];
   feeTypes: any[];
   classes: any[];
-  teachers: Array<{ id: string; name: string; subject: string; username: string; uploadStudyMaterial: boolean; giveAssignment: boolean }>;
+  teachers: Array<{ id: string; name: string; subject: string; username: string; uploadStudyMaterial: boolean; giveAssignment: boolean; manageClassRoutine?: boolean }>;
 }
 
 const DEFAULT_PERMS: PermissionsState = {
@@ -510,6 +510,28 @@ export default function AdminStudentPortalScreen() {
     } catch (err: any) {
       setOverview((o) => ({ ...o, teachers: prev }));
       Alert.alert('Update Failed', err?.message || 'Could not update teacher assignment permission.');
+    }
+  };
+
+  const toggleTeacherClassRoutinePermission = async (teacherId: string, enabled: boolean) => {
+    const prev = overview.teachers;
+    setOverview((o) => ({
+      ...o,
+      teachers: o.teachers.map((t) => (t.id === teacherId ? { ...t, manageClassRoutine: enabled } : t)),
+    }));
+    try {
+      const res = await authenticatedFetch(`/teachers/${encodeURIComponent(teacherId)}/class-routine-permission`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        throw new Error(err?.error || 'Could not update teacher permission');
+      }
+    } catch (err: any) {
+      setOverview((o) => ({ ...o, teachers: prev }));
+      Alert.alert('Update Failed', err?.message || 'Could not update teacher class routine permission.');
     }
   };
 
@@ -1070,6 +1092,44 @@ export default function AdminStudentPortalScreen() {
                         value={Boolean(t.giveAssignment)}
                         onValueChange={(v) => void toggleTeacherAssignmentPermission(t.id, v)}
                         trackColor={{ false: '#CBD5E1', true: '#4F46E5' }}
+                        thumbColor="#FFFFFF"
+                      />
+                    </View>
+                  </View>
+                ))
+              )}
+
+              {/* Teacher Class Routine Permissions */}
+              <Text style={[styles.sectionTitle, { color: colors.text, marginTop: 10 }]}>
+                Teacher Class Routine Permissions
+              </Text>
+              <View style={[styles.infoBanner, { backgroundColor: '#ECFEFF', borderColor: '#A5F3FC' }]}>
+                <Feather name="clock" size={18} color="#0E7490" />
+                <Text style={[styles.infoBannerText, { color: '#155E75' }]}>
+                  Enable a teacher below to let them add class routine periods from the Teacher Panel directly for students.
+                </Text>
+              </View>
+              {overview.teachers.length === 0 ? (
+                <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                  <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>No teachers added yet.</Text>
+                </View>
+              ) : (
+                overview.teachers.map((t) => (
+                  <View key={`routine-${t.id}`} style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                    <View style={styles.permRow}>
+                      <View style={[styles.permIconBox, { backgroundColor: '#0891B218' }]}>
+                        <Feather name="clock" size={18} color="#0891B2" />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.cardTitle, { color: colors.text }]}>{t.name}</Text>
+                        <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>
+                          {t.subject || 'Teacher'} • {t.manageClassRoutine ? 'Can add class routine' : 'Class routine disabled'}
+                        </Text>
+                      </View>
+                      <Switch
+                        value={Boolean(t.manageClassRoutine)}
+                        onValueChange={(v) => void toggleTeacherClassRoutinePermission(t.id, v)}
+                        trackColor={{ false: '#CBD5E1', true: '#0891B2' }}
                         thumbColor="#FFFFFF"
                       />
                     </View>

@@ -178,6 +178,10 @@ export interface ClassRoutineEntry {
   subject: string;
   teacherName: string;
   roomNo?: string;
+  createdBy?: string;
+  createdById?: string;
+  createdByRole?: "admin" | "teacher";
+  createdAt?: string;
 }
 
 export interface SchoolNotice {
