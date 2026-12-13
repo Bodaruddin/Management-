@@ -528,6 +528,7 @@ interface AppContextType extends AppState {
   addFeeRecord: (r: Omit<FeeRecord, 'id'>) => FeeRecord;
   updateFeeRecord: (id: string, r: Partial<FeeRecord>) => void;
   deleteFeeRecord: (id: string) => void;
+  refreshAllData: () => Promise<boolean>;
   addExpense: (e: Omit<Expense, 'id'>) => void;
   updateExpense: (id: string, changes: Partial<Expense>) => void;
   deleteExpense: (id: string) => void;
@@ -2682,6 +2683,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       pendingSyncCount,
       lastSyncedAt,
       syncPendingChanges,
+      refreshAllData,
       reportConnectivity,
       addStudent, updateStudent, deleteStudent,
        addTeacher, updateTeacher, refreshTeachers, deleteTeacher,

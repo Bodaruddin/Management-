@@ -126,7 +126,9 @@ export default function AdminPaymentGatewayScreen() {
 
   const handleUpdated = useCallback(async () => {
     await loadPaymentData(true, true);
-    void refreshAllData();
+    if (typeof refreshAllData === 'function') {
+      void refreshAllData().catch(() => undefined);
+    }
   }, [loadPaymentData, refreshAllData]);
 
   const pendingCount = useMemo(
