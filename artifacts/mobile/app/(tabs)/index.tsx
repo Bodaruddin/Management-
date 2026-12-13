@@ -135,9 +135,12 @@ function AppHeader({ onAvatarPress, userName }: { onAvatarPress: () => void; use
       refetchInterval: 20_000,
     },
   });
+  const adminUnreadCount = Number((adminNotificationQuery.data as any)?.unreadAdminAlertCount ?? 0);
   const notificationCount = user?.role === 'teacher'
     ? (inboxQuery.data?.notifications?.filter((n) => !n.read).length ?? 0)
-    : 0;
+    : user?.role === 'admin'
+      ? adminUnreadCount
+      : 0;
   return (
     <View style={[ah.wrap, { paddingTop: topPad + 10 }]}>
       <View style={ah.inner}>

@@ -65,6 +65,7 @@ import {
   buildAdminPaymentConfig,
   buildPublicPaymentConfig,
   createRazorpayOrderRemote,
+  deleteManualPaymentSubmission,
   deleteManualQrImage,
   encryptPaymentSecret,
   escapeHtml,
@@ -74,6 +75,7 @@ import {
   getPaymentSettings,
   getRazorpayOrders,
   hashCheckoutToken,
+  pruneOrphanApprovedManualPayments,
   resolveEffectiveRazorpayCredentials,
   safeJsonForScript,
   saveManualPaymentSubmissions,
@@ -84,6 +86,11 @@ import {
   type ManualPaymentSubmission,
   type RazorpayOrderRecord,
 } from "../lib/studentPaymentStore.js";
+import {
+  deleteAdminAlertsByPaymentIds,
+  markAdminAlertsReadByPaymentId,
+  sendAdminManualPaymentAlert,
+} from "../lib/teacherNotifications.js";
 
 const router = Router();
 
@@ -1059,8 +1066,13 @@ router.get("/student/fees", async (req, res) => {
 
     const payableItems = buildStudentPayableItems(ctx.student, feeRecordsAll, feeTypesAll);
     const paymentConfig = buildPublicPaymentConfig(paymentSettings, qrImageDataUrl);
+    // Approved manual payments appear ONLY in Payment History (never as an "Approved" card under Manual Submissions).
     const manualPayments = allManualPayments
-      .filter((m) => String(m.studentId) === String(ctx.student.id))
+      .filter((m) => {
+        if (String(m.studentId) !== String(ctx.student.id)) return false;
+        const status = String(m.status ?? "pending").trim().toLowerCase();
+        return status !== "approved";
+      })
       .slice(0, 40);
 
     res.json({
@@ -1602,6 +1614,21 @@ router.post("/student/payments/manual/submit", async (req, res) => {
   existingList.unshift(submission);
   await saveManualPaymentSubmissions(existingList);
 
+  try {
+    await sendAdminManualPaymentAlert({
+      paymentId: submission.id,
+      studentId: submission.studentId,
+      studentName: submission.studentName,
+      className: submission.className,
+      rollNumber: submission.rollNumber,
+      feeTypeName: submission.feeTypeName,
+      amount: submission.amount,
+      transactionId: submission.transactionId,
+    });
+  } catch {
+    // Non-fatal: manual payment submission is already saved
+  }
+
   await appendPortalAuditLog({
     action: "MANUAL_FEE_PAYMENT_SUBMITTED",
     actorId: String(ctx.student.id),
@@ -2120,13 +2147,46 @@ router.get("/admin/student-portal/manual-payments", async (req, res) => {
   const session = await requireSession(req.get("authorization"), ["admin"], res);
   if (!session) return;
 
-  const statusFilter = String(req.query?.status ?? "all").toLowerCase();
-  const list = await getManualPaymentSubmissions();
+  res.setHeader("Cache-Control", "no-store");
+  const statusFilter = String(req.query?.status ?? "all").trim().toLowerCase();
+  let list: ManualPaymentSubmission[];
+  try {
+    const allFeeRecords = await getAdapter().feeRecords.list();
+    list = await pruneOrphanApprovedManualPayments(allFeeRecords);
+  } catch {
+    list = await getManualPaymentSubmissions();
+  }
+
+  const normalized = list.map((m) => {
+    const st = String(m.status ?? "pending").trim().toLowerCase();
+    const status: "pending" | "approved" | "rejected" =
+      st === "approved" ? "approved" : st === "rejected" ? "rejected" : "pending";
+    return { ...m, status };
+  });
+
   const filtered =
     statusFilter === "pending" || statusFilter === "approved" || statusFilter === "rejected"
-      ? list.filter((m) => m.status === statusFilter)
-      : list;
+      ? normalized.filter((m) => m.status === statusFilter)
+      : normalized;
   res.json({ manualPayments: filtered });
+});
+
+router.delete("/admin/student-portal/manual-payments/:id", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin"], res);
+  if (!session) return;
+
+  const id = String(req.params.id ?? "").trim();
+  const removed = await deleteManualPaymentSubmission(id);
+  if (!removed) {
+    res.status(404).json({ error: "Manual payment submission not found." });
+    return;
+  }
+
+  if (removed.feeRecordId) {
+    await getAdapter().feeRecords.delete(removed.feeRecordId).catch(() => undefined);
+  }
+  await deleteAdminAlertsByPaymentIds([id]).catch(() => undefined);
+  res.json({ success: true });
 });
 
 router.post("/admin/student-portal/manual-payments/:id/review", async (req, res) => {
@@ -2150,9 +2210,10 @@ router.post("/admin/student-portal/manual-payments/:id/review", async (req, res)
   }
 
   const target = list[idx];
-  if (target.status !== "pending") {
+  const currentStatus = String(target.status ?? "pending").trim().toLowerCase();
+  if (currentStatus !== "pending") {
     res.status(409).json({
-      error: `This payment submission has already been ${target.status}.`,
+      error: `This payment submission has already been ${currentStatus}.`,
       submission: target,
     });
     return;
@@ -2188,6 +2249,7 @@ router.post("/admin/student-portal/manual-payments/:id/review", async (req, res)
       receiptNumber,
     };
     await saveManualPaymentSubmissions(list);
+    await markAdminAlertsReadByPaymentId(id, session.userId).catch(() => undefined);
 
     await appendPortalAuditLog({
       action: "MANUAL_FEE_PAYMENT_APPROVED",
@@ -2196,14 +2258,6 @@ router.post("/admin/student-portal/manual-payments/:id/review", async (req, res)
       actorRole: "admin",
       target: `${target.studentName} (${target.className}) — ${target.feeTypeName}`,
       details: `Approved ₹${target.amount}, UTR ${target.transactionId}, Receipt ${receiptNumber}`,
-    });
-
-    await addSystemNotice({
-      title: `Fee Payment Approved (${receiptNumber})`,
-      body: `${target.studentName}: Your manual QR/UPI payment of ₹${target.amount.toLocaleString("en-IN")} for ${target.feeTypeName} (UTR: ${target.transactionId}) has been verified and credited.`,
-      category: "fee",
-      targetClass: target.className || "ALL",
-      createdBy: actorName,
     });
 
     res.json({ submission: list[idx], feeRecord: createdFeeRecord });
@@ -2219,6 +2273,7 @@ router.post("/admin/student-portal/manual-payments/:id/review", async (req, res)
     adminRemarks: remarks || "Transaction could not be verified. Please contact the school fee counter.",
   };
   await saveManualPaymentSubmissions(list);
+  await markAdminAlertsReadByPaymentId(id, session.userId).catch(() => undefined);
 
   await appendPortalAuditLog({
     action: "MANUAL_FEE_PAYMENT_REJECTED",

@@ -154,8 +154,72 @@ export default function NotificationsScreen() {
   const [scheduleFormError, setScheduleFormError] = useState("");
   const [deletingScheduleId, setDeletingScheduleId] = useState<string | null>(null);
   const unreadInboxCount = inboxQuery.data?.notifications?.filter((item) => !item.read).length ?? 0;
+  const adminAlerts: Array<{
+    id: string;
+    type?: string;
+    title: string;
+    body: string;
+    sentAt: string;
+    read?: boolean;
+    paymentId?: string | null;
+    studentName?: string | null;
+    className?: string | null;
+    amount?: number | null;
+    transactionId?: string | null;
+    feeTypeName?: string | null;
+    screen?: string | null;
+  }> = Array.isArray((adminQuery.data as any)?.adminAlerts)
+    ? (adminQuery.data as any).adminAlerts
+    : [];
+  const unreadAdminAlertCount = adminAlerts.filter((a) => !a.read).length;
   const adminNotificationCount = adminQuery.data?.history?.length ?? 0;
-  const bellCount = isAdmin ? 0 : unreadInboxCount;
+  const bellCount = isAdmin ? unreadAdminAlertCount : unreadInboxCount;
+  const [busyAlertId, setBusyAlertId] = useState<string | null>(null);
+  const [markingAllRead, setMarkingAllRead] = useState(false);
+
+  const handleOpenAdminAlert = async (alert: (typeof adminAlerts)[number]) => {
+    if (!alert.read) {
+      setBusyAlertId(alert.id);
+      try {
+        await authenticatedFetch(`/notifications/admin/alerts/${encodeURIComponent(alert.id)}/read`, {
+          method: "PATCH",
+        });
+        void adminQuery.refetch();
+      } catch {
+        // continue navigation even if mark-read fails
+      } finally {
+        setBusyAlertId(null);
+      }
+    }
+    router.push((alert.screen === "admin-payment-gateway" ? "/admin-payment-gateway" : "/admin-payment-gateway") as any);
+  };
+
+  const handleMarkAllAdminAlertsRead = async () => {
+    setMarkingAllRead(true);
+    try {
+      await authenticatedFetch("/notifications/admin/alerts/read-all", { method: "POST" });
+      await adminQuery.refetch();
+    } catch {
+      setFeedback("Could not mark alerts as read.");
+    } finally {
+      setMarkingAllRead(false);
+    }
+  };
+
+  const handleDeleteAdminAlert = async (id: string) => {
+    setBusyAlertId(id);
+    try {
+      const res = await authenticatedFetch(`/notifications/admin/alerts/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error("Failed to delete alert");
+      await adminQuery.refetch();
+    } catch {
+      setFeedback("Could not delete notification alert.");
+    } finally {
+      setBusyAlertId(null);
+    }
+  };
   const [editingNotification, setEditingNotification] = useState<{ id: string } | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [editBody, setEditBody] = useState("");
@@ -501,6 +565,75 @@ export default function NotificationsScreen() {
                 <Text style={s.errorText}>Could not load notification settings. Tap to retry.</Text>
               </Pressable>
             )}
+
+            <View style={s.card}>
+              <View style={s.cardHeading}>
+                <View style={[s.cardIcon, { backgroundColor: "#FEF3C7" }]}>
+                  <Feather name="credit-card" size={17} color="#B45309" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.cardTitle}>Student Payment Alerts</Text>
+                  <Text style={s.cardSubtitle}>
+                    Instant alerts when students submit manual QR / UPI fee payments.
+                  </Text>
+                </View>
+                {unreadAdminAlertCount > 0 && (
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={markingAllRead}
+                    onPress={() => void handleMarkAllAdminAlertsRead()}
+                    style={s.markAllBadge}
+                  >
+                    <Text style={s.markAllBadgeText}>
+                      {markingAllRead ? "…" : `Mark ${unreadAdminAlertCount} read`}
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+
+              {adminAlerts.length === 0 ? (
+                <Text style={s.emptyInline}>No student manual payment alerts yet.</Text>
+              ) : (
+                adminAlerts.map((alert) => {
+                  const busy = busyAlertId === alert.id;
+                  return (
+                    <View
+                      key={alert.id}
+                      style={[s.inboxItem, !alert.read && s.inboxItemUnread]}
+                    >
+                      <View style={s.inboxItemHeading}>
+                        {!alert.read && <View style={s.unreadDot} />}
+                        <Text style={s.inboxTitle}>{alert.title}</Text>
+                      </View>
+                      <Text style={s.inboxBody}>{alert.body}</Text>
+                      <View style={s.inboxBottom}>
+                        <Text style={s.historyMeta}>{formatDate(alert.sentAt)}</Text>
+                        <View style={s.itemActions}>
+                          <Pressable
+                            accessibilityRole="button"
+                            disabled={busy}
+                            onPress={() => void handleOpenAdminAlert(alert)}
+                            style={s.reviewAlertAction}
+                          >
+                            <Feather name="check-circle" size={12} color={C.white} />
+                            <Text style={s.reviewAlertActionText}>Verify & Approve</Text>
+                          </Pressable>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="Delete payment alert"
+                            disabled={busy}
+                            onPress={() => void handleDeleteAdminAlert(alert.id)}
+                            style={[s.editAction, s.deleteAction]}
+                          >
+                            <Feather name="trash-2" size={12} color={C.red} />
+                          </Pressable>
+                        </View>
+                      </View>
+                    </View>
+                  );
+                })
+              )}
+            </View>
 
             <View style={s.card}>
               <View style={s.cardHeading}>
@@ -1229,6 +1362,32 @@ const s = {
   editActionText: { color: C.blue, fontSize: 11, fontWeight: "800" as const },
   deleteAction: { backgroundColor: C.paleRed },
   deleteActionText: { color: C.red, fontSize: 11, fontWeight: "800" as const },
+  markAllBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: "#FEF3C7",
+  },
+  markAllBadgeText: {
+    color: "#92400E",
+    fontSize: 11,
+    fontWeight: "800" as const,
+  },
+  reviewAlertAction: {
+    minHeight: 34,
+    flexDirection: "row" as const,
+    alignItems: "center" as const,
+    justifyContent: "center" as const,
+    gap: 5,
+    paddingHorizontal: 11,
+    borderRadius: 10,
+    backgroundColor: "#15803D",
+  },
+  reviewAlertActionText: {
+    color: C.white,
+    fontSize: 11,
+    fontWeight: "800" as const,
+  },
   emptyInline: { color: C.muted, fontSize: 13, paddingVertical: 8 },
   pushCard: { flexDirection: "row" as const, alignItems: "center" as const, gap: 11, padding: 15, borderRadius: 18, backgroundColor: C.navy },
   pushTitle: { color: C.white, fontSize: 14, fontWeight: "800" as const },

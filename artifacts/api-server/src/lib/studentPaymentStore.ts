@@ -408,6 +408,136 @@ export async function saveRazorpayOrders(list: RazorpayOrderRecord[]): Promise<v
   await writeSetting(RAZORPAY_ORDERS_KEY, list.slice(0, 500));
 }
 
+export async function deleteLinkedPaymentsForFeeRecord(params: {
+  feeRecordId: string;
+  receiptNumber?: string | null;
+  studentId?: string | null;
+  amount?: number | null;
+  description?: string | null;
+}): Promise<{
+  deletedManualIds: string[];
+  deletedOrderIds: string[];
+  receiptNumbers: string[];
+}> {
+  const targetFeeId = String(params.feeRecordId ?? "").trim();
+  const targetReceipt = String(params.receiptNumber ?? "").trim().toLowerCase();
+  const targetStudentId = String(params.studentId ?? "").trim();
+  const targetAmount = params.amount != null ? Number(params.amount) : null;
+  const targetDesc = String(params.description ?? "").toLowerCase();
+
+  const [manualList, orderList] = await Promise.all([
+    getManualPaymentSubmissions(),
+    getRazorpayOrders(),
+  ]);
+
+  const deletedManualIds: string[] = [];
+  const receiptSet = new Set<string>();
+  if (params.receiptNumber && String(params.receiptNumber).trim()) {
+    receiptSet.add(String(params.receiptNumber).trim());
+  }
+
+  const remainingManual = manualList.filter((m) => {
+    const matchByFeeId = Boolean(targetFeeId) && String(m.feeRecordId ?? "").trim() === targetFeeId;
+    const matchByReceipt =
+      Boolean(targetReceipt) &&
+      String(m.receiptNumber ?? "").trim().toLowerCase() === targetReceipt;
+    const tx = String(m.transactionId ?? "").trim().toLowerCase();
+    const matchByDescUtr =
+      Boolean(tx) &&
+      Boolean(targetDesc) &&
+      targetDesc.includes(tx) &&
+      (!targetStudentId || String(m.studentId) === targetStudentId) &&
+      (targetAmount === null || Number(m.amount) === targetAmount);
+
+    if (matchByFeeId || matchByReceipt || matchByDescUtr) {
+      deletedManualIds.push(m.id);
+      if (m.receiptNumber) receiptSet.add(String(m.receiptNumber).trim());
+      return false;
+    }
+    return true;
+  });
+
+  const deletedOrderIds: string[] = [];
+  const remainingOrders = orderList.filter((o) => {
+    const matchByFeeId = Boolean(targetFeeId) && String(o.feeRecordId ?? "").trim() === targetFeeId;
+    const matchByReceipt =
+      Boolean(targetReceipt) &&
+      String(o.receiptNumber ?? "").trim().toLowerCase() === targetReceipt;
+    if (matchByFeeId || matchByReceipt) {
+      deletedOrderIds.push(o.id);
+      if (o.receiptNumber) receiptSet.add(String(o.receiptNumber).trim());
+      return false;
+    }
+    return true;
+  });
+
+  const tasks: Array<Promise<void>> = [];
+  if (deletedManualIds.length > 0) {
+    tasks.push(saveManualPaymentSubmissions(remainingManual));
+  }
+  if (deletedOrderIds.length > 0) {
+    tasks.push(saveRazorpayOrders(remainingOrders));
+  }
+  if (tasks.length > 0) {
+    await Promise.all(tasks);
+  }
+
+  return {
+    deletedManualIds,
+    deletedOrderIds,
+    receiptNumbers: Array.from(receiptSet),
+  };
+}
+
+export async function deleteManualPaymentSubmission(
+  id: string,
+): Promise<ManualPaymentSubmission | null> {
+  const list = await getManualPaymentSubmissions();
+  const idx = list.findIndex((m) => String(m.id) === String(id));
+  if (idx < 0) return null;
+  const [removed] = list.splice(idx, 1);
+  await saveManualPaymentSubmissions(list);
+  return removed;
+}
+
+export async function pruneOrphanApprovedManualPayments(
+  existingFeeRecords: any[],
+): Promise<ManualPaymentSubmission[]> {
+  const list = await getManualPaymentSubmissions();
+  if (list.length === 0) return list;
+
+  const feeIdSet = new Set(
+    existingFeeRecords.map((r) => String(r?.id ?? "").trim()).filter(Boolean),
+  );
+  const receiptSet = new Set(
+    existingFeeRecords
+      .map((r) => String(r?.receiptNumber ?? r?.receiptNo ?? "").trim().toLowerCase())
+      .filter(Boolean),
+  );
+
+  let changed = false;
+  const cleaned = list.filter((m) => {
+    const status = String(m.status ?? "pending").trim().toLowerCase();
+    if (status !== "approved") return true;
+
+    const fid = String(m.feeRecordId ?? "").trim();
+    const rcpt = String(m.receiptNumber ?? "").trim().toLowerCase();
+    // If an approved manual submission points to a feeRecordId or receiptNumber
+    // that no longer exists in feeRecords (admin deleted it), remove it everywhere.
+    if (fid && feeIdSet.has(fid)) return true;
+    if (rcpt && receiptSet.has(rcpt)) return true;
+    if (!fid && !rcpt) return true;
+
+    changed = true;
+    return false;
+  });
+
+  if (changed) {
+    await saveManualPaymentSubmissions(cleaned);
+  }
+  return cleaned;
+}
+
 export async function createRazorpayOrderRemote(params: {
   keyId: string;
   keySecret: string;

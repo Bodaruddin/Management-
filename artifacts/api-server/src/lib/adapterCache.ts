@@ -22,7 +22,15 @@ const SINGLE_ROW_TTL_MS = 15_000;
 const MAX_SETTINGS_ENTRIES = 200;
 const MAX_ROW_ENTRIES = 400;
 
-function isLargePdfChunkKey(key: string): boolean {
+const UNCACHEABLE_SETTING_KEYS = new Set([
+  "student_manual_fee_payments",
+  "student_razorpay_fee_orders",
+  "teacher_notifications_v1",
+  "student_portal_notices",
+]);
+
+function isUncachedSettingKey(key: string): boolean {
+  if (UNCACHEABLE_SETTING_KEYS.has(key)) return true;
   return key.startsWith("student_portal_material_pdf_") && key.includes("_c");
 }
 
@@ -79,7 +87,7 @@ export function withAdapterCache(adapter: DataAdapter): DataAdapter {
 
     appSettings: {
       async get(key: string) {
-        if (isLargePdfChunkKey(key)) {
+        if (isUncachedSettingKey(key)) {
           return adapter.appSettings.get(key);
         }
         const now = Date.now();
@@ -104,7 +112,7 @@ export function withAdapterCache(adapter: DataAdapter): DataAdapter {
       },
       async set(key: string, value: any) {
         const row = await adapter.appSettings.set(key, value);
-        if (!isLargePdfChunkKey(key)) {
+        if (!isUncachedSettingKey(key)) {
           setBounded(
             settingsCache,
             key,
@@ -112,6 +120,8 @@ export function withAdapterCache(adapter: DataAdapter): DataAdapter {
             SETTINGS_TTL_MS,
             MAX_SETTINGS_ENTRIES,
           );
+        } else {
+          settingsCache.delete(key);
         }
         return row;
       },
