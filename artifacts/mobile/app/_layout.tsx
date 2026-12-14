@@ -51,12 +51,14 @@ const queryClient = new QueryClient();
 const ALERTED_NOTIFICATIONS_KEY = '@alerted_notification_ids_v1';
 
 function RootLayoutNav() {
-  const { user } = useAuth();
+  const { user, authenticatedFetch } = useAuth();
   const registerDeviceMutation = useRegisterTeacherNotificationDevice();
   const registerDeviceRef = useRef(registerDeviceMutation.mutateAsync);
+  const authenticatedFetchRef = useRef(authenticatedFetch);
   const isRegisteringDevice = useRef(false);
   const lastRegisteredTokenRef = useRef<string | null>(null);
   registerDeviceRef.current = registerDeviceMutation.mutateAsync;
+  authenticatedFetchRef.current = authenticatedFetch;
 
   useEffect(() => {
     setBaseUrl(getApiBase() || null);
@@ -69,6 +71,8 @@ function RootLayoutNav() {
       const data = response?.notification?.request?.content?.data as Record<string, unknown> | undefined;
       if (data?.screen === 'admin-payment-gateway') {
         router.push('/admin-payment-gateway' as any);
+      } else if (data?.screen === 'student-notices') {
+        router.push('/student/notices' as any);
       } else {
         router.push('/notifications' as any);
       }
@@ -194,9 +198,9 @@ function RootLayoutNav() {
     };
   }, [user?.id, user?.role]);
 
-  // Register push token for teachers and admins
+  // Register push token for teachers, admins, and students
   useEffect(() => {
-    if (Platform.OS === 'web' || !user || user.role === 'student' || isAndroidExpoGo()) return;
+    if (Platform.OS === 'web' || !user || isAndroidExpoGo()) return;
     let mounted = true;
 
     const registerDevice = async () => {
@@ -212,13 +216,24 @@ function RootLayoutNav() {
         const token = await getExpoPushToken();
         if (!mounted || !token) return;
 
-        const registrationKey = `${user.id}:${token}`;
+        const registrationKey = `${user.role}:${user.id}:${token}`;
         if (lastRegisteredTokenRef.current === registrationKey) {
           return;
         }
 
-        await registerDeviceRef.current({ data: { token } });
-        lastRegisteredTokenRef.current = registrationKey;
+        if (user.role === 'student') {
+          const res = await authenticatedFetchRef.current('/student/notifications/device', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token }),
+          });
+          if (res.ok) {
+            lastRegisteredTokenRef.current = registrationKey;
+          }
+        } else {
+          await registerDeviceRef.current({ data: { token } });
+          lastRegisteredTokenRef.current = registrationKey;
+        }
       } catch (error) {
         console.warn(
           '[push] Device registration will retry when the app is reopened.',

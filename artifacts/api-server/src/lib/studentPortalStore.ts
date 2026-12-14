@@ -15,6 +15,8 @@ const KEYS = {
   CLASS_ROUTINES: "student_class_routines",
   NOTICES: "student_school_notices",
   NOTICE_READ_STATE: "student_notice_read_state",
+  NOTICE_DELETED_STATE: "student_notice_deleted_state",
+  STUDENT_PUSH_DEVICES: "student_push_devices",
   HOLIDAYS: "student_school_holidays",
   DOCUMENT_BRANDING: "document_branding",
   AVATARS: "student_portal_avatars",
@@ -191,8 +193,11 @@ export interface SchoolNotice {
   body: string;
   category: "exam" | "result" | "admit_card" | "fee" | "homework" | "material" | "holiday" | "general";
   targetClass: string; // "ALL" or class name
+  targetStudentId?: string | null;
+  targetStudentName?: string | null;
   createdBy: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface SchoolHoliday {
@@ -720,6 +725,230 @@ export async function markStudentNoticesSeen(
     await writeSetting(KEYS.NOTICE_READ_STATE, map);
   }
   return record;
+}
+
+export interface StudentNoticeDeletedRecord {
+  deletedIds: string[];
+  updatedAt: string;
+}
+
+const MAX_DELETED_NOTICE_IDS_PER_STUDENT = 300;
+
+async function getStudentNoticeDeletedMap(): Promise<Record<string, StudentNoticeDeletedRecord>> {
+  const raw = await readSetting<unknown>(KEYS.NOTICE_DELETED_STATE, {});
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  return raw as Record<string, StudentNoticeDeletedRecord>;
+}
+
+export async function getStudentDeletedNoticeIds(studentId: string): Promise<Set<string>> {
+  const key = String(studentId || "").trim();
+  if (!key) return new Set();
+  const map = await getStudentNoticeDeletedMap();
+  const rec = map[key];
+  if (!rec || !Array.isArray(rec.deletedIds)) return new Set();
+  return new Set(
+    rec.deletedIds
+      .map((id) => String(id || "").trim())
+      .filter(Boolean),
+  );
+}
+
+export async function markStudentNoticesDeleted(
+  studentId: string,
+  noticeIds: string[],
+): Promise<StudentNoticeDeletedRecord> {
+  const key = String(studentId || "").trim();
+  const now = new Date().toISOString();
+  if (!key) return { deletedIds: [], updatedAt: now };
+
+  const incoming = noticeIds
+    .map((id) => String(id || "").trim())
+    .filter(Boolean);
+
+  const map = await getStudentNoticeDeletedMap();
+  const existing = Array.isArray(map[key]?.deletedIds)
+    ? map[key].deletedIds.map((id) => String(id || "").trim()).filter(Boolean)
+    : [];
+
+  const mergedSet = new Set(existing);
+  let changed = !map[key];
+  for (const id of incoming) {
+    if (!mergedSet.has(id)) {
+      mergedSet.add(id);
+      changed = true;
+    }
+  }
+
+  const mergedList = Array.from(mergedSet).slice(-MAX_DELETED_NOTICE_IDS_PER_STUDENT);
+  const record: StudentNoticeDeletedRecord = {
+    deletedIds: mergedList,
+    updatedAt: now,
+  };
+
+  if (changed) {
+    map[key] = record;
+    await writeSetting(KEYS.NOTICE_DELETED_STATE, map);
+  }
+  return record;
+}
+
+export function filterNoticesForStudent<
+  T extends { id?: string; targetClass: string; targetStudentId?: string | null },
+>(
+  notices: T[],
+  studentClass: unknown,
+  studentId?: unknown,
+  deletedIds?: Set<string>,
+): T[] {
+  const rawCls = String(studentClass ?? "").trim().toLowerCase();
+  const normCls = normalizeClassKey(studentClass);
+  const sid = String(studentId ?? "").trim();
+
+  return notices.filter((n) => {
+    const noticeId = String(n.id ?? "").trim();
+    if (noticeId && deletedIds && deletedIds.has(noticeId)) {
+      return false;
+    }
+    const targetSid = String(n.targetStudentId ?? "").trim();
+    if (targetSid) {
+      return Boolean(sid) && targetSid === sid;
+    }
+    const rawTarget = String(n.targetClass ?? "").trim().toLowerCase();
+    if (rawTarget === "all" || rawTarget === "all classes") return true;
+    if (rawCls && rawTarget === rawCls) return true;
+    const normTarget = normalizeClassKey(n.targetClass);
+    return Boolean(normCls) && normTarget === normCls;
+  });
+}
+
+// ─── Student Push Device Registry & Expo Push Sender ─────────────────────────
+export interface StudentPushDevice {
+  studentId: string;
+  token: string;
+  updatedAt: string;
+}
+
+const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
+
+export function isValidStudentExpoPushToken(token: string): boolean {
+  return /^(ExponentPushToken|ExpoPushToken)\[[^\]]+\]$/.test(token.trim());
+}
+
+export async function getStudentPushDevices(): Promise<StudentPushDevice[]> {
+  const raw = await readSetting<unknown>(KEYS.STUDENT_PUSH_DEVICES, []);
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((d): d is StudentPushDevice => Boolean(d && typeof d === "object"))
+    .map((d) => ({
+      studentId: String(d.studentId ?? "").trim(),
+      token: String(d.token ?? "").trim(),
+      updatedAt: String(d.updatedAt ?? ""),
+    }))
+    .filter((d) => d.studentId.length > 0 && isValidStudentExpoPushToken(d.token));
+}
+
+export async function registerStudentPushDevice(
+  studentId: string,
+  token: string,
+): Promise<StudentPushDevice> {
+  const cleanId = String(studentId || "").trim();
+  const cleanToken = String(token || "").trim();
+  const now = new Date().toISOString();
+  const devices = await getStudentPushDevices();
+  const filtered = devices.filter((d) => d.token !== cleanToken);
+  const record: StudentPushDevice = {
+    studentId: cleanId,
+    token: cleanToken,
+    updatedAt: now,
+  };
+  filtered.unshift(record);
+  await writeSetting(KEYS.STUDENT_PUSH_DEVICES, filtered.slice(0, 2000));
+  return record;
+}
+
+export async function removeInvalidStudentPushTokens(invalidTokens: Set<string>): Promise<void> {
+  if (invalidTokens.size === 0) return;
+  const devices = await getStudentPushDevices();
+  const next = devices.filter((d) => !invalidTokens.has(d.token));
+  if (next.length !== devices.length) {
+    await writeSetting(KEYS.STUDENT_PUSH_DEVICES, next);
+  }
+}
+
+export async function sendStudentExpoPushNotifications(
+  devices: StudentPushDevice[],
+  payload: { noticeId: string; title: string; body: string; category?: string },
+): Promise<{ accepted: number; failed: number }> {
+  const uniqueTokens = Array.from(new Set(devices.map((d) => d.token).filter(isValidStudentExpoPushToken)));
+  if (uniqueTokens.length === 0) {
+    return { accepted: 0, failed: 0 };
+  }
+
+  let accepted = 0;
+  let failed = 0;
+  const invalidTokens = new Set<string>();
+
+  for (let start = 0; start < uniqueTokens.length; start += 100) {
+    const batch = uniqueTokens.slice(start, start + 100);
+    try {
+      const response = await fetch(EXPO_PUSH_URL, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "Accept-Encoding": "gzip, deflate",
+        },
+        body: JSON.stringify(
+          batch.map((token) => ({
+            to: token,
+            sound: "default",
+            title: payload.title,
+            body: payload.body,
+            priority: "high",
+            channelId: "school_alerts_v2",
+            badge: 1,
+            ttl: 86400,
+            _displayInForeground: true,
+            data: {
+              noticeId: payload.noticeId,
+              screen: "student-notices",
+              category: payload.category ?? "general",
+            },
+          })),
+        ),
+        signal: AbortSignal.timeout(12_000),
+      });
+
+      if (!response.ok) {
+        failed += batch.length;
+        continue;
+      }
+
+      const json = (await response.json().catch(() => null)) as {
+        data?: Array<{ status?: string; details?: { error?: string } }>;
+      } | null;
+      const tickets = Array.isArray(json?.data) ? json!.data : [];
+      for (let i = 0; i < batch.length; i += 1) {
+        const ticket = tickets[i];
+        if (ticket?.status === "ok") {
+          accepted += 1;
+        } else {
+          failed += 1;
+          if (ticket?.details?.error === "DeviceNotRegistered") {
+            invalidTokens.add(batch[i]);
+          }
+        }
+      }
+    } catch {
+      failed += batch.length;
+    }
+  }
+
+  if (invalidTokens.size > 0) {
+    await removeInvalidStudentPushTokens(invalidTokens).catch(() => undefined);
+  }
+
+  return { accepted, failed };
 }
 
 export async function getSchoolHolidays(): Promise<SchoolHoliday[]> {

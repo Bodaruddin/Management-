@@ -28,7 +28,9 @@ import {
   studentApiFetch,
 } from '@/utils/studentApi';
 import {
+  loadLocalStudentDeletedNoticeIds,
   loadLocalStudentSeenNoticeIds,
+  peekLocalStudentDeletedNoticeIds,
   peekLocalStudentSeenNoticeIds,
   subscribeStudentSeenNotices,
 } from '@/utils/studentNoticeReadState';
@@ -78,6 +80,7 @@ export default function StudentDashboardScreen() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [seenNoticeIds, setSeenNoticeIds] = useState<Set<string>>(() => peekLocalStudentSeenNoticeIds(user?.id));
+  const [deletedNoticeIds, setDeletedNoticeIds] = useState<Set<string>>(() => peekLocalStudentDeletedNoticeIds(user?.id));
   const activeIdRef = useRef<string | undefined>(user?.id);
   activeIdRef.current = user?.id;
   const loadedStudentIdRef = useRef<string | undefined>(initialCachedDash?.data ? user?.id : undefined);
@@ -86,6 +89,7 @@ export default function StudentDashboardScreen() {
   const syncActiveStudentMetaRef = useRef(syncActiveStudentMeta);
   syncActiveStudentMetaRef.current = syncActiveStudentMeta;
   const syncedOfflineSeenRef = useRef<string>('');
+  const syncedOfflineDeletedRef = useRef<string>('');
 
   const loadDashboard = useCallback(async (mode: 'initial' | 'refresh' | 'silent' = 'initial') => {
     const requestStudentId = user?.id;
@@ -160,17 +164,23 @@ export default function StudentDashboardScreen() {
   useEffect(() => {
     const sid = user?.id;
     setSeenNoticeIds(peekLocalStudentSeenNoticeIds(sid));
+    setDeletedNoticeIds(peekLocalStudentDeletedNoticeIds(sid));
     let cancelled = false;
     if (sid) {
-      void loadLocalStudentSeenNoticeIds(sid).then((loaded) => {
+      void Promise.all([
+        loadLocalStudentSeenNoticeIds(sid),
+        loadLocalStudentDeletedNoticeIds(sid),
+      ]).then(([loadedSeen, loadedDeleted]) => {
         if (!cancelled && activeIdRef.current === sid) {
-          setSeenNoticeIds(loaded);
+          setSeenNoticeIds(loadedSeen);
+          setDeletedNoticeIds(loadedDeleted);
         }
       });
     }
     const unsubscribe = subscribeStudentSeenNotices((updatedStudentId) => {
       if (updatedStudentId === activeIdRef.current) {
         setSeenNoticeIds(peekLocalStudentSeenNoticeIds(updatedStudentId));
+        setDeletedNoticeIds(peekLocalStudentDeletedNoticeIds(updatedStudentId));
       }
     });
     return () => {
@@ -201,14 +211,19 @@ export default function StudentDashboardScreen() {
       if (user?.role === 'student') {
         const sid = user?.id;
         setSeenNoticeIds(peekLocalStudentSeenNoticeIds(sid));
+        setDeletedNoticeIds(peekLocalStudentDeletedNoticeIds(sid));
         const mem = peekStudentCache('/student/dashboard', sid);
         if (mem?.data) {
           setDashboard(mem.data);
         }
         if (sid) {
-          void loadLocalStudentSeenNoticeIds(sid).then((loaded) => {
+          void Promise.all([
+            loadLocalStudentSeenNoticeIds(sid),
+            loadLocalStudentDeletedNoticeIds(sid),
+          ]).then(([loadedSeen, loadedDeleted]) => {
             if (activeIdRef.current === sid) {
-              setSeenNoticeIds(loaded);
+              setSeenNoticeIds(loadedSeen);
+              setDeletedNoticeIds(loadedDeleted);
             }
           });
         }
@@ -219,7 +234,7 @@ export default function StudentDashboardScreen() {
     }, [user?.role, user?.id, loadDashboard]),
   );
 
-  // If the student viewed notices while offline, silently sync those seen IDs to the server
+  // If the student viewed or deleted notices while offline, silently sync those IDs to the server
   useEffect(() => {
     const sid = user?.id;
     if (!sid || offlineMeta.offline) return;
@@ -227,21 +242,52 @@ export default function StudentDashboardScreen() {
       ? dashboard.summary.unreadNoticeIds.map((id: any) => String(id))
       : [];
     const locallySeenButServerUnread = serverUnread.filter((id) => seenNoticeIds.has(id));
-    if (locallySeenButServerUnread.length === 0) return;
-    const syncKey = `${sid}:${locallySeenButServerUnread.join(',')}`;
-    if (syncedOfflineSeenRef.current === syncKey) return;
-    syncedOfflineSeenRef.current = syncKey;
-    void studentApiFetch(
-      authenticatedFetch,
-      '/student/notices/mark-seen',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ noticeIds: locallySeenButServerUnread }),
-      },
-      { studentId: sid, allowCache: false },
-    );
-  }, [user?.id, offlineMeta.offline, dashboard?.summary?.unreadNoticeIds, seenNoticeIds, authenticatedFetch]);
+    if (locallySeenButServerUnread.length > 0) {
+      const syncKey = `${sid}:${locallySeenButServerUnread.join(',')}`;
+      if (syncedOfflineSeenRef.current !== syncKey) {
+        syncedOfflineSeenRef.current = syncKey;
+        void studentApiFetch(
+          authenticatedFetch,
+          '/student/notices/mark-seen',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ noticeIds: locallySeenButServerUnread }),
+          },
+          { studentId: sid, allowCache: false },
+        );
+      }
+    }
+
+    const serverActive: string[] = Array.isArray(dashboard?.summary?.activeNoticeIds)
+      ? dashboard.summary.activeNoticeIds.map((id: any) => String(id))
+      : [];
+    const locallyDeletedButServerActive = serverActive.filter((id) => deletedNoticeIds.has(id));
+    if (locallyDeletedButServerActive.length > 0) {
+      const delKey = `${sid}:${locallyDeletedButServerActive.join(',')}`;
+      if (syncedOfflineDeletedRef.current !== delKey) {
+        syncedOfflineDeletedRef.current = delKey;
+        void studentApiFetch(
+          authenticatedFetch,
+          '/student/notices/delete-all',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ noticeIds: locallyDeletedButServerActive }),
+          },
+          { studentId: sid, allowCache: false },
+        );
+      }
+    }
+  }, [
+    user?.id,
+    offlineMeta.offline,
+    dashboard?.summary?.unreadNoticeIds,
+    dashboard?.summary?.activeNoticeIds,
+    seenNoticeIds,
+    deletedNoticeIds,
+    authenticatedFetch,
+  ]);
 
   const student = dashboard?.student ?? {
     name: user?.name ?? 'Student',
@@ -269,7 +315,7 @@ export default function StudentDashboardScreen() {
         ? summary.activeNoticeIds.map((id: any) => String(id))
         : null;
     if (serverUnreadIds !== null) {
-      return serverUnreadIds.filter((id) => !seenNoticeIds.has(id)).length;
+      return serverUnreadIds.filter((id) => !seenNoticeIds.has(id) && !deletedNoticeIds.has(id)).length;
     }
     return Math.max(0, Number(summary.unreadNoticesCount ?? summary.noticesCount ?? 0));
   })();

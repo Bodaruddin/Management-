@@ -1851,7 +1851,14 @@ export default function AdminStudentPortalScreen() {
                             {item.title || `${item.dayOfWeek} P${item.period}: ${item.subject}`}
                           </Text>
                           <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>
-                            {[item.className || item.targetClass, item.subject, item.dueDate || item.date, item.startTime && `${item.startTime}-${item.endTime}`]
+                            {[
+                              item.targetStudentName
+                                ? `${item.targetStudentName} (${item.targetClass})`
+                                : item.className || item.targetClass,
+                              item.subject,
+                              item.dueDate || item.date,
+                              item.startTime && `${item.startTime}-${item.endTime}`,
+                            ]
                               .filter(Boolean)
                               .join(' • ')}
                           </Text>

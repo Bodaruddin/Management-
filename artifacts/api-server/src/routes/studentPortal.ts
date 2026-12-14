@@ -17,6 +17,7 @@ import {
   computeGrade,
   createEntityId,
   examAppliesToClass,
+  filterNoticesForStudent,
   findAdmitCardSetting,
   getAdmitCardExceptions,
   getAdmitCardSettings,
@@ -33,10 +34,16 @@ import {
   getSchoolNotices,
   getStudentAvatarId,
   getStudentCredentials,
+  getStudentDeletedNoticeIds,
+  getStudentPushDevices,
   getStudentSeenNoticeIds,
   isValidStudentAvatarId,
+  isValidStudentExpoPushToken,
   getStudentPermissions,
+  markStudentNoticesDeleted,
   markStudentNoticesSeen,
+  registerStudentPushDevice,
+  sendStudentExpoPushNotifications,
   deleteStudyMaterialPdf,
   getStudyMaterialPdf,
   getStudyMaterials,
@@ -412,11 +419,6 @@ router.post("/student/auth/change-password", async (req, res) => {
   res.json({ success: true });
 });
 
-function filterNoticesForStudent<T extends { targetClass: string }>(notices: T[], studentClass: unknown): T[] {
-  const cls = String(studentClass ?? "").toLowerCase();
-  return notices.filter((n) => n.targetClass === "ALL" || n.targetClass.toLowerCase() === cls);
-}
-
 function buildStudentDynamicFeeNotices(
   student: any,
   feeSummary: ReturnType<typeof calculateStudentFeeClearance> | null,
@@ -483,6 +485,7 @@ router.get("/student/dashboard", async (req, res) => {
     branding,
     avatarId,
     seenNoticeIds,
+    deletedNoticeIds,
   ] = await Promise.all([
     permissions.allowViewAttendance ? getAdapter().attendance.listByStudent(studentId) : Promise.resolve([]),
     getAdapter().exams.list(),
@@ -497,6 +500,7 @@ router.get("/student/dashboard", async (req, res) => {
     getDocumentBranding(),
     getStudentAvatarId(studentId),
     getStudentSeenNoticeIds(studentId),
+    getStudentDeletedNoticeIds(studentId),
   ]);
 
   // Attendance summary (only if allowed)
@@ -555,8 +559,10 @@ router.get("/student/dashboard", async (req, res) => {
     ? calculateStudentFeeClearance(student, feeRecordsAll, feeTypesAll)
     : null;
 
-  const classNotices = filterNoticesForStudent(notices, student.class);
-  const dynamicFeeNotices = buildStudentDynamicFeeNotices(student, feeSummary);
+  const classNotices = filterNoticesForStudent(notices, student.class, studentId, deletedNoticeIds);
+  const dynamicFeeNotices = buildStudentDynamicFeeNotices(student, feeSummary).filter(
+    (n) => !deletedNoticeIds.has(String(n.id)),
+  );
   const activeNoticeIds = [
     ...dynamicFeeNotices.map((n) => String(n.id)),
     ...classNotices.map((n) => String(n.id)),
@@ -1935,18 +1941,21 @@ router.get("/student/notices", async (req, res) => {
 
   const studentId = String(ctx.student.id);
   const permissions = await getStudentPermissions();
-  const [notices, feeRecordsAll, feeTypesAll, seenNoticeIds] = await Promise.all([
+  const [notices, feeRecordsAll, feeTypesAll, seenNoticeIds, deletedNoticeIds] = await Promise.all([
     getSchoolNotices(),
     permissions.allowViewFees ? getAdapter().feeRecords.listByStudent(studentId) : Promise.resolve([]),
     permissions.allowViewFees ? getAdapter().feeTypes.list() : Promise.resolve([]),
     getStudentSeenNoticeIds(studentId),
+    getStudentDeletedNoticeIds(studentId),
   ]);
 
-  const classNotices = filterNoticesForStudent(notices, ctx.student.class);
+  const classNotices = filterNoticesForStudent(notices, ctx.student.class, studentId, deletedNoticeIds);
   const feeSummary = permissions.allowViewFees
     ? calculateStudentFeeClearance(ctx.student, feeRecordsAll, feeTypesAll)
     : null;
-  const dynamicAlerts = buildStudentDynamicFeeNotices(ctx.student, feeSummary);
+  const dynamicAlerts = buildStudentDynamicFeeNotices(ctx.student, feeSummary).filter(
+    (n) => !deletedNoticeIds.has(String(n.id)),
+  );
 
   const allNotices = [...dynamicAlerts, ...classNotices];
   const allNoticeIds = allNotices.map((n) => String(n.id));
@@ -1981,16 +1990,19 @@ router.post("/student/notices/mark-seen", async (req, res) => {
   let idsToMark = rawIds;
   if (idsToMark.length === 0) {
     const permissions = await getStudentPermissions();
-    const [notices, feeRecordsAll, feeTypesAll] = await Promise.all([
+    const [notices, feeRecordsAll, feeTypesAll, deletedNoticeIds] = await Promise.all([
       getSchoolNotices(),
       permissions.allowViewFees ? getAdapter().feeRecords.listByStudent(studentId) : Promise.resolve([]),
       permissions.allowViewFees ? getAdapter().feeTypes.list() : Promise.resolve([]),
+      getStudentDeletedNoticeIds(studentId),
     ]);
-    const classNotices = filterNoticesForStudent(notices, ctx.student.class);
+    const classNotices = filterNoticesForStudent(notices, ctx.student.class, studentId, deletedNoticeIds);
     const feeSummary = permissions.allowViewFees
       ? calculateStudentFeeClearance(ctx.student, feeRecordsAll, feeTypesAll)
       : null;
-    const dynamicAlerts = buildStudentDynamicFeeNotices(ctx.student, feeSummary);
+    const dynamicAlerts = buildStudentDynamicFeeNotices(ctx.student, feeSummary).filter(
+      (n) => !deletedNoticeIds.has(String(n.id)),
+    );
     idsToMark = [
       ...dynamicAlerts.map((n) => String(n.id)),
       ...classNotices.map((n) => String(n.id)),
@@ -2004,6 +2016,84 @@ router.post("/student/notices/mark-seen", async (req, res) => {
     seenCount: record.seenIds.length,
     lastSeenAt: record.lastSeenAt,
   });
+});
+
+router.delete("/student/notices/:id", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const studentId = String(ctx.student.id);
+  const noticeId = String(req.params.id ?? "").trim();
+  if (!noticeId) {
+    res.status(400).json({ error: "Notification ID is required." });
+    return;
+  }
+
+  await Promise.all([
+    markStudentNoticesDeleted(studentId, [noticeId]),
+    markStudentNoticesSeen(studentId, [noticeId]),
+  ]);
+
+  res.json({ deleted: true, id: noticeId });
+});
+
+router.post("/student/notices/delete-all", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const studentId = String(ctx.student.id);
+  const rawIds = Array.isArray(req.body?.noticeIds)
+    ? req.body.noticeIds.map((id: unknown) => String(id ?? "").trim()).filter(Boolean)
+    : [];
+
+  let idsToDelete = rawIds;
+  if (idsToDelete.length === 0) {
+    const permissions = await getStudentPermissions();
+    const [notices, feeRecordsAll, feeTypesAll, deletedNoticeIds] = await Promise.all([
+      getSchoolNotices(),
+      permissions.allowViewFees ? getAdapter().feeRecords.listByStudent(studentId) : Promise.resolve([]),
+      permissions.allowViewFees ? getAdapter().feeTypes.list() : Promise.resolve([]),
+      getStudentDeletedNoticeIds(studentId),
+    ]);
+    const classNotices = filterNoticesForStudent(notices, ctx.student.class, studentId, deletedNoticeIds);
+    const feeSummary = permissions.allowViewFees
+      ? calculateStudentFeeClearance(ctx.student, feeRecordsAll, feeTypesAll)
+      : null;
+    const dynamicAlerts = buildStudentDynamicFeeNotices(ctx.student, feeSummary).filter(
+      (n) => !deletedNoticeIds.has(String(n.id)),
+    );
+    idsToDelete = [
+      ...dynamicAlerts.map((n) => String(n.id)),
+      ...classNotices.map((n) => String(n.id)),
+    ];
+  }
+
+  if (idsToDelete.length > 0) {
+    await Promise.all([
+      markStudentNoticesDeleted(studentId, idsToDelete),
+      markStudentNoticesSeen(studentId, idsToDelete),
+    ]);
+  }
+
+  res.json({
+    deleted: true,
+    deletedCount: idsToDelete.length,
+    deletedIds: idsToDelete,
+  });
+});
+
+router.post("/student/notifications/device", async (req, res) => {
+  const ctx = await getAuthenticatedStudent(req.get("authorization"), res);
+  if (!ctx) return;
+
+  const token = String(req.body?.token ?? "").trim();
+  if (!isValidStudentExpoPushToken(token)) {
+    res.status(400).json({ error: "A valid Expo push token is required." });
+    return;
+  }
+
+  const record = await registerStudentPushDevice(String(ctx.student.id), token);
+  res.json({ registered: true, updatedAt: record.updatedAt });
 });
 
 router.get("/student/leaderboard", async (req, res) => {
@@ -3239,18 +3329,104 @@ router.get("/staff/student-portal/homework/:id/submissions", async (req, res) =>
   res.json({ submissions: all.filter((s) => s.homeworkId === String(req.params.id)) });
 });
 
+const VALID_NOTICE_CATEGORIES = new Set([
+  "exam",
+  "result",
+  "admit_card",
+  "fee",
+  "homework",
+  "material",
+  "holiday",
+  "general",
+]);
+
+router.get("/staff/student-portal/notifications/overview", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin"], res);
+  if (!session) return;
+
+  const adapter = getAdapter();
+  const [classes, studentsLite, notices, pushDevices] = await Promise.all([
+    adapter.classes.list(),
+    adapter.students.listLite(false),
+    getSchoolNotices(),
+    getStudentPushDevices(),
+  ]);
+
+  const tokenCountByStudent = new Map<string, number>();
+  for (const d of pushDevices) {
+    tokenCountByStudent.set(d.studentId, (tokenCountByStudent.get(d.studentId) ?? 0) + 1);
+  }
+
+  const activeStudents = studentsLite
+    .filter((s: any) => String(s.status ?? "active").toLowerCase() !== "inactive")
+    .map((s: any) => ({
+      id: String(s.id),
+      name: String(s.name ?? ""),
+      class: String(s.class ?? ""),
+      section: String(s.section ?? ""),
+      rollNumber: String(s.rollNumber ?? ""),
+      hasPushToken: (tokenCountByStudent.get(String(s.id)) ?? 0) > 0,
+    }))
+    .sort((a: any, b: any) => {
+      const clsCmp = a.class.localeCompare(b.class, undefined, { numeric: true });
+      if (clsCmp !== 0) return clsCmp;
+      return a.rollNumber.localeCompare(b.rollNumber, undefined, { numeric: true }) || a.name.localeCompare(b.name);
+    });
+
+  res.json({
+    classes,
+    students: activeStudents,
+    notices: notices.slice(0, 50),
+    registeredDeviceCount: pushDevices.length,
+    registeredStudentCount: tokenCountByStudent.size,
+  });
+});
+
 router.post("/staff/student-portal/notices", async (req, res) => {
   const session = await requireSession(req.get("authorization"), ["admin", "teacher"], res);
   if (!session) return;
 
-  const title = String(req.body?.title ?? "").trim();
-  const body = String(req.body?.body ?? "").trim();
-  const targetClass = String(req.body?.targetClass ?? "ALL").trim() || "ALL";
-  const category = String(req.body?.category ?? "general") as any;
+  const title = String(req.body?.title ?? "").trim().slice(0, 120);
+  const body = String(req.body?.body ?? "").trim().slice(0, 1000);
+  const rawCategory = String(req.body?.category ?? "general").trim().toLowerCase();
+  const category = (VALID_NOTICE_CATEGORIES.has(rawCategory) ? rawCategory : "general") as any;
+  const rawTargetStudentId = String(req.body?.targetStudentId ?? "").trim();
 
   if (!title || !body) {
     res.status(400).json({ error: "Title and message are required." });
     return;
+  }
+
+  let targetClass = String(req.body?.targetClass ?? "ALL").trim() || "ALL";
+  let targetStudentId: string | null = null;
+  let targetStudentName: string | null = null;
+
+  const studentsLite = await getAdapter().students.listLite(false);
+  const activeStudents = studentsLite.filter(
+    (s: any) => String(s.status ?? "active").toLowerCase() !== "inactive",
+  );
+
+  let targetStudents: any[] = [];
+  if (rawTargetStudentId) {
+    const matched = activeStudents.find((s: any) => String(s.id) === rawTargetStudentId);
+    if (!matched) {
+      res.status(404).json({ error: "Selected student not found." });
+      return;
+    }
+    targetStudentId = String(matched.id);
+    targetStudentName = String(matched.name ?? "").trim() || "Student";
+    targetClass = String(matched.class ?? targetClass).trim() || "ALL";
+    targetStudents = [matched];
+  } else if (targetClass.toUpperCase() === "ALL") {
+    targetClass = "ALL";
+    targetStudents = activeStudents;
+  } else {
+    const normTarget = normalizeClassKey(targetClass);
+    targetStudents = activeStudents.filter(
+      (s: any) =>
+        String(s.class ?? "").trim().toLowerCase() === targetClass.toLowerCase() ||
+        (normTarget && normalizeClassKey(s.class) === normTarget),
+    );
   }
 
   const actorName = await resolveStaffActorName(session);
@@ -3259,9 +3435,62 @@ router.post("/staff/student-portal/notices", async (req, res) => {
     body,
     category,
     targetClass,
+    targetStudentId,
+    targetStudentName,
     createdBy: actorName,
   });
-  res.json({ notice });
+
+  // Best-effort Expo Push Notification delivery to matching registered student devices
+  const targetStudentIdSet = new Set(targetStudents.map((s: any) => String(s.id)));
+  const allStudentDevices = await getStudentPushDevices();
+  const matchingDevices = allStudentDevices.filter((d) => targetStudentIdSet.has(d.studentId));
+  const pushResult = await sendStudentExpoPushNotifications(matchingDevices, {
+    noticeId: notice.id,
+    title: notice.title,
+    body: notice.body,
+    category: notice.category,
+  });
+
+  res.status(201).json({
+    notice,
+    recipientCount: targetStudents.length,
+    pushAccepted: pushResult.accepted,
+    pushFailed: pushResult.failed,
+  });
+});
+
+router.put("/staff/student-portal/notices/:id", async (req, res) => {
+  const session = await requireSession(req.get("authorization"), ["admin"], res);
+  if (!session) return;
+
+  const id = String(req.params.id ?? "").trim();
+  const title = String(req.body?.title ?? "").trim().slice(0, 120);
+  const body = String(req.body?.body ?? "").trim().slice(0, 1000);
+  const rawCategory = req.body?.category !== undefined ? String(req.body.category).trim().toLowerCase() : null;
+
+  if (!title || !body) {
+    res.status(400).json({ error: "Title and message are required." });
+    return;
+  }
+
+  const list = await getSchoolNotices();
+  const idx = list.findIndex((n) => n.id === id);
+  if (idx === -1) {
+    res.status(404).json({ error: "Student notification not found." });
+    return;
+  }
+
+  const updated = {
+    ...list[idx],
+    title,
+    body,
+    category: (rawCategory && VALID_NOTICE_CATEGORIES.has(rawCategory) ? rawCategory : list[idx].category) as any,
+    updatedAt: new Date().toISOString(),
+  };
+  list[idx] = updated;
+  await saveSchoolNotices(list);
+
+  res.json({ notice: updated });
 });
 
 router.delete("/staff/student-portal/notices/:id", async (req, res) => {

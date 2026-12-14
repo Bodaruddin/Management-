@@ -499,6 +499,83 @@ export async function patchStudentNoticesSeenInCache(
   }
 }
 
+export async function patchStudentNoticesDeletedInCache(
+  studentId: string,
+  deletedNoticeIds: string[],
+): Promise<void> {
+  if (!studentId || deletedNoticeIds.length === 0) return;
+  const deletedSet = new Set(deletedNoticeIds.map((id) => String(id || '').trim()).filter(Boolean));
+  if (deletedSet.size === 0) return;
+
+  await Promise.all([
+    (async () => {
+      try {
+        const existing = await readStudentCache<any>('/student/notices', studentId);
+        if (!existing?.data || !Array.isArray(existing.data.notices)) return;
+        const nextNotices = existing.data.notices.filter(
+          (n: any) => !deletedSet.has(String(n?.id ?? '').trim()),
+        );
+        await writeStudentCache(
+          '/student/notices',
+          { ...existing.data, notices: nextNotices },
+          studentId,
+          existing.cachedAt || undefined,
+        );
+      } catch {
+        // ignore best-effort cache patch
+      }
+    })(),
+    (async () => {
+      try {
+        const existing = await readStudentCache<any>('/student/dashboard', studentId);
+        if (!existing?.data || typeof existing.data !== 'object') return;
+        const prev = existing.data;
+        const prevSummary = prev.summary && typeof prev.summary === 'object' ? prev.summary : null;
+        const nextRecent = Array.isArray(prev.recentNotices)
+          ? prev.recentNotices.filter((n: any) => !deletedSet.has(String(n?.id ?? '').trim()))
+          : prev.recentNotices;
+
+        let nextSummary = prevSummary;
+        if (prevSummary) {
+          const nextActiveIds = Array.isArray(prevSummary.activeNoticeIds)
+            ? prevSummary.activeNoticeIds
+                .map((id: any) => String(id))
+                .filter((id: string) => !deletedSet.has(id))
+            : prevSummary.activeNoticeIds;
+          const nextUnreadIds = Array.isArray(prevSummary.unreadNoticeIds)
+            ? prevSummary.unreadNoticeIds
+                .map((id: any) => String(id))
+                .filter((id: string) => !deletedSet.has(id))
+            : prevSummary.unreadNoticeIds;
+
+          nextSummary = {
+            ...prevSummary,
+            ...(Array.isArray(nextActiveIds)
+              ? { activeNoticeIds: nextActiveIds, totalNoticesCount: nextActiveIds.length }
+              : {}),
+            ...(Array.isArray(nextUnreadIds)
+              ? {
+                  unreadNoticeIds: nextUnreadIds,
+                  unreadNoticesCount: nextUnreadIds.length,
+                  noticesCount: nextUnreadIds.length,
+                }
+              : {}),
+          };
+        }
+
+        await writeStudentCache(
+          '/student/dashboard',
+          { ...prev, summary: nextSummary, recentNotices: nextRecent },
+          studentId,
+          existing.cachedAt || undefined,
+        );
+      } catch {
+        // ignore best-effort cache patch
+      }
+    })(),
+  ]);
+}
+
 export async function clearAllStudentCaches(): Promise<void> {
   memoryCache.clear();
   inflightGets.clear();

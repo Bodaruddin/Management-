@@ -33,6 +33,7 @@ import {
   isAndroidExpoGo,
   requestPushPermission,
 } from "@/utils/pushNotifications";
+import AdminStudentNotificationsPanel from "@/components/AdminStudentNotificationsPanel";
 
 type DeleteTarget = {
   id: string;
@@ -142,6 +143,7 @@ export default function NotificationsScreen() {
     },
   });
   const [feedback, setFeedback] = useState("");
+  const [adminAudienceTab, setAdminAudienceTab] = useState<"teachers" | "students">("teachers");
   const [notificationSettingsBlocked, setNotificationSettingsBlocked] = useState(false);
   const [sendTitle, setSendTitle] = useState("");
   const [sendBody, setSendBody] = useState("");
@@ -555,6 +557,56 @@ export default function NotificationsScreen() {
 
         {isAdmin ? (
           <>
+            <View style={s.audienceTabs}>
+              <Pressable
+                accessibilityRole="tab"
+                accessibilityState={{ selected: adminAudienceTab === "teachers" }}
+                onPress={() => setAdminAudienceTab("teachers")}
+                style={[s.audienceTabBtn, adminAudienceTab === "teachers" && s.audienceTabBtnActive]}
+              >
+                <Feather
+                  name="briefcase"
+                  size={15}
+                  color={adminAudienceTab === "teachers" ? C.white : C.navy}
+                />
+                <Text
+                  style={[
+                    s.audienceTabText,
+                    adminAudienceTab === "teachers" && s.audienceTabTextActive,
+                  ]}
+                >
+                  Teachers
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="tab"
+                accessibilityState={{ selected: adminAudienceTab === "students" }}
+                onPress={() => setAdminAudienceTab("students")}
+                style={[
+                  s.audienceTabBtn,
+                  adminAudienceTab === "students" && s.audienceTabBtnStudentsActive,
+                ]}
+              >
+                <Feather
+                  name="users"
+                  size={15}
+                  color={adminAudienceTab === "students" ? C.white : C.navy}
+                />
+                <Text
+                  style={[
+                    s.audienceTabText,
+                    adminAudienceTab === "students" && s.audienceTabTextActive,
+                  ]}
+                >
+                  Students
+                </Text>
+              </Pressable>
+            </View>
+
+            {adminAudienceTab === "students" ? (
+              <AdminStudentNotificationsPanel onFeedback={setFeedback} />
+            ) : (
+              <>
             {adminQuery.isLoading && (
               <View style={s.loadingRow}>
                 <ActivityIndicator color={C.blue} />
@@ -1035,6 +1087,8 @@ export default function NotificationsScreen() {
                 ))
               )}
             </View>
+              </>
+            )}
           </>
         ) : (
           <>
@@ -1140,7 +1194,9 @@ export default function NotificationsScreen() {
 
         <Text style={s.footerNote}>
           {isAdmin
-            ? "Push alerts go to teachers who enabled notifications. All announcements are also saved to their app inbox."
+            ? adminAudienceTab === "students"
+              ? "Student notifications appear immediately in their portal inbox and send push alerts to registered student devices."
+              : "Push alerts go to teachers who enabled notifications. All announcements are also saved to their app inbox."
             : "Your inbox refreshes automatically while this screen is open."}
         </Text>
       </View>
@@ -1291,6 +1347,38 @@ const s = {
   eyebrow: { color: C.gold, fontSize: 10, fontWeight: "800" as const, letterSpacing: 1.3 },
   pageTitle: { color: C.navy, fontSize: 24, fontWeight: "800" as const, marginTop: 2 },
   headerIcon: { width: 42, height: 42, borderRadius: 14, backgroundColor: C.paleBlue, alignItems: "center" as const, justifyContent: "center" as const, position: "relative" as const },
+  audienceTabs: {
+    flexDirection: "row" as const,
+    backgroundColor: C.white,
+    borderRadius: 14,
+    padding: 4,
+    borderWidth: 1,
+    borderColor: C.border,
+    gap: 6,
+  },
+  audienceTabBtn: {
+    flex: 1,
+    minHeight: 42,
+    borderRadius: 11,
+    flexDirection: "row" as const,
+    alignItems: "center" as const,
+    justifyContent: "center" as const,
+    gap: 7,
+  },
+  audienceTabBtnActive: {
+    backgroundColor: C.blue,
+  },
+  audienceTabBtnStudentsActive: {
+    backgroundColor: "#0F766E",
+  },
+  audienceTabText: {
+    color: C.navy,
+    fontSize: 14,
+    fontWeight: "700" as const,
+  },
+  audienceTabTextActive: {
+    color: C.white,
+  },
   bellBadge: {
     position: "absolute" as const,
     top: -4,
