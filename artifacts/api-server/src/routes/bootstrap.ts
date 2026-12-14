@@ -78,6 +78,10 @@ router.get("/bootstrap", async (req, res) => {
   const fromDate = typeof req.query.fromDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(req.query.fromDate)
     ? req.query.fromDate
     : undefined;
+  const attendanceFromDate =
+    typeof req.query.attendanceFromDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(req.query.attendanceFromDate)
+      ? req.query.attendanceFromDate
+      : fromDate;
   const serverTime = new Date().toISOString();
 
   // Keep the legacy alumni repair before the single data load instead of
@@ -88,6 +92,9 @@ router.get("/bootstrap", async (req, res) => {
 
   const sinceOpts = updatedSince ? { updatedSince } : undefined;
   const dateAndSinceOpts = updatedSince || fromDate ? { fromDate, updatedSince } : undefined;
+  const attendanceOpts = updatedSince || attendanceFromDate
+    ? { fromDate: attendanceFromDate, updatedSince }
+    : undefined;
 
   const [
     classes,
@@ -121,7 +128,7 @@ router.get("/bootstrap", async (req, res) => {
     adapter.teachers.list(sinceOpts),
     adapter.subjects.list(),
     adapter.feeTypes.list(sinceOpts),
-    adapter.attendance.list(dateAndSinceOpts),
+    adapter.attendance.list(attendanceOpts),
     adapter.exams.list(sinceOpts),
     adapter.examResults.list(sinceOpts),
     adapter.feeRecords.list(dateAndSinceOpts),
@@ -134,17 +141,29 @@ router.get("/bootstrap", async (req, res) => {
     adapter.appSettings.get(CLASS_ABSENT_LIMITS_KEY),
     adapter.appSettings.get(DOCUMENT_BRANDING_KEY),
     adapter.alumni.list({ ...(sinceOpts ?? {}), lite: !includePhotos }),
-    adapter.teacherAttendance.list(dateAndSinceOpts),
+    adapter.teacherAttendance.list(attendanceOpts),
     adapter.teacherLeaveApplications.list(sinceOpts),
     adapter.teacherHolidays.list(),
     adapter.appSettings.get(TEACHER_ATTENDANCE_SETTINGS_KEY),
     getStudentHolidaySettings(adapter),
   ]);
 
+  // On incremental syncs, avoid resending multi-hundred-KB base64 logo & signature
+  // images when documentBranding has not been modified since the client's last sync.
+  let documentBrandingUnchanged = false;
+  if (updatedSince && documentBrandingSetting?.updatedAt) {
+    const sinceMs = Date.parse(updatedSince);
+    const brandingMs = Date.parse(String(documentBrandingSetting.updatedAt));
+    if (Number.isFinite(sinceMs) && Number.isFinite(brandingMs) && brandingMs < sinceMs) {
+      documentBrandingUnchanged = true;
+    }
+  }
+
   const teacherAttendanceSettings = readTeacherAttendanceSettings(teacherAttendanceSettingsSetting?.value);
   res.json({
     serverTime,
     ...(updatedSince ? { incremental: true, since: updatedSince } : {}),
+    ...(attendanceFromDate ? { attendanceFromDate } : {}),
     classes,
     sections,
     students,
@@ -162,7 +181,9 @@ router.get("/bootstrap", async (req, res) => {
     markAuditLog,
     inactivationRequests,
     classAbsentLimits: classAbsentLimitsSetting?.value ?? {},
-    documentBranding: { ...EMPTY_DOCUMENT_BRANDING, ...(documentBrandingSetting?.value ?? {}) },
+    ...(documentBrandingUnchanged
+      ? { documentBrandingUnchanged: true }
+      : { documentBranding: { ...EMPTY_DOCUMENT_BRANDING, ...(documentBrandingSetting?.value ?? {}) } }),
     alumni,
     teacherAttendance,
     teacherLeaves,

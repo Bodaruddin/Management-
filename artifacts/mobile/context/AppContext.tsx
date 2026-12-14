@@ -711,7 +711,28 @@ async function fetchWithTimeout(
   }
 }
 
-async function loadBootstrapWithRetry<T>(fastFail = false): Promise<T> {
+const BOOTSTRAP_ATTENDANCE_WINDOW_DAYS = 120;
+const FULL_SYNC_MAX_AGE_MS = 4 * 60 * 60_000;
+const COLD_START_INCREMENTAL_MAX_AGE_MS = 45 * 60_000;
+
+function getAttendanceWindowFromDate(days = BOOTSTRAP_ATTENDANCE_WINDOW_DAYS): string {
+  const d = new Date(Date.now() - days * 86_400_000);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function mergeById<T extends { id: string }>(prev: T[], incoming: T[]): T[] {
+  if (incoming.length === 0) return prev;
+  if (prev.length === 0) return incoming;
+  const byId = new Map<string, T>();
+  for (const item of prev) byId.set(item.id, item);
+  for (const item of incoming) byId.set(item.id, item);
+  return Array.from(byId.values());
+}
+
+async function loadBootstrapWithRetry<T>(fastFail = false, path = '/bootstrap'): Promise<T> {
   let lastError: unknown;
   const maxAttempts = fastFail ? 2 : BOOTSTRAP_RETRY_DELAYS_MS.length + 1;
   const timeoutMs = fastFail ? BOOTSTRAP_CACHED_TIMEOUT_MS : BOOTSTRAP_TIMEOUT_MS;
@@ -722,7 +743,7 @@ async function loadBootstrapWithRetry<T>(fastFail = false): Promise<T> {
     const startedAt = Date.now();
 
     try {
-      return await apiGet<T>('/bootstrap', { signal: controller.signal });
+      return await apiGet<T>(path, { signal: controller.signal });
     } catch (error) {
       lastError = error;
       // When the device is completely offline (airplane mode / data off), Android
@@ -1027,6 +1048,8 @@ const AppContext = createContext<AppContextType | null>(null);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<AppState>(DEFAULT_STATE);
+  const stateRef = React.useRef<AppState>(state);
+  stateRef.current = state;
   const [isOffline, setIsOffline] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
@@ -1035,6 +1058,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const cacheHydratedRef = React.useRef(false);
   const hasCachedDataRef = React.useRef(false);
   const hasLoadedRealDataRef = React.useRef(false);
+  const lastServerTimeRef = React.useRef<string | null>(null);
+  const lastFullSyncAtRef = React.useRef<number>(0);
   const isOfflineRef = React.useRef(false);
   const pendingSyncCountRef = React.useRef(0);
   const loadInFlightRef = React.useRef<Promise<boolean> | null>(null);
@@ -1180,39 +1205,57 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      const applyBootstrap = (data: any) => {
+      const applyBootstrap = (data: any, isIncremental: boolean) => {
+        const prev = stateRef.current;
         const {
           classes = [], sections = [], students = [], teachers = [], subjects = [],
           feeTypes = [], attendance = [], exams = [], results = [], fees = [],
           expenses = [], salaries = [], promotions = [], markSubmissions = [],
           markAuditLog = [], inactivationRequests = [], classAbsentLimits = {},
-          documentBranding = DEFAULT_STATE.documentBranding, alumni = [],
+          documentBranding, documentBrandingUnchanged = false, alumni = [],
           teacherAttendance = [], teacherLeaves = [], teacherHolidays = [],
           teacherAttendanceSettings = DEFAULT_STATE.teacherAttendanceSettings,
           studentAttendanceHolidaySettings = DEFAULT_STATE.studentAttendanceHolidaySettings,
         } = data;
+
+        const mappedStudents = students.map(mapStudent);
+        const mappedTeachers = teachers.map(mapTeacher);
+        const mappedFeeTypes = feeTypes.map(mapFeeType);
+        const mappedAttendance = attendance.map(mapAttendance);
+        const mappedExams = exams.map(mapExam);
+        const mappedResults = results.map(mapExamResult);
+        const mappedFees = fees.map(mapFeeRecord);
+        const mappedExpenses = expenses.map(mapExpense);
+        const mappedSalaries = salaries.map(mapSalary);
+        const mappedPromotions = promotions.map(mapPromotion);
+        const mappedInactivation = inactivationRequests.map(mapInactivationRequest);
+        const mappedTeacherAttendance = teacherAttendance.map(mapTeacherAttendance);
+        const mappedTeacherLeaves = teacherLeaves.map(mapTeacherLeave);
+
         const nextState: AppState = {
           classes: classes.sort((a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })),
           sections,
-          students: students.map(mapStudent),
-          teachers: teachers.map(mapTeacher),
+          students: isIncremental ? mergeById(prev.students, mappedStudents) : mappedStudents,
+          teachers: isIncremental ? mergeById(prev.teachers, mappedTeachers) : mappedTeachers,
           subjects,
-          feeTypes: feeTypes.map(mapFeeType),
-          attendanceRecords: attendance.map(mapAttendance),
-          exams: exams.map(mapExam),
-          examResults: results.map(mapExamResult),
-          feeRecords: fees.map(mapFeeRecord),
-          expenses: expenses.map(mapExpense),
-          salaryRecords: salaries.map(mapSalary),
-          promotionRecords: promotions.map(mapPromotion),
-          markSubmissions,
-          markAuditLog,
-          inactivationRequests: inactivationRequests.map(mapInactivationRequest),
+          feeTypes: isIncremental ? mergeById(prev.feeTypes, mappedFeeTypes) : mappedFeeTypes,
+          attendanceRecords: isIncremental ? mergeById(prev.attendanceRecords, mappedAttendance) : mappedAttendance,
+          exams: isIncremental ? mergeById(prev.exams, mappedExams) : mappedExams,
+          examResults: isIncremental ? mergeById(prev.examResults, mappedResults) : mappedResults,
+          feeRecords: isIncremental ? mergeById(prev.feeRecords, mappedFees) : mappedFees,
+          expenses: isIncremental ? mergeById(prev.expenses, mappedExpenses) : mappedExpenses,
+          salaryRecords: isIncremental ? mergeById(prev.salaryRecords, mappedSalaries) : mappedSalaries,
+          promotionRecords: isIncremental ? mergeById(prev.promotionRecords, mappedPromotions) : mappedPromotions,
+          markSubmissions: isIncremental ? mergeById(prev.markSubmissions, markSubmissions) : markSubmissions,
+          markAuditLog: isIncremental ? mergeById(prev.markAuditLog, markAuditLog) : markAuditLog,
+          inactivationRequests: isIncremental ? mergeById(prev.inactivationRequests, mappedInactivation) : mappedInactivation,
           classAbsentLimits,
-          documentBranding,
-          alumni,
-          teacherAttendanceRecords: teacherAttendance.map(mapTeacherAttendance),
-          teacherLeaves: teacherLeaves.map(mapTeacherLeave),
+          documentBranding: documentBrandingUnchanged
+            ? prev.documentBranding
+            : (documentBranding ?? DEFAULT_STATE.documentBranding),
+          alumni: isIncremental ? mergeById(prev.alumni, alumni) : alumni,
+          teacherAttendanceRecords: isIncremental ? mergeById(prev.teacherAttendanceRecords, mappedTeacherAttendance) : mappedTeacherAttendance,
+          teacherLeaves: isIncremental ? mergeById(prev.teacherLeaves, mappedTeacherLeaves) : mappedTeacherLeaves,
           teacherHolidays: teacherHolidays.map(mapTeacherHoliday),
           studentAttendanceHolidaySettings: {
             sundayHoliday: studentAttendanceHolidaySettings.sundayHoliday !== false,
@@ -1220,7 +1263,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           },
           teacherAttendanceSettings,
         };
-        const syncedAt = new Date().toISOString();
+        const syncedAt = typeof data.serverTime === 'string' && data.serverTime
+          ? data.serverTime
+          : new Date().toISOString();
+        lastServerTimeRef.current = syncedAt;
+        if (!isIncremental) {
+          lastFullSyncAtRef.current = Date.now();
+        }
+        stateRef.current = nextState;
         setState(nextState);
         updateOfflineStatus(false);
         setLastSyncedAt(syncedAt);
@@ -1230,15 +1280,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         void saveCachedAppState(nextState, syncedAt, { allowEmpty: true });
       };
 
-      const initialData = await loadBootstrapWithRetry<any>(hasCachedDataRef.current);
-      const isEmpty = initialData.classes.length === 0
+      const attendanceFromDate = getAttendanceWindowFromDate();
+      const canUseIncremental =
+        hasCachedDataRef.current &&
+        hasLoadedRealDataRef.current &&
+        Boolean(lastServerTimeRef.current) &&
+        Date.now() - lastFullSyncAtRef.current < FULL_SYNC_MAX_AGE_MS;
+
+      let bootstrapPath = `/bootstrap?attendanceFromDate=${encodeURIComponent(attendanceFromDate)}`;
+      if (canUseIncremental && lastServerTimeRef.current) {
+        const sinceMs = Date.parse(lastServerTimeRef.current);
+        const safeSince = Number.isFinite(sinceMs)
+          ? new Date(Math.max(0, sinceMs - 5_000)).toISOString()
+          : lastServerTimeRef.current;
+        bootstrapPath += `&since=${encodeURIComponent(safeSince)}`;
+      }
+
+      const initialData = await loadBootstrapWithRetry<any>(hasCachedDataRef.current, bootstrapPath);
+      const isIncrementalResponse = canUseIncremental && initialData?.incremental === true;
+      const isEmpty = !isIncrementalResponse
+        && initialData.classes.length === 0
         && initialData.students.length === 0
         && initialData.teachers.length === 0;
       if (isEmpty) {
         await seedAllData();
-        applyBootstrap(await loadBootstrapWithRetry<any>(false));
+        const fullPath = `/bootstrap?attendanceFromDate=${encodeURIComponent(attendanceFromDate)}`;
+        applyBootstrap(await loadBootstrapWithRetry<any>(false, fullPath), false);
       } else {
-        applyBootstrap(initialData);
+        applyBootstrap(initialData, isIncrementalResponse);
       }
       return true;
     } catch (err) {
@@ -1303,6 +1372,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       cacheHydratedRef.current = false;
       hasCachedDataRef.current = false;
       hasLoadedRealDataRef.current = false;
+      lastServerTimeRef.current = null;
+      lastFullSyncAtRef.current = 0;
       if (!user) {
         setState(DEFAULT_STATE);
         updateOfflineStatus(false);
@@ -1348,8 +1419,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           hasCachedDataRef.current = true;
           if (!hasLoadedRealDataRef.current) {
             hasLoadedRealDataRef.current = true;
+            stateRef.current = cached.state;
             setState(cached.state);
             setLastSyncedAt(cached.meta.lastSyncedAt);
+            const cachedMs = cached.meta.lastSyncedAt ? Date.parse(cached.meta.lastSyncedAt) : NaN;
+            if (
+              Number.isFinite(cachedMs) &&
+              Date.now() - cachedMs >= 0 &&
+              Date.now() - cachedMs < COLD_START_INCREMENTAL_MAX_AGE_MS
+            ) {
+              lastServerTimeRef.current = cached.meta.lastSyncedAt;
+              lastFullSyncAtRef.current = cachedMs;
+            }
           }
         }
         cacheHydratedRef.current = true;
@@ -1406,6 +1487,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     const checkConnectivity = async () => {
       if (cancelled || checking) return;
+      if (
+        !isOfflineRef.current &&
+        pendingSyncCountRef.current === 0 &&
+        NativeAppState.currentState &&
+        NativeAppState.currentState !== 'active'
+      ) {
+        return;
+      }
       checking = true;
       try {
         const reachable = await checkServerReachable(getApiBase());
@@ -1422,7 +1511,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    const intervalMs = isOffline || pendingSyncCount > 0 ? 6_000 : 45_000;
+    const intervalMs = isOffline || pendingSyncCount > 0 ? 8_000 : 120_000;
     const pollInterval = setInterval(() => {
       void checkConnectivity();
     }, intervalMs);

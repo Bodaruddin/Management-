@@ -1,4 +1,5 @@
-import { Router, type Response } from "express";
+import { createHash } from "node:crypto";
+import { Router, type Request, type Response } from "express";
 import { getAdapter } from "../lib/dbManager.js";
 import {
   bearerToken,
@@ -102,6 +103,19 @@ import {
 } from "../lib/teacherNotifications.js";
 
 const router = Router();
+
+function sendJsonWithEtag(req: Request, res: Response, payload: unknown): void {
+  const serialized = JSON.stringify(payload);
+  const etag = `W/"${createHash("sha1").update(serialized).digest("base64url")}"`;
+  res.setHeader("ETag", etag);
+  res.setHeader("Cache-Control", "private, no-cache");
+  const ifNoneMatch = String(req.get("if-none-match") ?? "").trim();
+  if (ifNoneMatch && (ifNoneMatch === etag || ifNoneMatch === etag.replace(/^W\//, ""))) {
+    res.status(304).end();
+    return;
+  }
+  res.json(payload);
+}
 
 // ─── Role Auth Guards ─────────────────────────────────────────────────────────
 async function requireSession(
@@ -472,7 +486,7 @@ router.get("/student/dashboard", async (req, res) => {
   const studentId = String(student.id);
   const permissions = await getStudentPermissions();
   const [
-    attendanceAll,
+    attendanceSummary,
     examsAll,
     resultsAll,
     publishingMap,
@@ -487,7 +501,9 @@ router.get("/student/dashboard", async (req, res) => {
     seenNoticeIds,
     deletedNoticeIds,
   ] = await Promise.all([
-    permissions.allowViewAttendance ? getAdapter().attendance.listByStudent(studentId) : Promise.resolve([]),
+    permissions.allowViewAttendance
+      ? getAdapter().attendance.getStudentSummary(studentId)
+      : Promise.resolve({ present: 0, absent: 0, holiday: 0, leave: 0, totalClasses: 0 }),
     getAdapter().exams.list(),
     permissions.allowViewResults ? getAdapter().examResults.listByStudent(studentId) : Promise.resolve([]),
     permissions.allowViewResults ? getExamPublishingMap() : Promise.resolve({} as Record<string, any>),
@@ -503,12 +519,11 @@ router.get("/student/dashboard", async (req, res) => {
     getStudentDeletedNoticeIds(studentId),
   ]);
 
-  // Attendance summary (only if allowed)
-  const myAttendance = attendanceAll.filter((r: any) => String(r.studentId) === String(student.id));
-  const presentDays = myAttendance.filter((r: any) => r.status === "present").length;
-  const absentDays = myAttendance.filter((r: any) => r.status === "absent").length;
-  const holidayDays = myAttendance.filter((r: any) => r.status === "holiday").length;
-  const totalClassDays = presentDays + absentDays;
+  // Attendance summary (SQL-aggregated; only if allowed)
+  const presentDays = attendanceSummary.present;
+  const absentDays = attendanceSummary.absent;
+  const holidayDays = attendanceSummary.holiday;
+  const totalClassDays = attendanceSummary.totalClasses;
   const attendancePercentage =
     totalClassDays > 0 ? Math.round((presentDays / totalClassDays) * 100) : 0;
 
@@ -577,7 +592,7 @@ router.get("/student/dashboard", async (req, res) => {
       normalizeClassKey(m.className) === normalizeClassKey(student.class),
   );
 
-  res.json({
+  sendJsonWithEtag(req, res, {
     student: {
       id: String(student.id),
       studentLoginId: credential.studentLoginId,
@@ -690,7 +705,7 @@ router.get("/student/attendance", async (req, res) => {
   const totalClasses = present + absent;
   const percentage = totalClasses > 0 ? Math.round((present / totalClasses) * 100) : 0;
 
-  res.json({
+  sendJsonWithEtag(req, res, {
     summary: { present, absent, holiday, leave, totalClasses, percentage },
     records: mine.map((r: any) => ({
       id: String(r.id),
@@ -741,7 +756,7 @@ router.get("/student/results", async (req, res) => {
     .filter(Boolean)
     .sort((a: any, b: any) => String(b.examDate).localeCompare(String(a.examDate)));
 
-  res.json({
+  sendJsonWithEtag(req, res, {
     allowDownloadMarksheet: permissions.allowDownloadMarksheet,
     academicSession: getCurrentAcademicSession(),
     student: {

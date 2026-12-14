@@ -47,7 +47,16 @@ if (Platform.OS !== 'web') {
   });
 }
 
-const queryClient = new QueryClient();
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 2 * 60_000,
+      gcTime: 15 * 60_000,
+      refetchOnWindowFocus: false,
+      retry: 1,
+    },
+  },
+});
 const ALERTED_NOTIFICATIONS_KEY = '@alerted_notification_ids_v1';
 
 function RootLayoutNav() {
@@ -180,14 +189,15 @@ function RootLayoutNav() {
 
     let lastCheckAt = 0;
     const runCheckWithCooldown = (force = false) => {
+      if (AppState.currentState && AppState.currentState !== 'active') return;
       const now = Date.now();
-      if (!force && now - lastCheckAt < 30_000) return;
+      if (!force && now - lastCheckAt < 60_000) return;
       lastCheckAt = now;
       void checkInboxAndAlert();
     };
 
     runCheckWithCooldown(true);
-    const interval = setInterval(() => runCheckWithCooldown(true), 60_000);
+    const interval = setInterval(() => runCheckWithCooldown(false), 180_000);
     const appStateSub = AppState.addEventListener('change', (state) => {
       if (state === 'active') runCheckWithCooldown(false);
     });

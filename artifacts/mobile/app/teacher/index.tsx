@@ -29,6 +29,7 @@ import {
   useGetTeacherNotificationInbox,
   getGetTeacherNotificationInboxQueryKey,
 } from '@workspace/api-client-react';
+import { compressAvatarPhoto } from '@/utils/imageCompression';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 function calcFinalPayable(annualFee: string, discountType: 'fixed' | 'percent', discountValue: string) {
@@ -201,8 +202,9 @@ export default function TeacherDashboard() {
     query: {
       queryKey: getGetTeacherNotificationInboxQueryKey(),
       enabled: Boolean(user?.role === 'teacher'),
-      refetchInterval: 60_000,
-      staleTime: 45_000,
+      refetchInterval: 180_000,
+      refetchIntervalInBackground: false,
+      staleTime: 120_000,
     },
   });
   const unreadCount = inboxQuery.data?.notifications?.filter((item) => !item.read).length ?? 0;
@@ -334,10 +336,13 @@ export default function TeacherDashboard() {
   const handlePickImage = async () => {
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'] as any,
-      allowsEditing: true, aspect: [1, 1], quality: 0.5, base64: true,
+      allowsEditing: true, aspect: [1, 1], quality: 0.7, base64: true,
     });
-    if (!result.canceled && result.assets[0]?.base64) {
-      setStudentForm(prev => ({ ...prev, photo: 'data:image/jpeg;base64,' + result.assets[0].base64 }));
+    if (!result.canceled && result.assets[0]) {
+      const compressed = await compressAvatarPhoto(result.assets[0]);
+      if (compressed) {
+        setStudentForm(prev => ({ ...prev, photo: compressed }));
+      }
     }
   };
 

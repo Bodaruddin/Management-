@@ -13,6 +13,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useApp, InactivationRequest, isGraduatedStudent, compareStudentRollNumbers } from '@/context/AppContext';
 import EmptyState from '@/components/EmptyState';
 import AttendanceDetailModal from '@/components/AttendanceDetailModal';
+import { compressDocumentPhoto } from '@/utils/imageCompression';
 
 type Status = 'present' | 'absent' | 'holiday';
 type ReportRange = 'all' | 'monthly' | 'yearly' | 'custom';
@@ -86,9 +87,10 @@ function ReactivationModal({
     });
     if (!result.canceled && result.assets[0]) {
       const asset = result.assets[0];
-      setDocBase64(asset.base64 ?? undefined);
+      const compressed = await compressDocumentPhoto(asset);
+      setDocBase64(compressed?.base64 ?? asset.base64 ?? undefined);
       setDocName(asset.fileName ?? 'application.jpg');
-      setDocMime(asset.mimeType ?? 'image/jpeg');
+      setDocMime(compressed?.mimeType ?? asset.mimeType ?? 'image/jpeg');
     }
   };
 

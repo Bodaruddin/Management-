@@ -14,6 +14,7 @@ import EmptyState from '@/components/EmptyState';
 import SalarySuccessModal from '@/components/SalarySuccessModal';
 import PremiumAlert from '@/components/PremiumAlert';
 import ReceiptPrintModal from '@/components/ReceiptPrintModal';
+import { compressAvatarPhoto } from '@/utils/imageCompression';
 
 const MONTH_NAMES = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 
@@ -195,13 +196,15 @@ export default function TeachersScreen() {
       mediaTypes: ImagePicker.MediaTypeOptions.Images,
       allowsEditing: true,
       aspect: [1, 1],
-      quality: 0.5,
+      quality: 0.7,
       base64: true,
     });
 
-    if (!result.canceled && result.assets[0] && result.assets[0].base64) {
-      const photo = 'data:image/jpeg;base64,' + result.assets[0].base64;
-      setForm(prev => ({ ...prev, photo }));
+    if (!result.canceled && result.assets[0]) {
+      const photo = await compressAvatarPhoto(result.assets[0]);
+      if (photo) {
+        setForm(prev => ({ ...prev, photo }));
+      }
     }
   };
 

@@ -130,16 +130,18 @@ export default function NotificationsScreen() {
     query: {
       queryKey: getGetAdminNotificationsQueryKey(),
       enabled: Boolean(isAdmin),
-      refetchInterval: 60_000,
-      staleTime: 30_000,
+      refetchInterval: 180_000,
+      refetchIntervalInBackground: false,
+      staleTime: 120_000,
     },
   });
   const inboxQuery = useGetTeacherNotificationInbox({
     query: {
       queryKey: getGetTeacherNotificationInboxQueryKey(),
       enabled: Boolean(user?.role === "teacher"),
-      refetchInterval: 60_000,
-      staleTime: 30_000,
+      refetchInterval: 180_000,
+      refetchIntervalInBackground: false,
+      staleTime: 120_000,
     },
   });
   const [feedback, setFeedback] = useState("");

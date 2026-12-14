@@ -330,10 +330,15 @@ let absenceSweepInProgress = false;
 let autoCheckoutSweepInProgress = false;
 let lastAbsenceSweepCompletedDate: string | null = null;
 let lastFutureCheckoutCleanupDate: string | null = null;
+let lastAutoCheckoutEmptyDate: string | null = null;
 const completedCheckoutDates = new Set<string>();
 
 function invalidateAbsenceSweepCache() {
   lastAbsenceSweepCompletedDate = null;
+}
+
+function invalidateAutoCheckoutCache() {
+  lastAutoCheckoutEmptyDate = null;
 }
 
 /** Mark teachers absent after the configured attendance cutoff.
@@ -371,7 +376,7 @@ export async function markMissedTeacherAttendance() {
 
     const [teachers, records, leaves, holidays] = await Promise.all([
       adapter.teachers.listLite(),
-      adapter.teacherAttendance.list({ month: date.slice(0, 7) }),
+      adapter.teacherAttendance.list({ fromDate: date, toDate: date }),
       adapter.teacherLeaveApplications.list({ status: "approved" }),
       adapter.teacherHolidays.list(),
     ]);
@@ -432,19 +437,27 @@ export async function markForgottenTeacherCheckouts() {
       return { date, closed: 0, skipped: true, reason: "before_checkout_fallback" };
     }
 
+    if (lastAutoCheckoutEmptyDate === date && lastFutureCheckoutCleanupDate === date) {
+      return { date, closed: 0, skipped: true, reason: "no_open_candidates_today" };
+    }
+
     const adapter = getAdapter();
     const firstDate = new Date(`${date}T12:00:00Z`);
     firstDate.setUTCDate(firstDate.getUTCDate() - 6);
-    const datesToCheck = dateRange(firstDate.toISOString().slice(0, 10), date);
+    const firstDateStr = firstDate.toISOString().slice(0, 10);
+    const datesToCheck = dateRange(firstDateStr, date);
     const currentMinutes = currentTimeMinutes();
     let closed = 0;
+    let remainingTodayCandidates = 0;
     for (const attendanceDate of datesToCheck) {
       if (attendanceDate === date && currentMinutes < fallbackMinute) continue;
       if (attendanceDate < date && completedCheckoutDates.has(attendanceDate)) continue;
       const candidates = await adapter.teacherAttendance.listAutoCheckoutCandidates(attendanceDate);
-      if (candidates.length === 0 && attendanceDate < date) {
-        if (completedCheckoutDates.size > 30) completedCheckoutDates.clear();
-        completedCheckoutDates.add(attendanceDate);
+      if (candidates.length === 0) {
+        if (attendanceDate < date) {
+          if (completedCheckoutDates.size > 30) completedCheckoutDates.clear();
+          completedCheckoutDates.add(attendanceDate);
+        }
         continue;
       }
       for (const record of candidates as any[]) {
@@ -478,7 +491,10 @@ export async function markForgottenTeacherCheckouts() {
 
         const latitude = Number(record.lastSchoolLatitude ?? record.checkInLatitude ?? settings.schoolLatitude ?? 0);
         const longitude = Number(record.lastSchoolLongitude ?? record.checkInLongitude ?? settings.schoolLongitude ?? 0);
-        if (!isValidCoordinate(latitude, -90, 90) || !isValidCoordinate(longitude, -180, 180)) continue;
+        if (!isValidCoordinate(latitude, -90, 90) || !isValidCoordinate(longitude, -180, 180)) {
+          if (attendanceDate === date) remainingTodayCandidates += 1;
+          continue;
+        }
         const row = await adapter.teacherAttendance.autoCheckOutIfOpen(String(record.id), {
           checkOutAt,
           checkOutLatitude: latitude,
@@ -486,29 +502,34 @@ export async function markForgottenTeacherCheckouts() {
           checkOutMethod,
         });
         if (row) closed += 1;
+        else if (attendanceDate === date) remainingTodayCandidates += 1;
       }
     }
 
-    // Run legacy future-UTC cleanup at most once per day (instead of 7x per minute)
+    if (remainingTodayCandidates === 0) {
+      lastAutoCheckoutEmptyDate = date;
+    }
+
+    // Run legacy future-UTC cleanup at most once per day over the 7-day window (not whole months)
     if (lastFutureCheckoutCleanupDate !== date) {
       try {
-        const uniqueMonths = Array.from(new Set(datesToCheck.map((d) => d.slice(0, 7))));
-        for (const monthKey of uniqueMonths) {
-          const existingList = await adapter.teacherAttendance.list({ month: monthKey });
-          for (const existingRecord of existingList as any[]) {
-            if (existingRecord.checkOutAt && Date.parse(existingRecord.checkOutAt) > Date.now() + 60_000) {
-              const correctedEnd = schoolTimeToDate(String(existingRecord.date), settings.checkOutEnd || "14:00", SCHOOL_TIME_ZONE);
-              const correctedIso = Number.isFinite(correctedEnd.getTime()) && correctedEnd.getTime() <= Date.now()
-                ? correctedEnd.toISOString()
-                : new Date().toISOString();
-              await adapter.teacherAttendance.updateCheckOut(String(existingRecord.id), {
-                checkOutAt: correctedIso,
-                checkOutMethod:
-                  existingRecord.checkOutMethod === "automatic_end_of_day"
-                    ? "automatic_end_of_day"
-                    : "automatic_location",
-              });
-            }
+        const existingList = await adapter.teacherAttendance.list({
+          fromDate: firstDateStr,
+          toDate: date,
+        });
+        for (const existingRecord of existingList as any[]) {
+          if (existingRecord.checkOutAt && Date.parse(existingRecord.checkOutAt) > Date.now() + 60_000) {
+            const correctedEnd = schoolTimeToDate(String(existingRecord.date), settings.checkOutEnd || "14:00", SCHOOL_TIME_ZONE);
+            const correctedIso = Number.isFinite(correctedEnd.getTime()) && correctedEnd.getTime() <= Date.now()
+              ? correctedEnd.toISOString()
+              : new Date().toISOString();
+            await adapter.teacherAttendance.updateCheckOut(String(existingRecord.id), {
+              checkOutAt: correctedIso,
+              checkOutMethod:
+                existingRecord.checkOutMethod === "automatic_end_of_day"
+                  ? "automatic_end_of_day"
+                  : "automatic_location",
+            });
           }
         }
         lastFutureCheckoutCleanupDate = date;
@@ -792,6 +813,7 @@ router.post("/teacher-attendance/check-in", async (req, res) => {
        res.status(409).json({ error: "Attendance has already been checked in for today", record: result.row });
        return;
      }
+     invalidateAutoCheckoutCache();
      res.status(201).json(result.row);
    } catch (error: any) {
      if (error?.code === "23505") {
@@ -916,6 +938,9 @@ router.post("/teacher-attendance/:id/auto-checkout", async (req, res) => {
         longitude: Number(record.checkInLongitude || 0),
       },
     );
+  }
+  if (body.enabled) {
+    invalidateAutoCheckoutCache();
   }
   res.json({ checkedOut: false, record: updated });
 });

@@ -1,9 +1,15 @@
+import { createHash } from "node:crypto";
 import type { DataAdapter } from "./adapter.js";
 
 const GENERATED_HOLIDAY_METHOD = "automatic_holiday";
+const SYNC_FINGERPRINT_KEY = "teacher_sunday_sync_fp_v1";
 const syncStates = new WeakMap<object, { fingerprint: string | null; promise: Promise<void> | null }>();
 const dateFingerprints = new WeakMap<object, Map<string, string>>();
 const SCHOOL_TIME_ZONE = process.env.SCHOOL_TIME_ZONE ?? "Asia/Kolkata";
+
+function hashFingerprint(raw: string): string {
+  return createHash("sha256").update(raw).digest("hex");
+}
 
 function schoolDateToday(): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -82,14 +88,22 @@ export async function syncTeacherSundayAttendance(
   await runSerialized(adapter, async (state) => {
     const dates = sundayHoliday ? getSundaysThrough(throughDate) : [];
     const teachers = await adapter.teachers.listLite();
-    const fingerprint = JSON.stringify({
+    const fingerprint = hashFingerprint(JSON.stringify({
       sundayHoliday,
       dates,
       teachers: teachers
         .map((teacher: any) => [String(teacher.id ?? ""), String(teacher.name ?? "")])
         .sort(([a], [b]) => String(a).localeCompare(String(b))),
-    });
+    }));
     if (!force && state.fingerprint === fingerprint) return;
+
+    if (!force) {
+      const persisted = await adapter.appSettings.get(SYNC_FINGERPRINT_KEY).catch(() => null);
+      if (persisted?.value?.hash === fingerprint) {
+        state.fingerprint = fingerprint;
+        return;
+      }
+    }
 
     state.fingerprint = null;
     await adapter.teacherAttendance.clearGeneratedHolidaysExcept(dates);
@@ -109,6 +123,7 @@ export async function syncTeacherSundayAttendance(
     };
     await Promise.all(Array.from({ length: Math.min(4, dates.length) }, () => worker()));
     state.fingerprint = fingerprint;
+    await adapter.appSettings.set(SYNC_FINGERPRINT_KEY, { hash: fingerprint }).catch(() => undefined);
   });
 }
 

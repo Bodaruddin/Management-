@@ -53,12 +53,16 @@ export async function createAuthSession(
   return { sessionToken, expiresAt };
 }
 
+let lastExpiredPruneAt = 0;
+const EXPIRED_PRUNE_INTERVAL_MS = 5 * 60_000;
+
 export async function findAuthSession(sessionToken: string | undefined): Promise<AuthSession | null> {
   if (!sessionToken || sessionToken.length > 256) return null;
   const now = Date.now();
   const sessions = await readSessions();
   const activeSessions = removeExpired(sessions, now);
-  if (activeSessions.length !== sessions.length) {
+  if (activeSessions.length !== sessions.length && now - lastExpiredPruneAt >= EXPIRED_PRUNE_INTERVAL_MS) {
+    lastExpiredPruneAt = now;
     await writeSessions(activeSessions);
   }
   const tokenHash = hashToken(sessionToken);

@@ -20,6 +20,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { useColors } from '@/hooks/useColors';
 import { Alumni, Student, useApp } from '@/context/AppContext';
 import EmptyState from '@/components/EmptyState';
+import { compressAvatarPhoto } from '@/utils/imageCompression';
 
 const STATUS_OPTIONS = ['Studying', 'Working', 'Self-Employed', 'Other'];
 const EMPTY_FORM = {
@@ -203,11 +204,14 @@ export default function AlumniScreen() {
       mediaTypes: ImagePicker.MediaTypeOptions.Images,
       allowsEditing: true,
       aspect: [1, 1],
-      quality: 0.5,
+      quality: 0.7,
       base64: true,
     });
-    if (!result.canceled && result.assets[0]?.base64) {
-      setField('photo', `data:image/jpeg;base64,${result.assets[0].base64}`);
+    if (!result.canceled && result.assets[0]) {
+      const compressed = await compressAvatarPhoto(result.assets[0]);
+      if (compressed) {
+        setField('photo', compressed);
+      }
     }
   };
 

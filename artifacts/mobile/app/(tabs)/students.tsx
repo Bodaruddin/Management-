@@ -14,6 +14,7 @@ import {
 } from '@/context/AppContext';
 import EmptyState from '@/components/EmptyState';
 import PremiumAlert from '@/components/PremiumAlert';
+import { compressAvatarPhoto } from '@/utils/imageCompression';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 function calcFinalPayable(annualFee: string, discountType: 'fixed' | 'percent', discountValue: string) {
@@ -233,10 +234,13 @@ export default function StudentsScreen({ teacherMode = false }: { teacherMode?: 
   const handlePickImage = async () => {
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'] as any,
-      allowsEditing: true, aspect: [1, 1], quality: 0.5, base64: true,
+      allowsEditing: true, aspect: [1, 1], quality: 0.7, base64: true,
     });
-    if (!result.canceled && result.assets[0]?.base64) {
-      setForm(prev => ({ ...prev, photo: 'data:image/jpeg;base64,' + result.assets[0].base64 }));
+    if (!result.canceled && result.assets[0]) {
+      const compressed = await compressAvatarPhoto(result.assets[0]);
+      if (compressed) {
+        setForm(prev => ({ ...prev, photo: compressed }));
+      }
     }
   };
 

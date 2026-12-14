@@ -40,7 +40,7 @@ export interface DataAdapter {
     list(opts?: ListQueryOptions): Promise<any[]>;
     getById(id: string): Promise<any | null>;
     findByUsername(username: string): Promise<any | null>;
-    listLite(): Promise<any[]>;
+    listLite(opts?: ListQueryOptions): Promise<any[]>;
     create(data: any): Promise<any>;
     update(id: string, data: any): Promise<any | null>;
     updatePermissions(id: string, permissions: Record<string, unknown>): Promise<boolean>;
@@ -58,6 +58,13 @@ export interface DataAdapter {
   attendance: {
     list(filters?: ListQueryOptions & { date?: string; className?: string; studentId?: string }): Promise<any[]>;
     listByStudent(studentId: string): Promise<any[]>;
+    getStudentSummary(studentId: string): Promise<{
+      present: number;
+      absent: number;
+      holiday: number;
+      leave: number;
+      totalClasses: number;
+    }>;
     bulkUpsert(date: string, cls: string, records: any[]): Promise<any[]>;
     /** Replace only system-generated holiday rows for one date, preserving manual attendance. */
     reconcileGeneratedHolidays(date: string, records: any[]): Promise<void>;

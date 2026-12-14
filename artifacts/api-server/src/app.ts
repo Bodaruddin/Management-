@@ -4,6 +4,7 @@ import pinoHttp from "pino-http";
 import { gzip } from "node:zlib";
 import router from "./routes";
 import { logger } from "./lib/logger";
+import { egressMonitorMiddleware } from "./lib/egressMonitor";
 
 const app: Express = express();
 
@@ -29,6 +30,7 @@ app.use(
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(egressMonitorMiddleware());
 
 // Compress JSON payloads > 1 KB using native Node.js zlib (60–85% smaller over mobile networks)
 app.use((req: Request, res: Response, next: NextFunction) => {
@@ -50,6 +52,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
       return origJson(body);
     }
     const rawBuf = Buffer.from(payload, "utf8");
+    (res.locals as any).__egressRawBytes = rawBuf.length;
     gzip(rawBuf, { level: 5 }, (err, compressed) => {
       if (res.headersSent) return;
       if (err || !compressed || compressed.length >= rawBuf.length) {

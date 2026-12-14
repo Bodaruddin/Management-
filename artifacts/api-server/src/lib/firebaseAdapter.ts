@@ -458,6 +458,20 @@ export function createFirebaseAdapter(fs: Firestore): DataAdapter {
           .map(mapDoc)
           .sort((a: any, b: any) => String(a.date ?? "").localeCompare(String(b.date ?? "")));
       },
+      async getStudentSummary(studentId: string) {
+        const rows = await this.listByStudent(studentId);
+        let present = 0;
+        let absent = 0;
+        let holiday = 0;
+        let leave = 0;
+        for (const row of rows) {
+          if (row.status === "present") present += 1;
+          else if (row.status === "absent") absent += 1;
+          else if (row.status === "holiday") holiday += 1;
+          else if (row.status === "leave" || row.status === "inactive") leave += 1;
+        }
+        return { present, absent, holiday, leave, totalClasses: present + absent };
+      },
       async bulkUpsert(date, cls, records) {
         // Delete existing records for this date+class
         const existing = await col("attendance_records")

@@ -15,6 +15,7 @@ interface MemoryCacheEntry {
 }
 
 const memoryCache = new Map<string, MemoryCacheEntry>();
+const etagCache = new Map<string, string>();
 const inflightGets = new Map<string, Promise<StudentApiResult<any>>>();
 const fileWriteChains = new Map<string, Promise<unknown>>();
 let ensuredCacheDirPromise: Promise<string | null> | null = null;
@@ -382,6 +383,7 @@ async function removeStudentCache(path: string, studentId?: string): Promise<voi
     if (!sid) return;
     const key = buildCacheKey(sid, path);
     memoryCache.delete(key);
+    etagCache.delete(key);
     await serializeKeyWrite(key, async () => {
       await deleteNativeCacheFile(sid, path);
       await AsyncStorage.removeItem(key).catch(() => undefined);
@@ -396,6 +398,9 @@ export async function clearStudentCacheForId(studentId: string): Promise<void> {
   const prefix = `${STUDENT_CACHE_PREFIX}${studentId}:`;
   for (const key of Array.from(memoryCache.keys())) {
     if (key.startsWith(prefix)) memoryCache.delete(key);
+  }
+  for (const key of Array.from(etagCache.keys())) {
+    if (key.startsWith(prefix)) etagCache.delete(key);
   }
   const dir = getNativeStudentCacheDir();
   if (dir) {
@@ -578,6 +583,7 @@ export async function patchStudentNoticesDeletedInCache(
 
 export async function clearAllStudentCaches(): Promise<void> {
   memoryCache.clear();
+  etagCache.clear();
   inflightGets.clear();
   const dir = getNativeStudentCacheDir();
   if (dir) {
@@ -624,13 +630,65 @@ export async function studentApiFetch<T = any>(
     const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
     try {
+      const resolvedSid = canPersistCache
+        ? await resolveCurrentStudentId(options?.studentId)
+        : null;
+      const cacheKey = resolvedSid ? buildCacheKey(resolvedSid, path) : null;
+      const storedEtag = cacheKey ? etagCache.get(cacheKey) : undefined;
+      const hasCachedPayload = cacheKey ? memoryCache.has(cacheKey) : false;
+
+      const mergedHeaders: Record<string, string> = {};
+      if (init?.headers) {
+        if (init.headers instanceof Headers) {
+          init.headers.forEach((value, key) => {
+            mergedHeaders[key] = value;
+          });
+        } else if (Array.isArray(init.headers)) {
+          for (const [key, value] of init.headers) {
+            mergedHeaders[key] = value;
+          }
+        } else {
+          Object.assign(mergedHeaders, init.headers as Record<string, string>);
+        }
+      }
+      if (storedEtag && hasCachedPayload && !mergedHeaders['If-None-Match'] && !mergedHeaders['if-none-match']) {
+        mergedHeaders['If-None-Match'] = storedEtag;
+      }
+
       const res = await authenticatedFetch(path, {
         ...init,
+        headers: mergedHeaders,
         signal: init?.signal ?? controller.signal,
       });
+
+      if (res.status === 304 && canPersistCache) {
+        const cached = await readStudentCache<T>(path, options?.studentId);
+        if (cached) {
+          const refreshedAt = new Date().toISOString();
+          if (cacheKey) {
+            memoryCache.set(cacheKey, {
+              data: cached.data,
+              cachedAt: refreshedAt,
+              storedAtMs: Date.now(),
+            });
+          }
+          return {
+            ok: true,
+            status: 200,
+            data: cached.data,
+            fromCache: false,
+            cachedAt: refreshedAt,
+          };
+        }
+      }
+
       const body: any = await res.json().catch(() => null);
       if (res.ok) {
         if (canPersistCache && body !== null) {
+          const responseEtag = res.headers?.get?.('etag');
+          if (cacheKey && responseEtag) {
+            etagCache.set(cacheKey, responseEtag);
+          }
           void writeStudentCache(path, body, options?.studentId);
         }
         return { ok: true, status: res.status, data: body as T, fromCache: false };

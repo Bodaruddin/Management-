@@ -90,6 +90,201 @@ const INACTIVATION_LITE_COLUMNS = {
   hasDocument: drizzleSql<boolean>`(${inactivationRequestsTable.documentBase64} IS NOT NULL AND ${inactivationRequestsTable.documentBase64} <> '')`,
 };
 
+const STUDENT_FULL_COLUMNS = {
+  ...STUDENT_LITE_COLUMNS,
+  photo: studentsTable.photo,
+};
+
+const TEACHER_LITE_COLUMNS = {
+  id: teachersTable.id,
+  name: teachersTable.name,
+  subject: teachersTable.subject,
+  mobileNumber: teachersTable.mobileNumber,
+  salary: teachersTable.salary,
+  username: teachersTable.username,
+  joinDate: teachersTable.joinDate,
+  permissions: teachersTable.permissions,
+};
+
+const TEACHER_FULL_COLUMNS = {
+  ...TEACHER_LITE_COLUMNS,
+  password: teachersTable.password,
+  photo: teachersTable.photo,
+};
+
+const APP_SETTINGS_COLUMNS = {
+  key: appSettingsTable.key,
+  value: appSettingsTable.value,
+  updatedAt: appSettingsTable.updatedAt,
+};
+
+const ATTENDANCE_COLUMNS = {
+  id: attendanceRecordsTable.id,
+  studentId: attendanceRecordsTable.studentId,
+  studentName: attendanceRecordsTable.studentName,
+  class: attendanceRecordsTable.class,
+  date: attendanceRecordsTable.date,
+  status: attendanceRecordsTable.status,
+  takenBy: attendanceRecordsTable.takenBy,
+};
+
+const EXAM_COLUMNS = {
+  id: examsTable.id,
+  name: examsTable.name,
+  class: examsTable.class,
+  subjects: examsTable.subjects,
+  subjectSchedule: examsTable.subjectSchedule,
+  date: examsTable.date,
+  maxMarks: examsTable.maxMarks,
+  classSubjects: examsTable.classSubjects,
+};
+
+const EXAM_RESULT_COLUMNS = {
+  id: examResultsTable.id,
+  examId: examResultsTable.examId,
+  studentId: examResultsTable.studentId,
+  studentName: examResultsTable.studentName,
+  class: examResultsTable.class,
+  rollNumber: examResultsTable.rollNumber,
+  marks: examResultsTable.marks,
+};
+
+const MARK_SUBMISSION_COLUMNS = {
+  id: markSubmissionsTable.id,
+  examId: markSubmissionsTable.examId,
+  class: markSubmissionsTable.class,
+  subject: markSubmissionsTable.subject,
+  status: markSubmissionsTable.status,
+  teacherId: markSubmissionsTable.teacherId,
+  teacherName: markSubmissionsTable.teacherName,
+  submittedAt: markSubmissionsTable.submittedAt,
+  lockedBy: markSubmissionsTable.lockedBy,
+  lockedAt: markSubmissionsTable.lockedAt,
+};
+
+const MARK_AUDIT_LOG_COLUMNS = {
+  id: markAuditLogTable.id,
+  examId: markAuditLogTable.examId,
+  class: markAuditLogTable.class,
+  subject: markAuditLogTable.subject,
+  action: markAuditLogTable.action,
+  actorId: markAuditLogTable.actorId,
+  actorName: markAuditLogTable.actorName,
+  actorRole: markAuditLogTable.actorRole,
+  notes: markAuditLogTable.notes,
+  createdAt: markAuditLogTable.createdAt,
+};
+
+const FEE_TYPE_COLUMNS = {
+  id: feeTypesTable.id,
+  name: feeTypesTable.name,
+  amount: feeTypesTable.amount,
+  description: feeTypesTable.description,
+  category: feeTypesTable.category,
+};
+
+const FEE_RECORD_COLUMNS = {
+  id: feeRecordsTable.id,
+  studentId: feeRecordsTable.studentId,
+  studentName: feeRecordsTable.studentName,
+  class: feeRecordsTable.class,
+  amount: feeRecordsTable.amount,
+  date: feeRecordsTable.date,
+  description: feeRecordsTable.description,
+  feeTypeId: feeRecordsTable.feeTypeId,
+  feeTypeName: feeRecordsTable.feeTypeName,
+  collectedBy: feeRecordsTable.collectedBy,
+  receiptNumber: feeRecordsTable.receiptNumber,
+  paymentMethod: feeRecordsTable.paymentMethod,
+  feeCategory: feeRecordsTable.feeCategory,
+  discountApplied: feeRecordsTable.discountApplied,
+};
+
+const SALARY_RECORD_COLUMNS = {
+  id: salaryRecordsTable.id,
+  teacherId: salaryRecordsTable.teacherId,
+  teacherName: salaryRecordsTable.teacherName,
+  month: salaryRecordsTable.month,
+  year: salaryRecordsTable.year,
+  amount: salaryRecordsTable.amount,
+  status: salaryRecordsTable.status,
+  paidDate: salaryRecordsTable.paidDate,
+  receiptNumber: salaryRecordsTable.receiptNumber,
+};
+
+const TEACHER_ATTENDANCE_COLUMNS = {
+  id: teacherAttendanceRecordsTable.id,
+  teacherId: teacherAttendanceRecordsTable.teacherId,
+  teacherName: teacherAttendanceRecordsTable.teacherName,
+  date: teacherAttendanceRecordsTable.date,
+  status: teacherAttendanceRecordsTable.status,
+  checkInAt: teacherAttendanceRecordsTable.checkInAt,
+  checkOutAt: teacherAttendanceRecordsTable.checkOutAt,
+  checkOutMethod: teacherAttendanceRecordsTable.checkOutMethod,
+  checkInLatitude: teacherAttendanceRecordsTable.checkInLatitude,
+  checkInLongitude: teacherAttendanceRecordsTable.checkInLongitude,
+  checkOutLatitude: teacherAttendanceRecordsTable.checkOutLatitude,
+  checkOutLongitude: teacherAttendanceRecordsTable.checkOutLongitude,
+  autoCheckoutEnabled: teacherAttendanceRecordsTable.autoCheckoutEnabled,
+  lastSchoolAt: teacherAttendanceRecordsTable.lastSchoolAt,
+  lastSchoolLatitude: teacherAttendanceRecordsTable.lastSchoolLatitude,
+  lastSchoolLongitude: teacherAttendanceRecordsTable.lastSchoolLongitude,
+  distanceFromSchool: teacherAttendanceRecordsTable.distanceFromSchool,
+  faceVerified: teacherAttendanceRecordsTable.faceVerified,
+  faceVerificationMethod: teacherAttendanceRecordsTable.faceVerificationMethod,
+  note: teacherAttendanceRecordsTable.note,
+};
+
+const TEACHER_AUTO_CHECKOUT_COLUMNS = {
+  id: teacherAttendanceRecordsTable.id,
+  teacherId: teacherAttendanceRecordsTable.teacherId,
+  date: teacherAttendanceRecordsTable.date,
+  checkInAt: teacherAttendanceRecordsTable.checkInAt,
+  checkOutAt: teacherAttendanceRecordsTable.checkOutAt,
+  checkInLatitude: teacherAttendanceRecordsTable.checkInLatitude,
+  checkInLongitude: teacherAttendanceRecordsTable.checkInLongitude,
+  lastSchoolAt: teacherAttendanceRecordsTable.lastSchoolAt,
+  lastSchoolLatitude: teacherAttendanceRecordsTable.lastSchoolLatitude,
+  lastSchoolLongitude: teacherAttendanceRecordsTable.lastSchoolLongitude,
+};
+
+const TEACHER_LEAVE_COLUMNS = {
+  id: teacherLeaveApplicationsTable.id,
+  teacherId: teacherLeaveApplicationsTable.teacherId,
+  teacherName: teacherLeaveApplicationsTable.teacherName,
+  startDate: teacherLeaveApplicationsTable.startDate,
+  endDate: teacherLeaveApplicationsTable.endDate,
+  reason: teacherLeaveApplicationsTable.reason,
+  status: teacherLeaveApplicationsTable.status,
+  adminNote: teacherLeaveApplicationsTable.adminNote,
+  reviewedAt: teacherLeaveApplicationsTable.reviewedAt,
+  createdAt: teacherLeaveApplicationsTable.createdAt,
+};
+
+const TEACHER_HOLIDAY_COLUMNS = {
+  id: teacherHolidaysTable.id,
+  date: teacherHolidaysTable.date,
+  name: teacherHolidaysTable.name,
+};
+
+const EXPENSE_COLUMNS = {
+  id: expensesTable.id,
+  description: expensesTable.description,
+  amount: expensesTable.amount,
+  date: expensesTable.date,
+  category: expensesTable.category,
+};
+
+const PROMOTION_COLUMNS = {
+  id: promotionRecordsTable.id,
+  studentId: promotionRecordsTable.studentId,
+  studentName: promotionRecordsTable.studentName,
+  fromClass: promotionRecordsTable.fromClass,
+  toClass: promotionRecordsTable.toClass,
+  promotedBy: promotionRecordsTable.promotedBy,
+  promotedAt: promotionRecordsTable.promotedAt,
+};
+
 const ALUMNI_LITE_COLUMNS = {
   id: alumniTable.id,
   studentId: alumniTable.studentId,
@@ -108,8 +303,29 @@ const ALUMNI_LITE_COLUMNS = {
   address: alumniTable.address,
   achievements: alumniTable.achievements,
   currentStatus: alumniTable.currentStatus,
-  createdAt: alumniTable.createdAt,
-  updatedAt: alumniTable.updatedAt,
+};
+
+const ALUMNI_FULL_COLUMNS = {
+  ...ALUMNI_LITE_COLUMNS,
+  photo: alumniTable.photo,
+};
+
+const INACTIVATION_FULL_COLUMNS = {
+  id: inactivationRequestsTable.id,
+  studentId: inactivationRequestsTable.studentId,
+  studentName: inactivationRequestsTable.studentName,
+  studentClass: inactivationRequestsTable.studentClass,
+  teacherId: inactivationRequestsTable.teacherId,
+  teacherName: inactivationRequestsTable.teacherName,
+  reason: inactivationRequestsTable.reason,
+  documentBase64: inactivationRequestsTable.documentBase64,
+  documentName: inactivationRequestsTable.documentName,
+  documentMimeType: inactivationRequestsTable.documentMimeType,
+  status: inactivationRequestsTable.status,
+  adminNote: inactivationRequestsTable.adminNote,
+  createdAt: inactivationRequestsTable.createdAt,
+  updatedAt: inactivationRequestsTable.updatedAt,
+  reviewedAt: inactivationRequestsTable.reviewedAt,
 };
 
 export function createPgAdapter(db: DB): DataAdapter {
@@ -205,7 +421,7 @@ export function createPgAdapter(db: DB): DataAdapter {
         }
         const since = parseSinceDate(opts.updatedSince);
         if (since) conditions.push(gte(studentsTable.updatedAt, since));
-        let query: any = db.select().from(studentsTable);
+        let query: any = db.select(STUDENT_FULL_COLUMNS).from(studentsTable);
         if (conditions.length) query = query.where(and(...conditions));
         query = query.orderBy(asc(studentsTable.createdAt));
         const limit = parseLimit(opts.limit);
@@ -236,7 +452,7 @@ export function createPgAdapter(db: DB): DataAdapter {
       },
       async getById(id: string) {
         const [row] = await db
-          .select()
+          .select(STUDENT_FULL_COLUMNS)
           .from(studentsTable)
           .where(eq(studentsTable.id, String(id)))
           .limit(1);
@@ -273,7 +489,7 @@ export function createPgAdapter(db: DB): DataAdapter {
         const target = String(admissionNo ?? "").trim().toLowerCase();
         if (!target) return null;
         const [row] = await db
-          .select()
+          .select(STUDENT_FULL_COLUMNS)
           .from(studentsTable)
           .where(drizzleSql`LOWER(TRIM(COALESCE(${studentsTable.admissionNo}, ''))) = ${target}`)
           .limit(1);
@@ -344,7 +560,7 @@ export function createPgAdapter(db: DB): DataAdapter {
         const conditions: any[] = [];
         const since = parseSinceDate(opts.updatedSince);
         if (since) conditions.push(gte(teachersTable.updatedAt, since));
-        let query: any = db.select().from(teachersTable);
+        let query: any = db.select(TEACHER_FULL_COLUMNS).from(teachersTable);
         if (conditions.length) query = query.where(and(...conditions));
         query = query.orderBy(asc(teachersTable.createdAt));
         const limit = parseLimit(opts.limit);
@@ -355,7 +571,7 @@ export function createPgAdapter(db: DB): DataAdapter {
       },
       async getById(id: string) {
         const [row] = await db
-          .select()
+          .select(TEACHER_FULL_COLUMNS)
           .from(teachersTable)
           .where(eq(teachersTable.id, String(id)))
           .limit(1);
@@ -365,26 +581,24 @@ export function createPgAdapter(db: DB): DataAdapter {
         const target = String(username ?? "").trim().toLowerCase();
         if (!target) return null;
         const [row] = await db
-          .select()
+          .select(TEACHER_FULL_COLUMNS)
           .from(teachersTable)
           .where(drizzleSql`LOWER(TRIM(${teachersTable.username})) = ${target}`)
           .limit(1);
         return row ?? null;
       },
-      async listLite() {
-        return db
-          .select({
-            id: teachersTable.id,
-            name: teachersTable.name,
-            subject: teachersTable.subject,
-            mobileNumber: teachersTable.mobileNumber,
-            salary: teachersTable.salary,
-            username: teachersTable.username,
-            joinDate: teachersTable.joinDate,
-            permissions: teachersTable.permissions,
-          })
-          .from(teachersTable)
-          .orderBy(asc(teachersTable.createdAt));
+      async listLite(opts = {}) {
+        const conditions: any[] = [];
+        const since = parseSinceDate(opts.updatedSince);
+        if (since) conditions.push(gte(teachersTable.updatedAt, since));
+        let query: any = db.select(TEACHER_LITE_COLUMNS).from(teachersTable);
+        if (conditions.length) query = query.where(and(...conditions));
+        query = query.orderBy(asc(teachersTable.createdAt));
+        const limit = parseLimit(opts.limit);
+        const offset = parseOffset(opts.offset);
+        if (limit !== undefined) query = query.limit(limit);
+        if (offset !== undefined) query = query.offset(offset);
+        return query;
       },
       async create(data: any) {
         const values: any = {
@@ -434,7 +648,7 @@ export function createPgAdapter(db: DB): DataAdapter {
     // ── App Settings ───────────────────────────────────────────────────────────
     appSettings: {
       async get(key) {
-        const [row] = await db.select().from(appSettingsTable).where(eq(appSettingsTable.key, key)).limit(1);
+        const [row] = await db.select(APP_SETTINGS_COLUMNS).from(appSettingsTable).where(eq(appSettingsTable.key, key)).limit(1);
         return row ?? null;
       },
       async set(key, value) {
@@ -480,7 +694,7 @@ export function createPgAdapter(db: DB): DataAdapter {
         if (filters.toDate) conditions.push(lte(attendanceRecordsTable.date, filters.toDate));
         const since = parseSinceDate(filters.updatedSince);
         if (since) conditions.push(gte(attendanceRecordsTable.updatedAt, since));
-        let query: any = db.select().from(attendanceRecordsTable);
+        let query: any = db.select(ATTENDANCE_COLUMNS).from(attendanceRecordsTable);
         if (conditions.length) query = query.where(and(...conditions));
         query = query.orderBy(asc(attendanceRecordsTable.date));
         const limit = parseLimit(filters.limit);
@@ -491,10 +705,32 @@ export function createPgAdapter(db: DB): DataAdapter {
       },
       async listByStudent(studentId: string) {
         return db
-          .select()
+          .select(ATTENDANCE_COLUMNS)
           .from(attendanceRecordsTable)
           .where(eq(attendanceRecordsTable.studentId, String(studentId)))
           .orderBy(asc(attendanceRecordsTable.date));
+      },
+      async getStudentSummary(studentId: string) {
+        const rows = await db
+          .select({
+            status: attendanceRecordsTable.status,
+            count: drizzleSql<number>`COUNT(*)::int`,
+          })
+          .from(attendanceRecordsTable)
+          .where(eq(attendanceRecordsTable.studentId, String(studentId)))
+          .groupBy(attendanceRecordsTable.status);
+        let present = 0;
+        let absent = 0;
+        let holiday = 0;
+        let leave = 0;
+        for (const row of rows) {
+          const count = Number(row.count ?? 0) || 0;
+          if (row.status === "present") present += count;
+          else if (row.status === "absent") absent += count;
+          else if (row.status === "holiday") holiday += count;
+          else if (row.status === "leave" || row.status === "inactive") leave += count;
+        }
+        return { present, absent, holiday, leave, totalClasses: present + absent };
       },
       async bulkUpsert(date, cls, records) {
         // Wrapped in a transaction so a crash between delete and insert
@@ -578,7 +814,7 @@ export function createPgAdapter(db: DB): DataAdapter {
 
         // Get class absent limits from settings
         const settingRow = await db
-          .select()
+          .select({ value: appSettingsTable.value })
           .from(appSettingsTable)
           .where(eq(appSettingsTable.key, "class_absent_limits"))
           .limit(1);
@@ -649,7 +885,7 @@ export function createPgAdapter(db: DB): DataAdapter {
     inactivationRequests: {
       async list() {
         return db
-          .select()
+          .select(INACTIVATION_FULL_COLUMNS)
           .from(inactivationRequestsTable)
           .orderBy(desc(inactivationRequestsTable.createdAt));
       },
@@ -669,7 +905,7 @@ export function createPgAdapter(db: DB): DataAdapter {
       },
       async get(id) {
         const [row] = await db
-          .select()
+          .select(INACTIVATION_FULL_COLUMNS)
           .from(inactivationRequestsTable)
           .where(eq(inactivationRequestsTable.id, id))
           .limit(1);
@@ -749,7 +985,7 @@ export function createPgAdapter(db: DB): DataAdapter {
     exams: {
       async list(opts = {}) {
         const since = parseSinceDate(opts.updatedSince);
-        const query = db.select().from(examsTable).orderBy(asc(examsTable.date));
+        const query = db.select(EXAM_COLUMNS).from(examsTable).orderBy(asc(examsTable.date));
         return since ? query.where(gte(examsTable.updatedAt, since)) : query;
       },
       async create(data: any) {
@@ -760,7 +996,7 @@ export function createPgAdapter(db: DB): DataAdapter {
           date: data.date ?? "", maxMarks: data.maxMarks ?? 100,
         };
         if (data.id) values.id = data.id;
-        const [row] = await db.insert(examsTable).values(values).returning();
+        const [row] = await db.insert(examsTable).values(values).returning(EXAM_COLUMNS);
         return row;
       },
       async update(id, data: any) {
@@ -774,7 +1010,7 @@ export function createPgAdapter(db: DB): DataAdapter {
         if (data.date !== undefined) setValues.date = data.date;
         if (data.maxMarks !== undefined) setValues.maxMarks = data.maxMarks;
         if (Object.keys(setValues).length === 0) return null;
-        const [row] = await db.update(examsTable).set(setValues).where(eq(examsTable.id, id)).returning();
+        const [row] = await db.update(examsTable).set(setValues).where(eq(examsTable.id, id)).returning(EXAM_COLUMNS);
         return row ?? null;
       },
       async delete(id) {
@@ -791,7 +1027,7 @@ export function createPgAdapter(db: DB): DataAdapter {
         if (filters.studentId) conditions.push(eq(examResultsTable.studentId, filters.studentId));
         const since = parseSinceDate(filters.updatedSince);
         if (since) conditions.push(gte(examResultsTable.updatedAt, since));
-        let query: any = db.select().from(examResultsTable);
+        let query: any = db.select(EXAM_RESULT_COLUMNS).from(examResultsTable);
         if (conditions.length) query = query.where(and(...conditions));
         query = query.orderBy(asc(examResultsTable.createdAt));
         const limit = parseLimit(filters.limit);
@@ -802,13 +1038,13 @@ export function createPgAdapter(db: DB): DataAdapter {
       },
       async listByStudent(studentId: string) {
         return db
-          .select()
+          .select(EXAM_RESULT_COLUMNS)
           .from(examResultsTable)
           .where(eq(examResultsTable.studentId, String(studentId)));
       },
       async listByExam(examId: string) {
         return db
-          .select()
+          .select(EXAM_RESULT_COLUMNS)
           .from(examResultsTable)
           .where(eq(examResultsTable.examId, String(examId)));
       },
@@ -884,12 +1120,12 @@ export function createPgAdapter(db: DB): DataAdapter {
     markSubmissions: {
       async list(opts = {}) {
         const since = parseSinceDate(opts.updatedSince);
-        const query = db.select().from(markSubmissionsTable).orderBy(asc(markSubmissionsTable.createdAt));
+        const query = db.select(MARK_SUBMISSION_COLUMNS).from(markSubmissionsTable).orderBy(asc(markSubmissionsTable.createdAt));
         return since ? query.where(gte(markSubmissionsTable.updatedAt, since)) : query;
       },
       async get(examId, cls, subject) {
         const [row] = await db
-          .select()
+          .select(MARK_SUBMISSION_COLUMNS)
           .from(markSubmissionsTable)
           .where(and(
             eq(markSubmissionsTable.examId, examId),
@@ -925,7 +1161,7 @@ export function createPgAdapter(db: DB): DataAdapter {
               lockedAt: drizzleSql`excluded.locked_at`,
             },
           })
-          .returning();
+          .returning(MARK_SUBMISSION_COLUMNS);
         return row;
       },
     },
@@ -934,7 +1170,7 @@ export function createPgAdapter(db: DB): DataAdapter {
     markAuditLog: {
       async list(opts = {}) {
         const since = parseSinceDate(opts.updatedSince);
-        let query: any = db.select().from(markAuditLogTable);
+        let query: any = db.select(MARK_AUDIT_LOG_COLUMNS).from(markAuditLogTable);
         if (since) query = query.where(gte(markAuditLogTable.createdAt, since));
         query = query.orderBy(asc(markAuditLogTable.createdAt));
         const limit = parseLimit(opts.limit);
@@ -951,7 +1187,7 @@ export function createPgAdapter(db: DB): DataAdapter {
           actorName: data.actorName,
           actorRole: data.actorRole,
           notes: data.notes ?? null,
-        }).returning();
+        }).returning(MARK_AUDIT_LOG_COLUMNS);
         return row;
       },
     },
@@ -960,7 +1196,7 @@ export function createPgAdapter(db: DB): DataAdapter {
     feeTypes: {
       async list(opts = {}) {
         const since = parseSinceDate(opts.updatedSince);
-        const query = db.select().from(feeTypesTable).orderBy(asc(feeTypesTable.createdAt));
+        const query = db.select(FEE_TYPE_COLUMNS).from(feeTypesTable).orderBy(asc(feeTypesTable.createdAt));
         return since ? query.where(gte(feeTypesTable.updatedAt, since)) : query;
       },
       async create(data: any) {
@@ -968,7 +1204,7 @@ export function createPgAdapter(db: DB): DataAdapter {
           name: data.name, amount: data.amount ?? 0, description: data.description ?? "", category: data.category ?? null,
         };
         if (data.id) values.id = data.id;
-        const [row] = await db.insert(feeTypesTable).values(values).returning();
+        const [row] = await db.insert(feeTypesTable).values(values).returning(FEE_TYPE_COLUMNS);
         return row;
       },
       async update(id, data: any) {
@@ -978,7 +1214,7 @@ export function createPgAdapter(db: DB): DataAdapter {
         if (data.description !== undefined) setValues.description = data.description;
         if ("category" in data) setValues.category = data.category ?? null;
         if (Object.keys(setValues).length === 0) return null;
-        const [row] = await db.update(feeTypesTable).set(setValues).where(eq(feeTypesTable.id, id)).returning();
+        const [row] = await db.update(feeTypesTable).set(setValues).where(eq(feeTypesTable.id, id)).returning(FEE_TYPE_COLUMNS);
         return row ?? null;
       },
       async delete(id) {
@@ -995,7 +1231,7 @@ export function createPgAdapter(db: DB): DataAdapter {
         if (filters.toDate) conditions.push(lte(feeRecordsTable.date, filters.toDate));
         const since = parseSinceDate(filters.updatedSince);
         if (since) conditions.push(gte(feeRecordsTable.updatedAt, since));
-        let query: any = db.select().from(feeRecordsTable);
+        let query: any = db.select(FEE_RECORD_COLUMNS).from(feeRecordsTable);
         if (conditions.length) query = query.where(and(...conditions));
         query = query.orderBy(asc(feeRecordsTable.date));
         const limit = parseLimit(filters.limit);
@@ -1006,7 +1242,7 @@ export function createPgAdapter(db: DB): DataAdapter {
       },
       async getById(id: string) {
         const [row] = await db
-          .select()
+          .select(FEE_RECORD_COLUMNS)
           .from(feeRecordsTable)
           .where(eq(feeRecordsTable.id, String(id)))
           .limit(1);
@@ -1034,7 +1270,7 @@ export function createPgAdapter(db: DB): DataAdapter {
       },
       async listByStudent(studentId: string) {
         return db
-          .select()
+          .select(FEE_RECORD_COLUMNS)
           .from(feeRecordsTable)
           .where(eq(feeRecordsTable.studentId, String(studentId)))
           .orderBy(asc(feeRecordsTable.date));
@@ -1079,7 +1315,7 @@ export function createPgAdapter(db: DB): DataAdapter {
         if (filters.month) conditions.push(eq(salaryRecordsTable.month, filters.month));
         const since = parseSinceDate(filters.updatedSince);
         if (since) conditions.push(gte(salaryRecordsTable.updatedAt, since));
-        let query: any = db.select().from(salaryRecordsTable);
+        let query: any = db.select(SALARY_RECORD_COLUMNS).from(salaryRecordsTable);
         if (conditions.length) query = query.where(and(...conditions));
         query = query.orderBy(asc(salaryRecordsTable.createdAt));
         const limit = parseLimit(filters.limit);
@@ -1095,7 +1331,7 @@ export function createPgAdapter(db: DB): DataAdapter {
           paidDate: data.paidDate ?? null, receiptNumber: data.receiptNumber ?? null,
         };
         if (data.id) values.id = data.id;
-        const [row] = await db.insert(salaryRecordsTable).values(values).returning();
+        const [row] = await db.insert(salaryRecordsTable).values(values).returning(SALARY_RECORD_COLUMNS);
         return row;
       },
       async update(id, data: any) {
@@ -1107,12 +1343,12 @@ export function createPgAdapter(db: DB): DataAdapter {
         if ("receiptNumber" in data) setValues.receiptNumber = data.receiptNumber ?? null;
         if (data.amount !== undefined) setValues.amount = data.amount;
         if (Object.keys(setValues).length === 0) return null;
-        const [row] = await db.update(salaryRecordsTable).set(setValues).where(eq(salaryRecordsTable.id, id)).returning();
+        const [row] = await db.update(salaryRecordsTable).set(setValues).where(eq(salaryRecordsTable.id, id)).returning(SALARY_RECORD_COLUMNS);
         return row ?? null;
       },
       async upsertByTeacher(teacherId, month, year, data) {
         const existing = await db
-          .select()
+          .select({ id: salaryRecordsTable.id, amount: salaryRecordsTable.amount })
           .from(salaryRecordsTable)
           .where(and(
             eq(salaryRecordsTable.teacherId, teacherId),
@@ -1125,14 +1361,14 @@ export function createPgAdapter(db: DB): DataAdapter {
            const [row] = await db.update(salaryRecordsTable).set({
              status: data.status, paidDate: data.paidDate ?? null, receiptNumber: data.receiptNumber ?? null,
              amount: data.amount ?? existing[0].amount,
-          }).where(eq(salaryRecordsTable.id, existing[0].id)).returning();
+          }).where(eq(salaryRecordsTable.id, existing[0].id)).returning(SALARY_RECORD_COLUMNS);
           return { row, created: false };
         } else {
           const [row] = await db.insert(salaryRecordsTable).values({
             teacherId, teacherName: data.teacherName ?? "", month, year: Number(year),
             amount: data.amount ?? 0, status: data.status ?? "pending",
             paidDate: data.paidDate ?? null, receiptNumber: data.receiptNumber ?? null,
-          }).returning();
+          }).returning(SALARY_RECORD_COLUMNS);
           return { row, created: true };
         }
       },
@@ -1151,7 +1387,7 @@ export function createPgAdapter(db: DB): DataAdapter {
         if (filters.toDate) conditions.push(lte(teacherAttendanceRecordsTable.date, filters.toDate));
         const since = parseSinceDate(filters.updatedSince);
         if (since) conditions.push(gte(teacherAttendanceRecordsTable.updatedAt, since));
-        let query: any = db.select().from(teacherAttendanceRecordsTable);
+        let query: any = db.select(TEACHER_ATTENDANCE_COLUMNS).from(teacherAttendanceRecordsTable);
         if (conditions.length) query = query.where(and(...conditions));
         query = query.orderBy(desc(teacherAttendanceRecordsTable.date));
         const limit = parseLimit(filters.limit);
@@ -1161,7 +1397,7 @@ export function createPgAdapter(db: DB): DataAdapter {
         return query;
       },
       async getByTeacherDate(teacherId, date) {
-        const [row] = await db.select().from(teacherAttendanceRecordsTable)
+        const [row] = await db.select(TEACHER_ATTENDANCE_COLUMNS).from(teacherAttendanceRecordsTable)
           .where(and(eq(teacherAttendanceRecordsTable.teacherId, teacherId), eq(teacherAttendanceRecordsTable.date, date))).limit(1);
         return row ?? null;
       },
@@ -1302,7 +1538,7 @@ export function createPgAdapter(db: DB): DataAdapter {
         return row ?? null;
       },
       async listAutoCheckoutCandidates(date) {
-        return db.select().from(teacherAttendanceRecordsTable).where(and(
+        return db.select(TEACHER_AUTO_CHECKOUT_COLUMNS).from(teacherAttendanceRecordsTable).where(and(
           eq(teacherAttendanceRecordsTable.date, date),
           eq(teacherAttendanceRecordsTable.autoCheckoutEnabled, true),
           inArray(teacherAttendanceRecordsTable.status, ["present", "late"]),
@@ -1328,7 +1564,7 @@ export function createPgAdapter(db: DB): DataAdapter {
         if (filters.status) conditions.push(eq(teacherLeaveApplicationsTable.status, filters.status));
         const since = parseSinceDate(filters.updatedSince);
         if (since) conditions.push(gte(teacherLeaveApplicationsTable.updatedAt, since));
-        const query = db.select().from(teacherLeaveApplicationsTable).orderBy(desc(teacherLeaveApplicationsTable.createdAt));
+        const query = db.select(TEACHER_LEAVE_COLUMNS).from(teacherLeaveApplicationsTable).orderBy(desc(teacherLeaveApplicationsTable.createdAt));
         return conditions.length ? query.where(and(...conditions)) : query;
       },
       async create(data) {
@@ -1337,7 +1573,7 @@ export function createPgAdapter(db: DB): DataAdapter {
           endDate: data.endDate, reason: data.reason, status: "pending",
         };
         if (data.id) values.id = data.id;
-        const [row] = await db.insert(teacherLeaveApplicationsTable).values(values).returning();
+        const [row] = await db.insert(teacherLeaveApplicationsTable).values(values).returning(TEACHER_LEAVE_COLUMNS);
         return row;
       },
       async update(id, teacherId, data) {
@@ -1348,7 +1584,7 @@ export function createPgAdapter(db: DB): DataAdapter {
             eq(teacherLeaveApplicationsTable.teacherId, teacherId),
             eq(teacherLeaveApplicationsTable.status, "pending"),
           ))
-          .returning();
+          .returning(TEACHER_LEAVE_COLUMNS);
         return row ?? null;
       },
       async delete(id, teacherId) {
@@ -1364,7 +1600,7 @@ export function createPgAdapter(db: DB): DataAdapter {
       async updateStatus(id, status, adminNote) {
         const [row] = await db.update(teacherLeaveApplicationsTable)
           .set({ status, adminNote: adminNote ?? null, reviewedAt: new Date() })
-          .where(eq(teacherLeaveApplicationsTable.id, id)).returning();
+          .where(eq(teacherLeaveApplicationsTable.id, id)).returning(TEACHER_LEAVE_COLUMNS);
         return row ?? null;
       },
     },
@@ -1372,11 +1608,11 @@ export function createPgAdapter(db: DB): DataAdapter {
     // ── Teacher Holidays ───────────────────────────────────────────────────────
     teacherHolidays: {
       async list() {
-        return db.select().from(teacherHolidaysTable).orderBy(asc(teacherHolidaysTable.date));
+        return db.select(TEACHER_HOLIDAY_COLUMNS).from(teacherHolidaysTable).orderBy(asc(teacherHolidaysTable.date));
       },
       async get(id) {
         const [row] = await db
-          .select()
+          .select(TEACHER_HOLIDAY_COLUMNS)
           .from(teacherHolidaysTable)
           .where(eq(teacherHolidaysTable.id, id))
           .limit(1);
@@ -1407,7 +1643,7 @@ export function createPgAdapter(db: DB): DataAdapter {
         if (filters.toDate) conditions.push(lte(expensesTable.date, filters.toDate));
         const since = parseSinceDate(filters.updatedSince);
         if (since) conditions.push(gte(expensesTable.updatedAt, since));
-        let query: any = db.select().from(expensesTable);
+        let query: any = db.select(EXPENSE_COLUMNS).from(expensesTable);
         if (conditions.length) query = query.where(and(...conditions));
         query = query.orderBy(asc(expensesTable.date));
         const limit = parseLimit(filters.limit);
@@ -1421,7 +1657,7 @@ export function createPgAdapter(db: DB): DataAdapter {
           description: data.description, amount: data.amount, date: data.date ?? "", category: data.category ?? "",
         };
         if (data.id) values.id = data.id;
-        const [row] = await db.insert(expensesTable).values(values).returning();
+        const [row] = await db.insert(expensesTable).values(values).returning(EXPENSE_COLUMNS);
         return row;
       },
       async update(id, data: any) {
@@ -1430,7 +1666,7 @@ export function createPgAdapter(db: DB): DataAdapter {
           amount: data.amount,
           date: data.date ?? "",
           category: data.category ?? "",
-        }).where(eq(expensesTable.id, id)).returning();
+        }).where(eq(expensesTable.id, id)).returning(EXPENSE_COLUMNS);
         return row ?? null;
       },
       async delete(id) {
@@ -1447,7 +1683,7 @@ export function createPgAdapter(db: DB): DataAdapter {
         if (since) conditions.push(gte(alumniTable.updatedAt, since));
         let query: any = filters.lite
           ? db.select(ALUMNI_LITE_COLUMNS).from(alumniTable)
-          : db.select().from(alumniTable);
+          : db.select(ALUMNI_FULL_COLUMNS).from(alumniTable);
         if (conditions.length) query = query.where(and(...conditions));
         query = query.orderBy(asc(alumniTable.batch), asc(alumniTable.name));
         const limit = parseLimit(filters.limit);
@@ -1582,7 +1818,7 @@ export function createPgAdapter(db: DB): DataAdapter {
         const conditions: any[] = [];
         const since = parseSinceDate(filters.updatedSince);
         if (since) conditions.push(gte(promotionRecordsTable.updatedAt, since));
-        let query: any = db.select().from(promotionRecordsTable);
+        let query: any = db.select(PROMOTION_COLUMNS).from(promotionRecordsTable);
         if (conditions.length) query = query.where(and(...conditions));
         query = query.orderBy(asc(promotionRecordsTable.promotedAt));
         const limit = parseLimit(filters.limit);

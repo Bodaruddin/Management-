@@ -14,21 +14,17 @@ router.get("/teachers", async (req, res) => {
   const updatedSince = typeof req.query.since === "string" ? req.query.since : undefined;
   const limit = req.query.limit !== undefined ? Number(req.query.limit) : undefined;
   const offset = req.query.offset !== undefined ? Number(req.query.offset) : undefined;
-  if (lite) {
-    const rows = await getAdapter().teachers.listLite();
-    res.json(rows);
-    return;
-  }
   const hasOpts = Boolean(updatedSince || Number.isFinite(limit) || Number.isFinite(offset));
-  const rows = await getAdapter().teachers.list(
-    hasOpts
-      ? {
-          updatedSince,
-          limit: Number.isFinite(limit) ? limit : undefined,
-          offset: Number.isFinite(offset) ? offset : undefined,
-        }
-      : undefined,
-  );
+  const opts = hasOpts
+    ? {
+        updatedSince,
+        limit: Number.isFinite(limit) ? limit : undefined,
+        offset: Number.isFinite(offset) ? offset : undefined,
+      }
+    : undefined;
+  const rows = lite
+    ? await getAdapter().teachers.listLite(opts)
+    : await getAdapter().teachers.list(opts);
   res.json(rows);
 });
 
