@@ -19,7 +19,14 @@ import StudentBottomNav from '@/components/StudentBottomNav';
 import StudentOfflineBanner from '@/components/StudentOfflineBanner';
 import { StudentAvatar } from '@/components/StudentAvatar';
 import { StudentAccountSwitcherModal } from '@/components/StudentAccountSwitcherModal';
-import { formatClassLabel, getStudentCacheAgeMs, peekStudentCache, readStudentCache, studentApiFetch } from '@/utils/studentApi';
+import {
+  formatClassLabel,
+  getStudentCacheAgeMs,
+  peekStudentCache,
+  readStudentCache,
+  sanitizeStudentErrorMessage,
+  studentApiFetch,
+} from '@/utils/studentApi';
 import {
   loadLocalStudentSeenNoticeIds,
   peekLocalStudentSeenNoticeIds,
@@ -73,12 +80,18 @@ export default function StudentDashboardScreen() {
   const [seenNoticeIds, setSeenNoticeIds] = useState<Set<string>>(() => peekLocalStudentSeenNoticeIds(user?.id));
   const activeIdRef = useRef<string | undefined>(user?.id);
   activeIdRef.current = user?.id;
+  const loadedStudentIdRef = useRef<string | undefined>(initialCachedDash?.data ? user?.id : undefined);
+  const dashboardRef = useRef<any>(initialCachedDash?.data ?? null);
+  dashboardRef.current = dashboard;
+  const syncActiveStudentMetaRef = useRef(syncActiveStudentMeta);
+  syncActiveStudentMetaRef.current = syncActiveStudentMeta;
   const syncedOfflineSeenRef = useRef<string>('');
 
   const loadDashboard = useCallback(async (mode: 'initial' | 'refresh' | 'silent' = 'initial') => {
     const requestStudentId = user?.id;
     if (!requestStudentId) return;
-    let hasCachedData = false;
+    let hasCachedData = Boolean(dashboardRef.current && loadedStudentIdRef.current === requestStudentId);
+    let cachedAtFound: string | null = null;
 
     if (mode === 'refresh') {
       setRefreshing(true);
@@ -86,6 +99,8 @@ export default function StudentDashboardScreen() {
       const mem = peekStudentCache('/student/dashboard', requestStudentId);
       if (mem?.data) {
         hasCachedData = true;
+        cachedAtFound = mem.cachedAt || null;
+        loadedStudentIdRef.current = requestStudentId;
         setDashboard(mem.data);
         setLoading(false);
       } else {
@@ -93,26 +108,31 @@ export default function StudentDashboardScreen() {
         if (activeIdRef.current !== requestStudentId) return;
         if (cached?.data) {
           hasCachedData = true;
+          cachedAtFound = cached.cachedAt || null;
+          loadedStudentIdRef.current = requestStudentId;
           setDashboard(cached.data);
           setLoading(false);
-        } else {
+        } else if (!hasCachedData) {
           setDashboard(null);
           setLoading(true);
         }
       }
     } else {
-      hasCachedData = true;
+      const mem = peekStudentCache('/student/dashboard', requestStudentId);
+      if (mem?.cachedAt) cachedAtFound = mem.cachedAt;
     }
     setErrorMsg(null);
     const res = await studentApiFetch(authenticatedFetch, '/student/dashboard', undefined, { studentId: requestStudentId });
     if (activeIdRef.current !== requestStudentId) return;
 
     if (res.ok && res.data) {
+      loadedStudentIdRef.current = requestStudentId;
       setDashboard(res.data);
-      setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
+      setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt ?? cachedAtFound });
+      setErrorMsg(null);
       if (!res.fromCache && res.data?.student) {
         const s = res.data.student;
-        void syncActiveStudentMeta({
+        void syncActiveStudentMetaRef.current({
           name: s.name || undefined,
           studentClass: s.class ?? undefined,
           studentSection: s.section ?? undefined,
@@ -121,16 +141,19 @@ export default function StudentDashboardScreen() {
           avatarId: s.avatarId ?? null,
         });
       }
+    } else if (res.error === 'NETWORK_ERROR') {
+      setOfflineMeta({ offline: true, cachedAt: cachedAtFound });
+      setErrorMsg(null);
     } else {
-      setOfflineMeta({ offline: true, cachedAt: null });
+      setOfflineMeta({ offline: false, cachedAt: null });
       if (!hasCachedData && mode === 'initial') {
-        setErrorMsg(res.message || 'Unable to load dashboard right now.');
+        setErrorMsg(sanitizeStudentErrorMessage(res.message, 'Unable to load dashboard right now.'));
       }
     }
     setLoading(false);
     setRefreshing(false);
     initialDashDoneRef.current = true;
-  }, [authenticatedFetch, user?.id, syncActiveStudentMeta]);
+  }, [authenticatedFetch, user?.id]);
 
   const initialDashDoneRef = useRef(false);
 
@@ -159,11 +182,14 @@ export default function StudentDashboardScreen() {
   useEffect(() => {
     if (user?.role === 'student') {
       initialDashDoneRef.current = false;
+      const isDifferentStudent = loadedStudentIdRef.current && loadedStudentIdRef.current !== user?.id;
       const mem = peekStudentCache('/student/dashboard', user?.id);
       if (mem?.data) {
+        loadedStudentIdRef.current = user?.id;
         setDashboard(mem.data);
         setLoading(false);
-      } else {
+      } else if (isDifferentStudent) {
+        loadedStudentIdRef.current = undefined;
         setDashboard(null);
       }
       void loadDashboard('initial');
@@ -441,12 +467,16 @@ export default function StudentDashboardScreen() {
           </View>
 
           <View style={{ marginTop: 12 }}>
-            <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} />
+            <StudentOfflineBanner
+              visible={offlineMeta.offline}
+              cachedAt={offlineMeta.cachedAt}
+              hasData={Boolean(dashboard)}
+            />
           </View>
 
-          {errorMsg && !dashboard && (
+          {errorMsg && !dashboard && !offlineMeta.offline && (
             <View style={styles.errorBox}>
-              <Feather name="wifi-off" size={16} color="#B91C1C" />
+              <Feather name="alert-circle" size={16} color="#B91C1C" />
               <Text style={styles.errorText}>{errorMsg}</Text>
             </View>
           )}

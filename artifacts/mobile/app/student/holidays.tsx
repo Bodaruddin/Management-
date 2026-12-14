@@ -10,27 +10,30 @@ import { readStudentCache, studentApiFetch } from '@/utils/studentApi';
 
 export default function StudentHolidaysScreen() {
   const colors = useColors();
-  const { authenticatedFetch } = useAuth();
+  const { user, authenticatedFetch } = useAuth();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [offlineMeta, setOfflineMeta] = useState<{ offline: boolean; cachedAt?: string | null }>({ offline: false });
   const [holidays, setHolidays] = useState<any[]>([]);
 
   const load = useCallback(async (isRefresh = false) => {
+    const sid = user?.id;
     if (isRefresh) setRefreshing(true);
     else {
-      const cached = await readStudentCache('/student/holidays');
+      const cached = await readStudentCache('/student/holidays', sid);
       if (cached?.data && Array.isArray(cached.data.holidays)) { setHolidays(cached.data.holidays); setLoading(false); }
       else setLoading(true);
     }
-    const res = await studentApiFetch(authenticatedFetch, '/student/holidays');
+    const res = await studentApiFetch(authenticatedFetch, '/student/holidays', undefined, { studentId: sid });
     if (res.ok && res.data) {
       setHolidays(Array.isArray(res.data.holidays) ? res.data.holidays : []);
       setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
+    } else if (res.error === 'NETWORK_ERROR') {
+      setOfflineMeta({ offline: true, cachedAt: null });
     }
     setLoading(false);
     setRefreshing(false);
-  }, [authenticatedFetch]);
+  }, [authenticatedFetch, user?.id]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -41,7 +44,7 @@ export default function StudentHolidaysScreen() {
         contentContainerStyle={styles.body}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}
       >
-        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} />
+        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} hasData={holidays.length > 0} />
         {loading ? (
           <ActivityIndicator size="large" color="#D97706" style={{ marginTop: 40 }} />
         ) : holidays.length === 0 ? (

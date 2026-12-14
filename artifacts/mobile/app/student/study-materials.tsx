@@ -16,7 +16,7 @@ import { useColors } from '@/hooks/useColors';
 import StudentScreenHeader from '@/components/StudentScreenHeader';
 import StudentBottomNav from '@/components/StudentBottomNav';
 import StudentOfflineBanner from '@/components/StudentOfflineBanner';
-import { readStudentCache, studentApiFetch } from '@/utils/studentApi';
+import { readStudentCache, sanitizeStudentErrorMessage, studentApiFetch } from '@/utils/studentApi';
 import { downloadAndOpenStudyMaterialPdf, formatFileSize } from '@/utils/studyMaterialPdf';
 
 function formatUploadedDate(iso?: string): string {
@@ -58,6 +58,8 @@ export default function StudentMaterialsScreen() {
     if (res.ok && res.data) {
       setMaterials(Array.isArray(res.data.materials) ? res.data.materials : []);
       setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
+    } else if (res.error === 'NETWORK_ERROR') {
+      setOfflineMeta({ offline: true, cachedAt: null });
     }
     setLoading(false);
     setRefreshing(false);
@@ -88,7 +90,10 @@ export default function StudentMaterialsScreen() {
         item.fileName || `${item.title || 'study-material'}.pdf`,
       );
     } catch (err: any) {
-      Alert.alert('PDF Unavailable', err?.message || 'Could not download this PDF right now.');
+      Alert.alert(
+        'PDF Unavailable',
+        sanitizeStudentErrorMessage(err, 'You are offline. Connect to the internet to download this PDF.'),
+      );
     } finally {
       setDownloadingId(null);
     }
@@ -111,7 +116,7 @@ export default function StudentMaterialsScreen() {
         contentContainerStyle={styles.body}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}
       >
-        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} />
+        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} hasData={materials.length > 0} />
 
         {subjects.length > 1 && (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>

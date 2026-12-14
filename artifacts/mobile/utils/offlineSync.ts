@@ -140,6 +140,7 @@ export function isOfflineNetworkError(error: unknown): boolean {
   return (
     lower.includes('network request failed') ||
     lower.includes('failed to fetch') ||
+    lower.includes('fetch failed') ||
     lower.includes('networkerror') ||
     lower.includes('network error') ||
     lower.includes('load failed') ||

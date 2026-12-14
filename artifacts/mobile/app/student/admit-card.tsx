@@ -18,7 +18,14 @@ import StudentBottomNav from '@/components/StudentBottomNav';
 import StudentOfflineBanner from '@/components/StudentOfflineBanner';
 import StudentAccessGate from '@/components/StudentAccessGate';
 import PDFSavedModal from '@/components/PDFSavedModal';
-import { formatRupees, getStudentCacheAgeMs, peekStudentCache, readStudentCache, studentApiFetch } from '@/utils/studentApi';
+import {
+  formatRupees,
+  getStudentCacheAgeMs,
+  peekStudentCache,
+  readStudentCache,
+  sanitizeStudentErrorMessage,
+  studentApiFetch,
+} from '@/utils/studentApi';
 import { buildStudentAdmitCardHtml } from '@/utils/studentDocumentPdf';
 import { downloadHtmlAsPdf } from '@/utils/pdfExport';
 
@@ -72,7 +79,6 @@ export default function StudentAdmitCardScreen() {
     try {
       const res = await studentApiFetch(authenticatedFetch, '/student/admit-cards', undefined, {
         studentId: requestStudentId,
-        allowCache: !isRefresh,
       });
       if (activeIdRef.current !== requestStudentId) return;
       if (res.ok && res.data) {
@@ -80,12 +86,18 @@ export default function StudentAdmitCardScreen() {
         setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
       } else if (res.isAccessDisabled) {
         setBlockedMsg(res.message || null);
+        setOfflineMeta({ offline: false });
+      } else if (res.error === 'NETWORK_ERROR') {
+        setOfflineMeta({ offline: true, cachedAt: null });
       } else if (!silent) {
-        Alert.alert('Error', res.message || 'Could not check admit card status.');
+        Alert.alert('Error', sanitizeStudentErrorMessage(res.message, 'Could not check admit card status.'));
       }
     } catch (err: any) {
-      if (activeIdRef.current === requestStudentId && !silent) {
-        Alert.alert('Error', err?.message || 'Could not check admit card status.');
+      if (activeIdRef.current === requestStudentId) {
+        setOfflineMeta({ offline: true, cachedAt: null });
+        if (!silent) {
+          Alert.alert('Error', sanitizeStudentErrorMessage(err, 'Could not check admit card status.'));
+        }
       }
     } finally {
       if (activeIdRef.current === requestStudentId) {
@@ -138,7 +150,7 @@ export default function StudentAdmitCardScreen() {
         setSavedPdf({ visible: true, filename: savedName, fileUri: uri });
       });
     } catch (err: any) {
-      Alert.alert('PDF Error', err?.message || 'Could not generate Admit Card PDF.');
+      Alert.alert('PDF Error', sanitizeStudentErrorMessage(err, 'Could not generate Admit Card PDF.'));
     } finally {
       setDownloadingId(null);
     }
@@ -155,7 +167,7 @@ export default function StudentAdmitCardScreen() {
         contentContainerStyle={styles.body}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}
       >
-        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} />
+        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} hasData={admitCards.length > 0} />
         {loading ? (
           <ActivityIndicator size="large" color="#059669" style={{ marginTop: 40 }} />
         ) : blockedMsg ? (

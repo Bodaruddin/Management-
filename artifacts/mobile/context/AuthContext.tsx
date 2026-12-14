@@ -425,15 +425,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let cancelled = false;
     const restoreSession = async () => {
       try {
-        const values = await AsyncStorage.multiGet([
-          AUTH_KEY,
-          AUTH_TOKEN_KEY,
-          SAVED_STUDENT_ACCOUNTS_KEY,
+        // Read keys individually so multiple saved student accounts with photos
+        // never trip Android AsyncStorage's 2 MB CursorWindow limit on multiGet.
+        const [savedUser, savedToken, savedAccountsRaw] = await Promise.all([
+          AsyncStorage.getItem(AUTH_KEY).catch(() => null),
+          AsyncStorage.getItem(AUTH_TOKEN_KEY).catch(() => null),
+          AsyncStorage.getItem(SAVED_STUDENT_ACCOUNTS_KEY).catch(() => null),
         ]);
         if (cancelled) return;
-        const savedUser = values[0]?.[1];
-        const savedToken = values[1]?.[1];
-        let accounts = parseSavedStudentAccounts(values[2]?.[1] ?? null);
+        let accounts = parseSavedStudentAccounts(savedAccountsRaw ?? null);
         if (!savedUser || !savedToken) {
           await AsyncStorage.multiRemove([AUTH_KEY, ADMIN_SESSION_KEY, AUTH_TOKEN_KEY]);
           setSavedStudentAccounts(accounts);

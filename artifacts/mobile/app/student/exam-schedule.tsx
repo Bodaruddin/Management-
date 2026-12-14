@@ -10,27 +10,30 @@ import { readStudentCache, studentApiFetch } from '@/utils/studentApi';
 
 export default function StudentExamScheduleScreen() {
   const colors = useColors();
-  const { authenticatedFetch } = useAuth();
+  const { user, authenticatedFetch } = useAuth();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [offlineMeta, setOfflineMeta] = useState<{ offline: boolean; cachedAt?: string | null }>({ offline: false });
   const [exams, setExams] = useState<any[]>([]);
 
   const load = useCallback(async (isRefresh = false) => {
+    const sid = user?.id;
     if (isRefresh) setRefreshing(true);
     else {
-      const cached = await readStudentCache('/student/exam-schedule');
+      const cached = await readStudentCache('/student/exam-schedule', sid);
       if (cached?.data && Array.isArray(cached.data.exams)) { setExams(cached.data.exams); setLoading(false); }
       else setLoading(true);
     }
-    const res = await studentApiFetch(authenticatedFetch, '/student/exam-schedule');
+    const res = await studentApiFetch(authenticatedFetch, '/student/exam-schedule', undefined, { studentId: sid });
     if (res.ok && res.data) {
       setExams(Array.isArray(res.data.exams) ? res.data.exams : []);
       setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
+    } else if (res.error === 'NETWORK_ERROR') {
+      setOfflineMeta({ offline: true, cachedAt: null });
     }
     setLoading(false);
     setRefreshing(false);
-  }, [authenticatedFetch]);
+  }, [authenticatedFetch, user?.id]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -41,7 +44,7 @@ export default function StudentExamScheduleScreen() {
         contentContainerStyle={styles.body}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}
       >
-        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} />
+        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} hasData={exams.length > 0} />
         {loading ? (
           <ActivityIndicator size="large" color="#0284C7" style={{ marginTop: 40 }} />
         ) : exams.length === 0 ? (
