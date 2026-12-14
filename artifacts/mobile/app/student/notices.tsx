@@ -77,6 +77,8 @@ export default function StudentNoticesScreen() {
       // Mark all loaded notices as seen locally & clear dashboard badge cache immediately.
       // When online (!res.fromCache), GET /student/notices also persists seen state on the server.
       void persistSeenState(list, !res.fromCache);
+    } else if (res.error === 'NETWORK_ERROR') {
+      setOfflineMeta({ offline: true, cachedAt: null });
     }
     setLoading(false);
     setRefreshing(false);
@@ -93,7 +95,7 @@ export default function StudentNoticesScreen() {
         contentContainerStyle={styles.body}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}
       >
-        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} />
+        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} hasData={notices.length > 0} />
         {loading ? (
           <ActivityIndicator size="large" color="#0D9488" style={{ marginTop: 40 }} />
         ) : notices.length === 0 ? (

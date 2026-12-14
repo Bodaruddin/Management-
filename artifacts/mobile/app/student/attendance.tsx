@@ -11,7 +11,7 @@ import { readStudentCache, studentApiFetch } from '@/utils/studentApi';
 
 export default function StudentAttendanceScreen() {
   const colors = useColors();
-  const { authenticatedFetch } = useAuth();
+  const { user, authenticatedFetch } = useAuth();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [offlineMeta, setOfflineMeta] = useState<{ offline: boolean; cachedAt?: string | null }>({ offline: false });
@@ -19,23 +19,27 @@ export default function StudentAttendanceScreen() {
   const [blockedMsg, setBlockedMsg] = useState<string | null>(null);
 
   const load = useCallback(async (isRefresh = false) => {
+    const sid = user?.id;
     if (isRefresh) setRefreshing(true);
     else {
-      const cached = await readStudentCache('/student/attendance');
+      const cached = await readStudentCache('/student/attendance', sid);
       if (cached?.data) { setData(cached.data); setLoading(false); }
       else setLoading(true);
     }
     setBlockedMsg(null);
-    const res = await studentApiFetch(authenticatedFetch, '/student/attendance');
+    const res = await studentApiFetch(authenticatedFetch, '/student/attendance', undefined, { studentId: sid });
     if (res.ok && res.data) {
       setData(res.data);
       setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
     } else if (res.isAccessDisabled) {
       setBlockedMsg(res.message || null);
+      setOfflineMeta({ offline: false });
+    } else if (res.error === 'NETWORK_ERROR') {
+      setOfflineMeta({ offline: true, cachedAt: null });
     }
     setLoading(false);
     setRefreshing(false);
-  }, [authenticatedFetch]);
+  }, [authenticatedFetch, user?.id]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -58,7 +62,7 @@ export default function StudentAttendanceScreen() {
         contentContainerStyle={styles.body}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}
       >
-        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} />
+        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} hasData={Boolean(data)} />
         {loading ? (
           <ActivityIndicator size="large" color="#4F46E5" style={{ marginTop: 40 }} />
         ) : blockedMsg ? (

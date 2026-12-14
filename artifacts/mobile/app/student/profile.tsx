@@ -58,12 +58,16 @@ export default function StudentProfileScreen() {
 
   const activeIdRef = useRef<string | undefined>(user?.id);
   activeIdRef.current = user?.id;
+  const loadedStudentIdRef = useRef<string | undefined>(undefined);
+  const syncActiveStudentMetaRef = useRef(syncActiveStudentMeta);
+  syncActiveStudentMetaRef.current = syncActiveStudentMeta;
 
   const initialLoadDoneRef = useRef(false);
 
   const load = useCallback(async (isRefresh = false, silent = false) => {
     const requestStudentId = user?.id;
     if (!requestStudentId) return;
+    let cachedAtFound: string | null = null;
 
     if (isRefresh && !silent) {
       setRefreshing(true);
@@ -72,9 +76,11 @@ export default function StudentProfileScreen() {
       if (activeIdRef.current !== requestStudentId) return;
       const cachedProfile = cached?.data?.student ?? cached?.data?.profile ?? null;
       if (cachedProfile) {
+        cachedAtFound = cached?.cachedAt || null;
+        loadedStudentIdRef.current = requestStudentId;
         setProfile(cachedProfile);
         setLoading(false);
-      } else {
+      } else if (loadedStudentIdRef.current !== requestStudentId) {
         setProfile(null);
         setLoading(true);
       }
@@ -82,16 +88,16 @@ export default function StudentProfileScreen() {
 
     const res = await studentApiFetch(authenticatedFetch, '/student/profile', undefined, {
       studentId: requestStudentId,
-      allowCache: !isRefresh,
     });
     if (activeIdRef.current !== requestStudentId) return;
 
     if (res.ok) {
       const fetched = res.data?.student ?? res.data?.profile ?? null;
       if (fetched) {
+        loadedStudentIdRef.current = requestStudentId;
         setProfile(fetched);
         if (!res.fromCache) {
-          void syncActiveStudentMeta({
+          void syncActiveStudentMetaRef.current({
             name: fetched.name || undefined,
             studentClass: fetched.class ?? undefined,
             studentSection: fetched.section ?? undefined,
@@ -101,18 +107,21 @@ export default function StudentProfileScreen() {
           });
         }
       }
-      setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
+      setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt ?? cachedAtFound });
     } else {
-      setOfflineMeta({ offline: true, cachedAt: null });
+      setOfflineMeta({ offline: true, cachedAt: cachedAtFound });
     }
     setLoading(false);
     setRefreshing(false);
     initialLoadDoneRef.current = true;
-  }, [authenticatedFetch, user?.id, syncActiveStudentMeta]);
+  }, [authenticatedFetch, user?.id]);
 
   useEffect(() => {
     initialLoadDoneRef.current = false;
-    setProfile(null);
+    if (loadedStudentIdRef.current && loadedStudentIdRef.current !== user?.id) {
+      loadedStudentIdRef.current = undefined;
+      setProfile(null);
+    }
     void load(false);
   }, [user?.id, load]);
 
@@ -287,7 +296,7 @@ export default function StudentProfileScreen() {
         contentContainerStyle={styles.body}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}
       >
-        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} />
+        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} hasData={Boolean(profile || user)} />
 
         {loading && !profile ? (
           <ActivityIndicator size="large" color="#4F46E5" style={{ marginTop: 40 }} />

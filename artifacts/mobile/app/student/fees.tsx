@@ -25,7 +25,14 @@ import StudentPayFeeModal, {
 import PaymentVerificationModal, {
   type PaymentFeedbackPayload,
 } from '@/components/PaymentVerificationModal';
-import { formatRupees, getStudentCacheAgeMs, peekStudentCache, readStudentCache, studentApiFetch } from '@/utils/studentApi';
+import {
+  formatRupees,
+  getStudentCacheAgeMs,
+  peekStudentCache,
+  readStudentCache,
+  sanitizeStudentErrorMessage,
+  studentApiFetch,
+} from '@/utils/studentApi';
 import { buildStudentFeeReceiptHtml } from '@/utils/studentDocumentPdf';
 import { downloadHtmlAsPdf } from '@/utils/pdfExport';
 
@@ -124,7 +131,6 @@ export default function StudentFeesScreen() {
       try {
         const res = await studentApiFetch(authenticatedFetch, '/student/fees', undefined, {
           studentId: reqId,
-          allowCache: !isRefresh,
         });
         if (activeIdRef.current !== reqId) return;
         if (res.ok && res.data) {
@@ -133,12 +139,18 @@ export default function StudentFeesScreen() {
           setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
         } else if (res.isAccessDisabled) {
           setBlockedMsg(res.message || null);
+          setOfflineMeta({ offline: false });
+        } else if (res.error === 'NETWORK_ERROR') {
+          setOfflineMeta({ offline: true, cachedAt: null });
         } else if (!hasDataRef.current) {
-          Alert.alert('Error', res.message || 'Could not load fee details.');
+          Alert.alert('Error', sanitizeStudentErrorMessage(res.message, 'Could not load fee details.'));
         }
       } catch (err: any) {
-        if (activeIdRef.current === reqId && !hasDataRef.current) {
-          Alert.alert('Error', err?.message || 'Could not load fee details.');
+        if (activeIdRef.current === reqId) {
+          setOfflineMeta({ offline: true, cachedAt: null });
+          if (!hasDataRef.current) {
+            Alert.alert('Error', sanitizeStudentErrorMessage(err, 'Could not load fee details.'));
+          }
         }
       } finally {
         if (activeIdRef.current === reqId) {
@@ -179,7 +191,7 @@ export default function StudentFeesScreen() {
         setSavedPdf({ visible: true, filename: savedName, fileUri: uri });
       });
     } catch (err: any) {
-      Alert.alert('PDF Error', err?.message || 'Could not download receipt PDF.');
+      Alert.alert('PDF Error', sanitizeStudentErrorMessage(err, 'Could not download receipt PDF.'));
     } finally {
       setDownloadingId(null);
     }
@@ -224,7 +236,7 @@ export default function StudentFeesScreen() {
         contentContainerStyle={styles.body}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}
       >
-        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} />
+        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} hasData={Boolean(data)} />
         {loading ? (
           <ActivityIndicator size="large" color="#E11D48" style={{ marginTop: 40 }} />
         ) : blockedMsg ? (

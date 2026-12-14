@@ -5,9 +5,13 @@ import { Feather } from '@expo/vector-icons';
 export default function StudentOfflineBanner({
   visible,
   cachedAt,
+  hasData = true,
+  message,
 }: {
   visible: boolean;
   cachedAt?: string | null;
+  hasData?: boolean;
+  message?: string;
 }) {
   if (!visible) return null;
   let timeHint = '';
@@ -17,10 +21,15 @@ export default function StudentOfflineBanner({
       timeHint = ` • Saved ${d.toLocaleDateString()} ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
     }
   }
+  const displayText =
+    message ||
+    (hasData
+      ? `Offline mode — showing previously loaded data${timeHint}`
+      : "You're offline — connect to the internet once to save data for offline viewing");
   return (
     <View style={styles.banner}>
       <Feather name="wifi-off" size={14} color="#92400E" />
-      <Text style={styles.text}>Offline mode — showing previously loaded data{timeHint}</Text>
+      <Text style={styles.text}>{displayText}</Text>
     </View>
   );
 }

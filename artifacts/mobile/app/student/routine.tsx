@@ -66,13 +66,14 @@ export default function StudentRoutineScreen() {
       try {
         const res = await studentApiFetch(authenticatedFetch, '/student/routine', undefined, {
           studentId: reqId,
-          allowCache: !isRefresh,
         });
         if (activeIdRef.current !== reqId) return;
         if (res.ok && res.data) {
           setRoutine(Array.isArray(res.data.routine) ? res.data.routine : []);
           if (res.data.className) setClassName(String(res.data.className));
           setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
+        } else if (res.error === 'NETWORK_ERROR') {
+          setOfflineMeta({ offline: true, cachedAt: null });
         }
       } finally {
         if (activeIdRef.current === reqId) {
@@ -127,7 +128,7 @@ export default function StudentRoutineScreen() {
         contentContainerStyle={styles.body}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}
       >
-        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} />
+        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} hasData={routine.length > 0} />
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
           {DAYS.map((d) => {
             const count = dayCounts[d] ?? 0;

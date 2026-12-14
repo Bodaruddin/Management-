@@ -22,7 +22,7 @@ import { readStudentCache, studentApiFetch } from '@/utils/studentApi';
 
 export default function StudentHomeworkScreen() {
   const colors = useColors();
-  const { authenticatedFetch } = useAuth();
+  const { user, authenticatedFetch } = useAuth();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [offlineMeta, setOfflineMeta] = useState<{ offline: boolean; cachedAt?: string | null }>({ offline: false });
@@ -33,20 +33,23 @@ export default function StudentHomeworkScreen() {
   const [submitting, setSubmitting] = useState(false);
 
   const load = useCallback(async (isRefresh = false) => {
+    const sid = user?.id;
     if (isRefresh) setRefreshing(true);
     else {
-      const cached = await readStudentCache('/student/homework');
+      const cached = await readStudentCache('/student/homework', sid);
       if (cached?.data && Array.isArray(cached.data.homework)) { setHomework(cached.data.homework); setLoading(false); }
       else setLoading(true);
     }
-    const res = await studentApiFetch(authenticatedFetch, '/student/homework');
+    const res = await studentApiFetch(authenticatedFetch, '/student/homework', undefined, { studentId: sid });
     if (res.ok && res.data) {
       setHomework(Array.isArray(res.data.homework) ? res.data.homework : []);
       setOfflineMeta({ offline: Boolean(res.fromCache), cachedAt: res.cachedAt });
+    } else if (res.error === 'NETWORK_ERROR') {
+      setOfflineMeta({ offline: true, cachedAt: null });
     }
     setLoading(false);
     setRefreshing(false);
-  }, [authenticatedFetch]);
+  }, [authenticatedFetch, user?.id]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -89,7 +92,7 @@ export default function StudentHomeworkScreen() {
         contentContainerStyle={styles.body}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}
       >
-        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} />
+        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} hasData={homework.length > 0} />
         {loading ? (
           <ActivityIndicator size="large" color="#4F46E5" style={{ marginTop: 40 }} />
         ) : homework.length === 0 ? (

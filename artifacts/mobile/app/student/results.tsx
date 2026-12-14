@@ -20,7 +20,7 @@ import StudentBottomNav from '@/components/StudentBottomNav';
 import StudentAccessGate from '@/components/StudentAccessGate';
 import StudentOfflineBanner from '@/components/StudentOfflineBanner';
 import PDFSavedModal from '@/components/PDFSavedModal';
-import { formatClassLabel, readStudentCache, studentApiFetch } from '@/utils/studentApi';
+import { formatClassLabel, readStudentCache, sanitizeStudentErrorMessage, studentApiFetch } from '@/utils/studentApi';
 import { buildStudentMarksheetHtml } from '@/utils/studentDocumentPdf';
 import {
   fmtMarksheetDate,
@@ -107,7 +107,7 @@ export default function StudentResultsScreen() {
         : undefined;
       await downloadHtmlAsPdf(html, filename, '.page', 'img[alt="QR Code"]', true, onSaved, 8);
     } catch (err: any) {
-      Alert.alert('PDF Error', err?.message || 'Could not generate marksheet PDF.');
+      Alert.alert('PDF Error', sanitizeStudentErrorMessage(err, 'Could not generate marksheet PDF.'));
     } finally {
       setDownloadingId(null);
     }
@@ -120,7 +120,7 @@ export default function StudentResultsScreen() {
         contentContainerStyle={styles.body}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}
       >
-        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} />
+        <StudentOfflineBanner visible={offlineMeta.offline} cachedAt={offlineMeta.cachedAt} hasData={results.length > 0} />
 
         {loading && results.length === 0 ? (
           <ActivityIndicator size="large" color="#0c1f4a" style={{ marginTop: 40 }} />
