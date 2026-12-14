@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   ActivityIndicator, View, Text, StyleSheet, FlatList, TouchableOpacity, TextInput,
   ScrollView, Platform, Modal, Alert, Switch
@@ -6,19 +6,55 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
-import { useApp } from '@/context/AppContext';
+import { useApp, type AttendanceRecord } from '@/context/AppContext';
 import { useAuth } from '@/context/AuthContext';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import EmptyState from '@/components/EmptyState';
 import AttendanceDetailModal from '@/components/AttendanceDetailModal';
 
-type ReportMode = 'daily' | 'monthly' | 'class' | 'student';
+type ReportMode = 'daily' | 'monthly' | 'yearly' | 'custom';
 
 function getLocalDateString(date = new Date()) {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
+}
+
+function getDateDaysAgoString(days: number) {
+  const d = new Date();
+  d.setDate(d.getDate() - days);
+  return getLocalDateString(d);
+}
+
+function isValidMonthString(value: string) {
+  const match = /^(\d{4})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  return year >= 1900 && year <= 2100 && month >= 1 && month <= 12;
+}
+
+function isValidYearString(value: string) {
+  if (!/^\d{4}$/.test(value)) return false;
+  const year = Number(value);
+  return year >= 1900 && year <= 2100;
+}
+
+function getLastDayOfMonth(year: number, month: number) {
+  return String(new Date(year, month, 0).getDate()).padStart(2, '0');
+}
+
+function mapServerAttendanceRecord(r: any): AttendanceRecord {
+  return {
+    id: String(r.id),
+    studentId: String(r.studentId ?? r.student_id ?? ''),
+    studentName: String(r.studentName ?? r.student_name ?? ''),
+    class: String(r.class ?? ''),
+    date: String(r.date ?? ''),
+    status: r.status === 'leave' ? 'holiday' : r.status,
+    takenBy: String(r.takenBy ?? r.taken_by ?? ''),
+  };
 }
 
 function isValidDateString(value: string) {
@@ -40,7 +76,7 @@ function isValidDateString(value: string) {
 export default function AttendanceScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { user } = useAuth();
+  const { user, authenticatedFetch } = useAuth();
   const {
     attendanceRecords, students, classes, studentAttendanceHolidaySettings,
     updateStudentSundayHoliday, addStudentHoliday, updateStudentHoliday, deleteStudentHoliday,
@@ -50,8 +86,15 @@ export default function AttendanceScreen() {
   const [filterDate, setFilterDate] = useState(getLocalDateString);
   const [filterClass, setFilterClass] = useState('All');
   const [filterStatus, setFilterStatus] = useState<'all' | 'present' | 'absent' | 'holiday' | 'inactive'>('all');
-  const [filterMonth, setFilterMonth] = useState(getLocalDateString().slice(0, 7)); // YYYY-MM
+  const [filterMonth, setFilterMonth] = useState(() => getLocalDateString().slice(0, 7)); // YYYY-MM
+  const [filterYear, setFilterYear] = useState(() => getLocalDateString().slice(0, 4)); // YYYY
+  const [customFromDate, setCustomFromDate] = useState(() => getDateDaysAgoString(30)); // YYYY-MM-DD
+  const [customToDate, setCustomToDate] = useState(getLocalDateString); // YYYY-MM-DD
   const [searchStudent, setSearchStudent] = useState('');
+
+  const [rangeRecords, setRangeRecords] = useState<AttendanceRecord[] | null>(null);
+  const [loadingRange, setLoadingRange] = useState(false);
+  const rangeCacheRef = useRef<Map<string, AttendanceRecord[]>>(new Map());
 
   const [showClassPicker, setShowClassPicker] = useState(false);
   const [showStatusPicker, setShowStatusPicker] = useState(false);
@@ -65,29 +108,140 @@ export default function AttendanceScreen() {
   const [showHolidayPanel, setShowHolidayPanel] = useState(false);
   const [holidayNotice, setHolidayNotice] = useState<{ title: string; message: string } | null>(null);
 
-  const getFilteredRecords = () => {
-    let records = attendanceRecords;
+  const activeRange = useMemo((): { fromDate: string; toDate: string } | null => {
+    if (mode === 'daily') {
+      const d = filterDate.trim();
+      return isValidDateString(d) ? { fromDate: d, toDate: d } : null;
+    }
+    if (mode === 'monthly') {
+      const m = filterMonth.trim();
+      if (!isValidMonthString(m)) return null;
+      const [yStr, mStr] = m.split('-');
+      return {
+        fromDate: `${m}-01`,
+        toDate: `${m}-${getLastDayOfMonth(Number(yStr), Number(mStr))}`,
+      };
+    }
+    if (mode === 'yearly') {
+      const y = filterYear.trim();
+      return isValidYearString(y) ? { fromDate: `${y}-01-01`, toDate: `${y}-12-31` } : null;
+    }
+    const from = customFromDate.trim();
+    const to = customToDate.trim();
+    if (!isValidDateString(from) || !isValidDateString(to) || from > to) return null;
+    return { fromDate: from, toDate: to };
+  }, [mode, filterDate, filterMonth, filterYear, customFromDate, customToDate]);
+
+  const customRangeError = useMemo(() => {
+    if (mode !== 'custom') return null;
+    const from = customFromDate.trim();
+    const to = customToDate.trim();
+    if (!isValidDateString(from) || !isValidDateString(to)) {
+      return 'Enter valid dates in YYYY-MM-DD format.';
+    }
+    if (from > to) {
+      return 'From date must be on or before To date.';
+    }
+    return null;
+  }, [mode, customFromDate, customToDate]);
+
+  // Fetch historical records on demand when the selected range extends outside
+  // the default 90-day bootstrap window (especially Yearly and Custom ranges).
+  useEffect(() => {
+    if (!activeRange) {
+      setRangeRecords(null);
+      setLoadingRange(false);
+      return;
+    }
+    const recentCutoff = getDateDaysAgoString(85);
+    const needsServerRange =
+      mode === 'yearly' ||
+      mode === 'custom' ||
+      activeRange.fromDate < recentCutoff;
+
+    if (!needsServerRange) {
+      setRangeRecords(null);
+      setLoadingRange(false);
+      return;
+    }
+
+    const cacheKey = `${activeRange.fromDate}|${activeRange.toDate}|${filterClass}`;
+    const cached = rangeCacheRef.current.get(cacheKey);
+    if (cached) {
+      setRangeRecords(cached);
+      setLoadingRange(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingRange(true);
+
+    const params = new URLSearchParams({
+      fromDate: activeRange.fromDate,
+      toDate: activeRange.toDate,
+    });
+    if (filterClass !== 'All') {
+      params.set('class', filterClass);
+    }
+
+    void authenticatedFetch(`/attendance?${params.toString()}`)
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const rows = await res.json();
+        if (!Array.isArray(rows)) return [];
+        return rows.map(mapServerAttendanceRecord);
+      })
+      .then((mapped) => {
+        if (cancelled) return;
+        rangeCacheRef.current.set(cacheKey, mapped);
+        setRangeRecords(mapped);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          // Offline or error: fall back cleanly to locally cached attendanceRecords
+          setRangeRecords(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingRange(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRange, filterClass, mode, authenticatedFetch]);
+
+  const sourceRecords = rangeRecords ?? attendanceRecords;
+
+  const records = useMemo(() => {
+    let list = sourceRecords;
 
     if (mode === 'daily') {
-      records = records.filter(r => r.date === filterDate);
-      if (filterClass !== 'All') records = records.filter(r => r.class === filterClass);
-      if (filterStatus !== 'all') records = records.filter(r => r.status === filterStatus);
+      const d = filterDate.trim();
+      list = list.filter(r => r.date === d);
+      if (filterClass !== 'All') list = list.filter(r => r.class === filterClass);
+      if (filterStatus !== 'all') list = list.filter(r => r.status === filterStatus);
     } else if (mode === 'monthly') {
-      records = records.filter(r => r.date.startsWith(filterMonth));
-      if (filterClass !== 'All') records = records.filter(r => r.class === filterClass);
-    } else if (mode === 'class') {
-      records = records.filter(r => r.class === filterClass);
-      if (filterMonth) records = records.filter(r => r.date.startsWith(filterMonth));
-    } else if (mode === 'student') {
-      if (searchStudent) {
-        records = records.filter(r => r.studentName.toLowerCase().includes(searchStudent.toLowerCase()));
+      const m = filterMonth.trim();
+      list = list.filter(r => r.date.startsWith(m));
+      if (filterClass !== 'All') list = list.filter(r => r.class === filterClass);
+    } else if (mode === 'yearly') {
+      const y = filterYear.trim();
+      list = isValidYearString(y) ? list.filter(r => r.date.startsWith(`${y}-`)) : [];
+      if (filterClass !== 'All') list = list.filter(r => r.class === filterClass);
+    } else if (mode === 'custom') {
+      if (!activeRange) return [];
+      list = list.filter(r => r.date >= activeRange.fromDate && r.date <= activeRange.toDate);
+      if (filterClass !== 'All') list = list.filter(r => r.class === filterClass);
+      if (searchStudent.trim()) {
+        const q = searchStudent.trim().toLowerCase();
+        list = list.filter(r => r.studentName.toLowerCase().includes(q));
       }
     }
 
-    return records;
-  };
+    return list;
+  }, [sourceRecords, mode, filterDate, filterMonth, filterYear, filterClass, filterStatus, activeRange, searchStudent]);
 
-  const records = getFilteredRecords();
   const total = records.length;
   const presentCount = records.filter(r => r.status === 'present').length;
   const absentCount = records.filter(r => r.status === 'absent').length;
@@ -271,7 +425,7 @@ export default function AttendanceScreen() {
         <>
           {/* Modes Segmented Control */}
           <View style={[s.segmentContainer, { backgroundColor: colors.card }]}>
-            {(['daily', 'monthly', 'class', 'student'] as ReportMode[]).map(m => (
+            {(['daily', 'monthly', 'yearly', 'custom'] as ReportMode[]).map(m => (
               <TouchableOpacity key={m} style={[s.segmentBtn, mode === m && { backgroundColor: colors.primary }]} onPress={() => setMode(m)} activeOpacity={0.8}>
                 <Text style={[s.segmentText, { color: mode === m ? '#fff' : colors.text, textTransform: 'capitalize' }]}>{m}</Text>
               </TouchableOpacity>
@@ -440,24 +594,101 @@ export default function AttendanceScreen() {
                 {renderClassFilter()}
               </View>
             )}
-            {mode === 'class' && (
+            {mode === 'yearly' && (
               <View style={s.filterRow}>
-                {renderClassFilter()}
                 <View style={s.filterWrap}>
-                  <Text style={[s.filterLabel, { color: colors.mutedForeground }]}>Month (Optional)</Text>
-                  <TextInput style={[s.filterInput, { backgroundColor: colors.muted, color: colors.text }]} value={filterMonth} onChangeText={setFilterMonth} placeholder="YYYY-MM" />
+                  <Text style={[s.filterLabel, { color: colors.mutedForeground }]}>Year</Text>
+                  <View style={s.yearInputRow}>
+                    <TouchableOpacity
+                      style={[s.yearStepBtn, { backgroundColor: colors.muted }]}
+                      onPress={() => {
+                        const y = isValidYearString(filterYear.trim()) ? Number(filterYear.trim()) : new Date().getFullYear();
+                        setFilterYear(String(Math.max(1900, y - 1)));
+                      }}
+                      activeOpacity={0.75}
+                      accessibilityLabel="Previous year"
+                    >
+                      <Feather name="chevron-left" size={16} color={colors.text} />
+                    </TouchableOpacity>
+                    <TextInput
+                      style={[s.filterInput, s.yearInput, { backgroundColor: colors.muted, color: colors.text }]}
+                      value={filterYear}
+                      onChangeText={(text) => setFilterYear(text.replace(/[^0-9]/g, '').slice(0, 4))}
+                      placeholder="YYYY"
+                      placeholderTextColor={colors.mutedForeground}
+                      keyboardType="number-pad"
+                      maxLength={4}
+                    />
+                    <TouchableOpacity
+                      style={[s.yearStepBtn, { backgroundColor: colors.muted }]}
+                      onPress={() => {
+                        const y = isValidYearString(filterYear.trim()) ? Number(filterYear.trim()) : new Date().getFullYear();
+                        setFilterYear(String(Math.min(2100, y + 1)));
+                      }}
+                      activeOpacity={0.75}
+                      accessibilityLabel="Next year"
+                    >
+                      <Feather name="chevron-right" size={16} color={colors.text} />
+                    </TouchableOpacity>
+                  </View>
                 </View>
+                {renderClassFilter()}
               </View>
             )}
-            {mode === 'student' && (
-              <View style={s.filterRow}>
-                <View style={s.filterWrap}>
-                  <Text style={[s.filterLabel, { color: colors.mutedForeground }]}>Student Name</Text>
-                  <TextInput style={[s.filterInput, { backgroundColor: colors.muted, color: colors.text }]} value={searchStudent} onChangeText={setSearchStudent} placeholder="Search..." />
+            {mode === 'custom' && (
+              <View style={{ gap: 10 }}>
+                <View style={s.filterRow}>
+                  <View style={s.filterWrap}>
+                    <Text style={[s.filterLabel, { color: colors.mutedForeground }]}>From Date</Text>
+                    <TextInput
+                      style={[s.filterInput, { backgroundColor: colors.muted, color: colors.text }]}
+                      value={customFromDate}
+                      onChangeText={setCustomFromDate}
+                      placeholder="YYYY-MM-DD"
+                      placeholderTextColor={colors.mutedForeground}
+                      keyboardType="numbers-and-punctuation"
+                    />
+                  </View>
+                  <View style={s.filterWrap}>
+                    <Text style={[s.filterLabel, { color: colors.mutedForeground }]}>To Date</Text>
+                    <TextInput
+                      style={[s.filterInput, { backgroundColor: colors.muted, color: colors.text }]}
+                      value={customToDate}
+                      onChangeText={setCustomToDate}
+                      placeholder="YYYY-MM-DD"
+                      placeholderTextColor={colors.mutedForeground}
+                      keyboardType="numbers-and-punctuation"
+                    />
+                  </View>
                 </View>
+                <View style={s.filterRow}>
+                  {renderClassFilter()}
+                  <View style={s.filterWrap}>
+                    <Text style={[s.filterLabel, { color: colors.mutedForeground }]}>Student (Optional)</Text>
+                    <TextInput
+                      style={[s.filterInput, { backgroundColor: colors.muted, color: colors.text }]}
+                      value={searchStudent}
+                      onChangeText={setSearchStudent}
+                      placeholder="Search name..."
+                      placeholderTextColor={colors.mutedForeground}
+                    />
+                  </View>
+                </View>
+                {customRangeError && (
+                  <Text style={[s.rangeErrorText, { color: colors.destructive }]}>{customRangeError}</Text>
+                )}
               </View>
             )}
           </View>
+
+          {loadingRange && (
+            <View style={s.rangeLoadingRow}>
+              <ActivityIndicator size="small" color={colors.primary} />
+              <Text style={[s.rangeLoadingText, { color: colors.mutedForeground }]}>
+                Loading attendance records for selected period…
+              </Text>
+            </View>
+          )}
 
           {/* Summary Cards */}
           <View style={s.summaryCards}>
@@ -487,7 +718,7 @@ export default function AttendanceScreen() {
           studentId={detailStudent.id}
           studentName={detailStudent.name}
           studentClass={detailStudent.cls}
-          allRecords={attendanceRecords}
+          allRecords={sourceRecords}
           onClose={() => setDetailStudent(null)}
           colors={colors}
         />
@@ -584,6 +815,12 @@ const styles = (c: ReturnType<typeof useColors>) => StyleSheet.create({
   filterWrap: { flex: 1 },
   filterLabel: { fontSize: 11, fontWeight: '600', marginBottom: 4, textTransform: 'uppercase', letterSpacing: 0.5 },
   filterInput: { paddingHorizontal: 12, paddingVertical: 10, borderRadius: 10, fontSize: 14 },
+  yearInputRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  yearStepBtn: { width: 36, height: 40, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  yearInput: { flex: 1, textAlign: 'center', fontWeight: '600' },
+  rangeErrorText: { fontSize: 12, fontWeight: '600', marginTop: 2 },
+  rangeLoadingRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingTop: 10, paddingHorizontal: 16 },
+  rangeLoadingText: { fontSize: 12.5, fontWeight: '500' },
   pickerBtn: { paddingHorizontal: 12, paddingVertical: 10, borderRadius: 10, justifyContent: 'center' },
   summaryCards: { flexDirection: 'row', padding: 16, gap: 10, flexWrap: 'wrap' },
   sumCard: { flex: 1, minWidth: '22%', borderRadius: 12, padding: 12, alignItems: 'center' },
