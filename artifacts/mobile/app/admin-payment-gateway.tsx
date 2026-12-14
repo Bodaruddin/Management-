@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -46,6 +46,9 @@ export default function AdminPaymentGatewayScreen() {
   const [manualPayments, setManualPayments] = useState<AdminManualPaymentItem[]>(
     warmSnapshot?.manualPayments ?? [],
   );
+  const paymentConfigRef = useRef<AdminPaymentConfig | null>(paymentConfig);
+  paymentConfigRef.current = paymentConfig;
+  const hasWarmSnapshotRef = useRef(Boolean(warmSnapshot));
 
   const parseJsonSafe = useCallback(async (res: Response) => {
     const text = await res.text();
@@ -66,14 +69,14 @@ export default function AdminPaymentGatewayScreen() {
       if (adminId) {
         cachedAdminPaymentSnapshot = {
           adminId,
-          paymentConfig: cachedAdminPaymentSnapshot?.paymentConfig ?? paymentConfig,
+          paymentConfig: cachedAdminPaymentSnapshot?.paymentConfig ?? paymentConfigRef.current,
           manualPayments: nextManual,
         };
       }
     } catch {
       // Silent poll error
     }
-  }, [adminId, authenticatedFetch, parseJsonSafe, paymentConfig]);
+  }, [adminId, authenticatedFetch, parseJsonSafe]);
 
   const loadPaymentData = useCallback(
     async (isRefresh = false, silent = false) => {
@@ -81,8 +84,13 @@ export default function AdminPaymentGatewayScreen() {
       else if (!silent) setLoading(true);
       try {
         const [settingsRes, manualRes] = await Promise.all([
-          authenticatedFetch('/admin/student-portal/payment-settings'),
-          authenticatedFetch('/admin/student-portal/manual-payments'),
+          authenticatedFetch('/admin/student-portal/payment-settings', {
+            cache: 'no-store',
+            headers: { 'Cache-Control': 'no-cache' },
+          }),
+          authenticatedFetch('/admin/student-portal/manual-payments', {
+            cache: 'no-store',
+          }),
         ]);
 
         const [settingsData, manualData] = await Promise.all([
@@ -103,6 +111,7 @@ export default function AdminPaymentGatewayScreen() {
 
         const nextConfig = settingsData?.paymentConfig ?? null;
         const nextManual = Array.isArray(manualData?.manualPayments) ? manualData.manualPayments : [];
+        paymentConfigRef.current = nextConfig;
         setPaymentConfig(nextConfig);
         setManualPayments(nextManual);
         if (adminId) {
@@ -134,12 +143,27 @@ export default function AdminPaymentGatewayScreen() {
   useFocusEffect(
     useCallback(() => {
       if (user?.role !== 'admin') return;
-      void loadPaymentData(false, Boolean(warmSnapshot));
+      void loadPaymentData(false, hasWarmSnapshotRef.current || Boolean(paymentConfigRef.current));
       const pollId = setInterval(() => {
         void loadManualPaymentsOnly();
       }, 60_000);
       return () => clearInterval(pollId);
     }, [loadManualPaymentsOnly, loadPaymentData, user?.role]),
+  );
+
+  const handleConfigSaved = useCallback(
+    (nextConfig: AdminPaymentConfig) => {
+      paymentConfigRef.current = nextConfig;
+      setPaymentConfig(nextConfig);
+      if (adminId) {
+        cachedAdminPaymentSnapshot = {
+          adminId,
+          paymentConfig: nextConfig,
+          manualPayments: cachedAdminPaymentSnapshot?.manualPayments ?? manualPayments,
+        };
+      }
+    },
+    [adminId, manualPayments],
   );
 
   const handleUpdated = useCallback(async () => {
@@ -266,6 +290,7 @@ export default function AdminPaymentGatewayScreen() {
             manualPayments={manualPayments}
             authenticatedFetch={authenticatedFetch}
             onUpdated={handleUpdated}
+            onConfigSaved={handleConfigSaved}
           />
         </ScrollView>
       )}
