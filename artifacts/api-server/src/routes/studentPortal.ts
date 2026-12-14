@@ -2239,7 +2239,7 @@ router.get("/admin/student-portal/payment-settings", async (req, res) => {
     const versionTag = `${settings.updatedAt ?? "0"}:${settings.manualQrUpdatedAt ?? "0"}:${settings.hasManualQrImage ? 1 : 0}`;
     const etag = `W/"paycfg-${versionTag}"`;
     res.set("ETag", etag);
-    res.set("Cache-Control", "private, max-age=60");
+    res.set("Cache-Control", "private, no-cache");
     if (req.get("if-none-match") === etag) {
       res.status(304).end();
       return;

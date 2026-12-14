@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -64,33 +64,57 @@ interface Props {
   manualPayments: AdminManualPaymentItem[];
   authenticatedFetch: (path: string, init?: RequestInit) => Promise<Response>;
   onUpdated: () => Promise<void> | void;
+  onConfigSaved?: (nextConfig: AdminPaymentConfig) => void;
 }
 
 type QueueFilter = 'pending' | 'approved' | 'rejected' | 'all';
+
+function configSignature(cfg: AdminPaymentConfig): string {
+  return JSON.stringify([
+    Boolean(cfg.razorpayEnabled),
+    cfg.razorpayMode,
+    cfg.razorpayKeyId || '',
+    Boolean(cfg.hasRazorpayKeySecret),
+    Boolean(cfg.manualEnabled),
+    cfg.manualUpiId || '',
+    cfg.manualPayeeName || '',
+    cfg.manualInstructions || '',
+    cfg.manualQrUpdatedAt || '',
+    Boolean(cfg.hasManualQrImage),
+    cfg.updatedAt || '',
+  ]);
+}
 
 export default function AdminPaymentManagerTab({
   paymentConfig,
   manualPayments,
   authenticatedFetch,
   onUpdated,
+  onConfigSaved,
 }: Props) {
   const colors = useColors();
 
   // Razorpay state
-  const [razorpayEnabled, setRazorpayEnabled] = useState(false);
-  const [razorpayMode, setRazorpayMode] = useState<'test' | 'live'>('test');
-  const [razorpayKeyId, setRazorpayKeyId] = useState('');
+  const [razorpayEnabled, setRazorpayEnabled] = useState(Boolean(paymentConfig?.razorpayEnabled));
+  const [razorpayMode, setRazorpayMode] = useState<'test' | 'live'>(
+    paymentConfig?.razorpayMode === 'live' ? 'live' : 'test',
+  );
+  const [razorpayKeyId, setRazorpayKeyId] = useState(paymentConfig?.razorpayKeyId || '');
   const [razorpayKeySecret, setRazorpayKeySecret] = useState('');
 
   // Manual QR state
-  const [manualEnabled, setManualEnabled] = useState(false);
-  const [manualUpiId, setManualUpiId] = useState('');
-  const [manualPayeeName, setManualPayeeName] = useState('DR. APJ ABDUL KALAM JATIYA VIDYALAYA');
-  const [manualInstructions, setManualInstructions] = useState('');
-  const [qrPreview, setQrPreview] = useState<string | null>(null);
+  const [manualEnabled, setManualEnabled] = useState(Boolean(paymentConfig?.manualEnabled));
+  const [manualUpiId, setManualUpiId] = useState(paymentConfig?.manualUpiId || '');
+  const [manualPayeeName, setManualPayeeName] = useState(
+    paymentConfig?.manualPayeeName || 'DR. APJ ABDUL KALAM JATIYA VIDYALAYA',
+  );
+  const [manualInstructions, setManualInstructions] = useState(paymentConfig?.manualInstructions || '');
+  const [qrPreview, setQrPreview] = useState<string | null>(paymentConfig?.manualQrImageDataUrl || null);
   const [pendingQrUploadBase64, setPendingQrUploadBase64] = useState<string | null>(null);
   const [removeQrFlag, setRemoveQrFlag] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [togglingGateway, setTogglingGateway] = useState<'razorpay' | 'manual' | null>(null);
+  const lastSyncedSigRef = useRef<string | null>(paymentConfig ? configSignature(paymentConfig) : null);
 
   // Queue state
   const [filter, setFilter] = useState<QueueFilter>('pending');
@@ -105,6 +129,9 @@ export default function AdminPaymentManagerTab({
 
   useEffect(() => {
     if (!paymentConfig) return;
+    const nextSig = configSignature(paymentConfig);
+    if (lastSyncedSigRef.current === nextSig) return;
+    lastSyncedSigRef.current = nextSig;
     setRazorpayEnabled(Boolean(paymentConfig.razorpayEnabled));
     setRazorpayMode(paymentConfig.razorpayMode === 'live' ? 'live' : 'test');
     setRazorpayKeyId(paymentConfig.razorpayKeyId || '');
@@ -209,6 +236,66 @@ export default function AdminPaymentManagerTab({
     setRemoveQrFlag(true);
   };
 
+  const handleToggleGateway = async (gateway: 'razorpay' | 'manual', nextValue: boolean) => {
+    if (togglingGateway || savingSettings) return;
+
+    if (gateway === 'razorpay' && nextValue && !razorpayKeyId.trim() && paymentConfig?.razorpayCredentialSource !== 'env') {
+      Alert.alert(
+        'Razorpay Key Required',
+        'Enter your Razorpay Key ID (e.g. rzp_test_... or rzp_live_...) before enabling Razorpay.',
+      );
+      return;
+    }
+    if (gateway === 'manual' && nextValue && !qrPreview && !manualUpiId.trim()) {
+      Alert.alert(
+        'QR Code or UPI Required',
+        'Upload a school QR code image or enter a UPI ID before enabling Manual Payment.',
+      );
+      return;
+    }
+
+    const prevValue = gateway === 'razorpay' ? razorpayEnabled : manualEnabled;
+    if (gateway === 'razorpay') setRazorpayEnabled(nextValue);
+    else setManualEnabled(nextValue);
+
+    setTogglingGateway(gateway);
+    try {
+      const payload: Record<string, unknown> =
+        gateway === 'razorpay'
+          ? { razorpayEnabled: nextValue }
+          : { manualEnabled: nextValue };
+
+      const res = await authenticatedFetch('/admin/student-portal/payment-settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(
+          (typeof data?.error === 'string' && data.error) ||
+            `Could not update payment gateway toggle (HTTP ${res.status}).`,
+        );
+      }
+      if (Platform.OS !== 'web') {
+        void Haptics.selectionAsync().catch(() => undefined);
+      }
+      if (data?.paymentConfig) {
+        lastSyncedSigRef.current = configSignature(data.paymentConfig);
+        setRazorpayEnabled(Boolean(data.paymentConfig.razorpayEnabled));
+        setManualEnabled(Boolean(data.paymentConfig.manualEnabled));
+        onConfigSaved?.(data.paymentConfig);
+      }
+    } catch (err: any) {
+      // Revert switch on server/network failure
+      if (gateway === 'razorpay') setRazorpayEnabled(prevValue);
+      else setManualEnabled(prevValue);
+      Alert.alert('Update Failed', err?.message || 'Could not update payment gateway status.');
+    } finally {
+      setTogglingGateway(null);
+    }
+  };
+
   const handleSaveSettings = async () => {
     if (razorpayEnabled && !razorpayKeyId.trim() && paymentConfig?.razorpayCredentialSource !== 'env') {
       Alert.alert('Razorpay Key Required', 'Enter your Razorpay Key ID (e.g. rzp_test_... or rzp_live_...) before enabling Razorpay.');
@@ -269,9 +356,12 @@ export default function AdminPaymentManagerTab({
       setPendingQrUploadBase64(null);
       setRemoveQrFlag(false);
       if (data?.paymentConfig) {
+        lastSyncedSigRef.current = configSignature(data.paymentConfig);
         setQrPreview(data.paymentConfig.manualQrImageDataUrl || null);
+        onConfigSaved?.(data.paymentConfig);
+      } else {
+        await onUpdated();
       }
-      await onUpdated();
       Alert.alert('Saved', 'Payment gateway & QR code settings updated successfully.');
     } catch (err: any) {
       Alert.alert('Save Failed', err?.message || 'Could not save payment settings.');
@@ -516,7 +606,8 @@ export default function AdminPaymentManagerTab({
           </View>
           <Switch
             value={razorpayEnabled}
-            onValueChange={setRazorpayEnabled}
+            onValueChange={(val) => void handleToggleGateway('razorpay', val)}
+            disabled={togglingGateway !== null || savingSettings}
             trackColor={{ false: '#CBD5E1', true: '#2563EB' }}
             thumbColor="#FFFFFF"
           />
@@ -592,7 +683,8 @@ export default function AdminPaymentManagerTab({
           </View>
           <Switch
             value={manualEnabled}
-            onValueChange={setManualEnabled}
+            onValueChange={(val) => void handleToggleGateway('manual', val)}
+            disabled={togglingGateway !== null || savingSettings}
             trackColor={{ false: '#CBD5E1', true: '#16A34A' }}
             thumbColor="#FFFFFF"
           />
