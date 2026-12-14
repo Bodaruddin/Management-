@@ -24,6 +24,7 @@ import settingsRouter from "./settings";
 import teacherAttendanceRouter from "./teacherAttendance";
 import notificationsRouter from "./notifications";
 import studentPortalRouter from "./studentPortal";
+import egressMetricsRouter from "./egressMetrics";
 
 const router: IRouter = Router();
 
@@ -52,5 +53,6 @@ router.use(settingsRouter);
 router.use(teacherAttendanceRouter);
 router.use(notificationsRouter);
 router.use(studentPortalRouter);
+router.use(egressMetricsRouter);
 
 export default router;

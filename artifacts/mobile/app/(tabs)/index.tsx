@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  View, Text, StyleSheet, ScrollView, TouchableOpacity,
+  AppState, View, Text, StyleSheet, ScrollView, TouchableOpacity,
   Alert, Platform, Linking, Modal, Animated, Dimensions, TextInput, Image, ActivityIndicator,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -25,6 +25,7 @@ import {
   useGetTeacherNotificationInbox,
   getGetTeacherNotificationInboxQueryKey,
 } from '@workspace/api-client-react';
+import { compressBrandingImage } from '@/utils/imageCompression';
 
 // ─── DB status hook ───────────────────────────────────────────────────────────
 function useDbStatus(reportConnectivity?: (online: boolean) => void) {
@@ -38,7 +39,8 @@ function useDbStatus(reportConnectivity?: (online: boolean) => void) {
 
   useEffect(() => {
     let active = true;
-    const refresh = () => {
+    const refresh = (force = false) => {
+      if (!force && AppState.currentState && AppState.currentState !== 'active') return;
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 8_000);
       fetch(`${getApiBase()}/api/db-connections/active`, { signal: controller.signal, cache: 'no-store' })
@@ -64,8 +66,8 @@ function useDbStatus(reportConnectivity?: (online: boolean) => void) {
           clearTimeout(timeoutId);
         });
     };
-    refresh();
-    const id = setInterval(refresh, 30_000);
+    refresh(true);
+    const id = setInterval(() => refresh(false), 180_000);
     return () => {
       active = false;
       clearInterval(id);
@@ -125,16 +127,18 @@ function AppHeader({ onAvatarPress, userName }: { onAvatarPress: () => void; use
     query: {
       queryKey: getGetAdminNotificationsQueryKey(),
       enabled: user?.role === 'admin',
-      refetchInterval: 60_000,
-      staleTime: 45_000,
+      refetchInterval: 180_000,
+      refetchIntervalInBackground: false,
+      staleTime: 120_000,
     },
   });
   const inboxQuery = useGetTeacherNotificationInbox({
     query: {
       queryKey: getGetTeacherNotificationInboxQueryKey(),
       enabled: user?.role === 'teacher',
-      refetchInterval: 60_000,
-      staleTime: 45_000,
+      refetchInterval: 180_000,
+      refetchIntervalInBackground: false,
+      staleTime: 120_000,
     },
   });
   const adminUnreadCount = Number((adminNotificationQuery.data as any)?.unreadAdminAlertCount ?? 0);
@@ -975,15 +979,16 @@ export default function AdminDashboard() {
       base64: true,
     });
     const asset = result.canceled ? null : result.assets[0];
-    if (!asset?.base64) return;
+    if (!asset) return;
     setBrandingSaving(kind);
     try {
-      const mime = asset.mimeType?.startsWith('image/') ? asset.mimeType : 'image/jpeg';
+      const compressedDataUrl = await compressBrandingImage(asset, kind === 'logo');
+      if (!compressedDataUrl) return;
       const field = kind === 'logo' ? 'logoDataUrl' : `${kind}DataUrl` as
         'principalSignatureDataUrl' | 'teacherSignatureDataUrl' | 'examInChargeSignatureDataUrl';
       await updateDocumentBranding({
         ...documentBranding,
-        [field]: `data:${mime};base64,${asset.base64}`,
+        [field]: compressedDataUrl,
       });
       Alert.alert('Saved', `${kind === 'logo' ? 'Logo' : 'Signature'} updated for marksheets and admit cards.`);
     } catch (e: any) {

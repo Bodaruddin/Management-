@@ -1,6 +1,12 @@
+import { createHash } from "node:crypto";
 import type { DataAdapter } from "./adapter.js";
 
 export const STUDENT_SUNDAY_HOLIDAY_KEY = "student_attendance_sunday_holiday";
+const SYNC_FINGERPRINT_KEY = "student_holiday_sync_fp_v1";
+
+function hashFingerprint(raw: string): string {
+  return createHash("sha256").update(raw).digest("hex");
+}
 
 export type StudentHolidaySettings = {
   sundayHoliday: boolean;
@@ -160,7 +166,7 @@ export async function syncStudentHolidayAttendance(adapter: DataAdapter): Promis
     }
     const dateList = Array.from(dates).sort();
     const students = (await adapter.students.listLite()).filter((student: any) => student.status !== "inactive");
-    const fingerprint = JSON.stringify({
+    const fingerprint = hashFingerprint(JSON.stringify({
       dates: dateList,
       students: students
         .map((student: any) => [student.id, student.name, student.class])
@@ -168,13 +174,20 @@ export async function syncStudentHolidayAttendance(adapter: DataAdapter): Promis
       holidays: settings.holidays
         .map((holiday: any) => [holiday.date, holiday.name])
         .sort(([a], [b]) => String(a).localeCompare(String(b))),
-    });
+    }));
     if (state.fingerprint === fingerprint) return;
+
+    const persisted = await adapter.appSettings.get(SYNC_FINGERPRINT_KEY).catch(() => null);
+    if (persisted?.value?.hash === fingerprint) {
+      state.fingerprint = fingerprint;
+      return;
+    }
 
     state.fingerprint = null;
     await adapter.attendance.clearGeneratedHolidaysExcept(dateList);
     await reconcileDates(adapter, dateList, settings, students);
     state.fingerprint = fingerprint;
+    await adapter.appSettings.set(SYNC_FINGERPRINT_KEY, { hash: fingerprint }).catch(() => undefined);
   });
 }
 
